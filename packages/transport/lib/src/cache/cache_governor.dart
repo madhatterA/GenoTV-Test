@@ -1,0 +1,306 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:contracts/contracts.dart';
+import 'package:core/core.dart';
+
+import 'cache_budget.dart';
+import 'range_ops.dart';
+
+/// Limits of a stream that lives in memory: no disk budget applies, the
+/// stream keeps [limit] bytes around its play head ([backWindow] of them
+/// behind it).
+class RamLimits {
+  const RamLimits({required this.limit, required this.backWindow});
+  final int limit;
+  final int backWindow;
+}
+
+/// Keeps one open stream inside the cache limit. Driven by reader position
+/// events (no timer of its own): it tells the transport to stop downloading
+/// beyond the ahead window and evicts data outside the window around the
+/// play head.
+class CacheGovernor implements CacheClient {
+  CacheGovernor({
+    required this.budget,
+    required this.totalBytes,
+    required this.available,
+    required this.evictBatchBytes,
+    this.occupied,
+    this.allocatedIn,
+    this.measuredUsed,
+    required this.evict,
+    required this.limitAhead,
+    required this._logger,
+    RamLimits? ram,
+    this.onClosing,
+  }) : _ram = ram {
+    // A stream in memory is not part of the disk budget.
+    if (ram == null) budget.register(this);
+  }
+
+  final CacheBudget budget;
+  final int? Function() totalBytes;
+  final RangeSet Function() available;
+
+  /// Everything that may hold disk bytes, when that is more than [available]
+  /// (a torrent also writes pieces it has not completed). Defaults to
+  /// [available].
+  RangeSet Function()? occupied;
+
+  /// Disk bytes really allocated inside a range, when the transport can tell.
+  FutureOr<int> Function(ByteRange range)? allocatedIn;
+
+  /// Disk bytes the whole stream really occupies (memory bytes in RAM mode),
+  /// when the transport can tell.
+  FutureOr<int> Function()? measuredUsed;
+
+  /// Evict nothing until at least this many bytes are outside the window.
+  int evictBatchBytes;
+
+  /// Called once when the stream closes, before closed streams are trimmed,
+  /// with where playback stopped (the resume pack is built around it).
+  final Future<void> Function(int stop)? onClosing;
+
+  RamLimits? _ram;
+  bool get inRam => _ram != null;
+
+  /// The stream now lives in memory (its disk file is gone): from here on the
+  /// disk budget does not apply and [ram] bounds it.
+  void enterRam({
+    required RamLimits ram,
+    required FutureOr<int> Function() used,
+    required int evictBatch,
+  }) {
+    _ram = ram;
+    budget.unregister(this);
+    occupied = null;
+    allocatedIn = null;
+    measuredUsed = used;
+    evictBatchBytes = evictBatch;
+    _snapshot = null;
+  }
+
+  int get _limit => _ram?.limit ?? budget.limit;
+  int get _backWindow => _ram?.backWindow ?? budget.backWindow;
+
+  /// Bytes the stream may download ahead of the play head (a file that fits
+  /// the limit is fetched whole).
+  Future<int> aheadFor(int? total) async {
+    final ram = _ram;
+    if (ram == null) return budget.aheadFor(this, total: total);
+    if (total != null && total <= ram.limit) return total;
+    return math.max(0, ram.limit - ram.backWindow - evictBatchBytes);
+  }
+
+  /// The play head (reader position that moved the window last).
+  int get playHead => _head;
+
+  /// Where playback stopped: the sustained reader's position, or the last
+  /// play head when no single reader read long enough (bounded range requests).
+  int get stopPosition => _anchorSustained ? _anchor : _head;
+
+  /// Frees the given ranges (disk and bookkeeping).
+  final Future<void> Function(List<ByteRange> ranges) evict;
+
+  /// Stops or resumes downloading so data ahead of [head] stays within
+  /// [aheadBytes].
+  final Future<void> Function(int head, int aheadBytes) limitAhead;
+  final AppLogger _logger;
+
+  static const int _step = 1024 * 1024;
+
+  /// A read must have delivered this much before it counts as the playback
+  /// position; shorter reads (index probes at the file end) do not move it.
+  static const int _primaryAfter = 1024 * 1024;
+
+  /// Around each active reader, data that is never evicted.
+  static const int _readerBehind = 1024 * 1024;
+  static const int _readerAhead = 8 * 1024 * 1024;
+
+  /// The first and last bytes of a file that window mode keeps (container index regions).
+  static const int _pinned = 16 * 1024 * 1024;
+
+  final Map<Object, ({int start, int pos})> _readers = {};
+  int _head = 0;
+
+  /// Where playback really is: the file start until a reader has sustained a
+  /// read, then that reader's position. Seek hints and short probes move
+  /// [_head] but never this, and its window is never evicted.
+  int _anchor = 0;
+  bool _anchorSustained = false;
+  int _evaluatedHead = -(1 << 60);
+  bool _running = false;
+  bool _rerun = false;
+  bool _closed = false;
+  bool _warnedOverCap = false;
+  final Stopwatch _sinceEvaluation = Stopwatch()..start();
+  Future<void>? _inflight;
+
+  // Availability read once per evaluation (a torrent builds it from a bitfield).
+  RangeSet? _snapshot;
+
+  @override
+  Future<int> get usedBytes async =>
+      await measuredUsed?.call() ?? rangesLength(_snapshot ?? available());
+
+  @override
+  int get batchBytes => evictBatchBytes;
+
+  /// A reader delivered bytes up to [position].
+  void readAt(Object reader, int position) {
+    final start = _readers[reader]?.start ?? position;
+    _readers[reader] = (start: start, pos: position);
+    if (position - start >= _primaryAfter) _head = position;
+    // Sustained reading (not an index probe at the file end) is real playback.
+    if (position - start >= _readerAhead) {
+      _anchor = position;
+      _anchorSustained = true;
+    }
+    if ((_head - _evaluatedHead).abs() >= _step) _schedule();
+  }
+
+  void readDone(Object reader) => _readers.remove(reader);
+
+  /// Playback moved to [offset] (control-plane seek).
+  Future<void> seekTo(int offset) async {
+    _head = offset;
+    _schedule();
+    await _inflight;
+  }
+
+  /// Something else changed (new data arrived): look again, at most every
+  /// 200 ms so a fast swarm does not keep the isolate busy.
+  void poke() {
+    if (_sinceEvaluation.elapsedMilliseconds < 200) return;
+    _schedule();
+  }
+
+  @override
+  void reevaluate() => _schedule();
+
+  void _schedule() {
+    if (_closed) return;
+    if (_running) {
+      _rerun = true;
+      return;
+    }
+    _running = true;
+    _inflight = _run();
+  }
+
+  Future<void> _run() async {
+    try {
+      do {
+        _rerun = false;
+        _evaluatedHead = _head;
+        await _evaluate();
+      } while (_rerun && !_closed);
+    } catch (error, stack) {
+      _logger.error(
+        'Cache limit enforcement failed (maintenance only; streaming continues)',
+        error: error,
+        stack: stack,
+      );
+    } finally {
+      _running = false;
+    }
+  }
+
+  Future<void> _evaluate() async {
+    final total = totalBytes();
+    if (total == null || total <= 0) return;
+    _sinceEvaluation.reset();
+    final snapshot = _snapshot = (occupied ?? available)();
+    final ahead = await aheadFor(total);
+    final head = _head;
+    if (ahead >= total) {
+      // The whole file fits: download it all, evict nothing.
+      _snapshot = null;
+      if (_ram == null) await budget.makeRoom();
+      await limitAhead(head, ahead);
+      return;
+    }
+    if (!_warnedOverCap) {
+      _warnedOverCap = true;
+      _logger.warn(
+        'Playing item ($total bytes) is larger than the cache limit '
+        '($_limit); keeping only a window around the play head',
+      );
+    }
+    final futureWindow = ByteRange(
+      head.clamp(0, total - 1).toInt(),
+      (head + math.max(1, ahead) - 1).clamp(0, total - 1).toInt(),
+    );
+    final projectedUsed =
+        (_ram == null ? await budget.openUsed - await usedBytes : 0) +
+        rangesLength(snapshot.add(futureWindow));
+    final keepStart = math.max(0, head - _backWindow);
+    var outside = subtractRange(
+      snapshot,
+      ByteRange(keepStart, math.max(keepStart, head + ahead - 1)),
+    );
+    for (final reader in _readers.values) {
+      outside = subtractRange(
+        outside,
+        ByteRange(
+          math.max(0, reader.pos - _readerBehind),
+          reader.pos + _readerAhead,
+        ),
+      );
+    }
+    outside = subtractRange(
+      outside,
+      ByteRange(
+        math.max(0, _anchor - _readerBehind),
+        _anchor + (_anchorSustained ? _readerAhead : 2 * _primaryAfter),
+      ),
+    );
+    // The ends of the file hold the container index: never evicted, or every index read refetches it.
+    // (A tiny limit pins proportionally less, so the pins can never exceed it.)
+    final pinned = math.min(_pinned, _limit ~/ 8);
+    outside = subtractRange(outside, ByteRange(0, math.min(pinned, total) - 1));
+    outside = subtractRange(
+      outside,
+      ByteRange(math.max(0, total - pinned), total - 1),
+    );
+    _snapshot = null;
+    final measure = allocatedIn;
+    var outsideBytes = rangesLength(outside);
+    if (measure != null) {
+      outsideBytes = 0;
+      for (final range in outside.ranges) {
+        outsideBytes += await measure(range);
+      }
+    }
+    if (_ram == null) await budget.makeRoom();
+    if (outsideBytes >= evictBatchBytes &&
+        projectedUsed >= _limit - evictBatchBytes) {
+      _logger.info(
+        'Cache limit: evicting $outsideBytes bytes '
+        'outside the window at $_head',
+      );
+      await evict(outside.ranges.toList());
+    }
+    await limitAhead(head, ahead);
+  }
+
+  Future<void> dispose() async {
+    _closed = true;
+    budget.unregister(this);
+    await _inflight;
+    try {
+      // The pack sidecar must exist before the trim below looks at this entry.
+      await onClosing?.call(stopPosition);
+    } on Object catch (error, stack) {
+      _logger.error('Resume pack bookkeeping failed', error: error, stack: stack);
+    }
+    // Session end: trim the closed streams (this one included) to the limit.
+    // A stream in memory has no say over the disk cache.
+    try {
+      if (_ram == null) await budget.makeRoom(force: true);
+    } on Object catch (error, stack) {
+      _logger.error('Cache trim at session end failed', error: error, stack: stack);
+    }
+  }
+}

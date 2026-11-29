@@ -1,0 +1,14 @@
+# Rerun list: the Test page's "Run rerun list" runs only these steps.
+# One line per device: <device>: step ids, step bases (C1 = every C1-...) or chapter letters.
+# Devices: desktop-macos, desktop-windows, ios-phone, tvos-tv, android-phone, android-tv, all.
+# Each results_*.md ends with a ready "Rerun line" holding its FAIL and SLOW steps: paste it here.
+#
+# 2026-11-09 run: every step that was not PASS (FAIL, SLOW, NOT RUN).
+# macOS, iOS, tvOS: from their results files. Windows froze and the Android phone was killed part way,
+# so their lines hold every step that did not reach PASS. Android TV (Mi Box) left no results: run all there.
+desktop-macos: P63
+ios-phone: A1, A2, A4, A5, A6, B2, B3a, B3c, B3d, B3f, B4, C2-genres, C4-genres, C2-liked, C3-liked, C4-liked, E2b, E4, G0-web, G1-web, G2-web, G3-web, G4-web, G5-web, G6-web, G7-web, G8-web, G8b-web, G8c-web, G9-web, G10-web, G11a-web, G12-web, G11-web, H3, H4, H5, I4, P4, P10-ac3, P10-eac3, P12, P13, P32, P33, P60, P62, J1, J2, J3, J4, K2, K5
+tvos-tv: I2, P63
+desktop-windows: F5, F3d, P63
+android-phone: A1, A2, A4, A5, A6, B2, B3a, B3c, B3d, B3f, B4, C1-movies, C2-movies, C3-movies, C4-movies, C2-genres, C3-genres, C4-genres, C1-liked, C2-liked, C3-liked, C4-liked, C5, C6, D1, D2, D3, D4, D5, D6, D7, D8, E1, E2, E2b, E3, E4, E5, E6, E7, F1, F3, F4, F5, F6, F3d, F6d, G0-web, G1-web, G2-web, G3-web, G4-web, G5-web, G6-web, G7-web, G8-web, G8b-web, G8c-web, G9-web, G10-web, G11a-web, G12-web, G11-web, U1, U2, U3, U4, U5, U6, U7, U8, H1, H1b, H2, H2b, H3, H4, H5, I1, I2, I3b, I4, I5, P1, P2, P3, P4, P5, P6, P7, P8, P9, P10-aac, P10-ac3, P10-eac3, P10-dts, P11, P12, P13, P14, P15, P16, P17, P18, P30, P31, P32, P33, P34, P35, P36, P37, P38, P39, P40, P41, P42, P43, P44, P45, P46, P47, P48, P49, P50, P51, P52, P53, P60, P61, P62, P63, J1, J2, J3, J4, K1, K2, K3, K4, K5
+android-tv: I2, P6, P10-ac3, P18, P31, P32, P35, P36, P37, P51, P52, P63

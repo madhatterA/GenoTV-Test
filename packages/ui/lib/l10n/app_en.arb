@@ -1,0 +1,2086 @@
+{
+  "@@locale": "en",
+  "app_title": "GenoTV",
+  "settings_language_title": "Language",
+  "settings_language_system": "System default",
+  "settings_language_en": "English",
+  "settings_language_fa": "فارسی",
+  "common_retry": "Retry",
+  "common_cancel": "Cancel",
+  "common_close": "Close",
+  "common_back": "Back",
+  "common_play": "Play",
+  "common_resume": "Resume",
+  "common_seeAll": "See all",
+  "common_loading": "Loading…",
+  "common_details": "Details",
+  "common_on": "On",
+  "common_off": "Off",
+  "common_auto": "Auto",
+  "common_anyYear": "Any year",
+  "common_apply": "Apply",
+  "common_clear": "Clear",
+  "common_clearAll": "Clear all",
+  "common_default": "Default",
+  "common_genres": "Genres",
+  "common_less": "Less",
+  "common_more": "More",
+  "common_movies": "Movies",
+  "common_pause": "Pause",
+  "common_playLink": "Play link",
+  "common_search": "Search",
+  "common_tv": "TV",
+  "common_tvShows": "TV shows",
+  "common_watched": "Watched",
+  "common_liked": "Liked",
+  "common_continueWatching": "Continue watching",
+  "common_home": "Home",
+  "common_settings": "Settings",
+  "artwork_unavailable": "Artwork unavailable",
+  "cast_airPlay": "AirPlay",
+  "cast_checking": "Checking…",
+  "cast_looking": "Looking for devices…",
+  "cast_notCompatible": "This device can't play this file",
+  "cast_stop": "Stop casting",
+  "cast_title": "Cast",
+  "detail_about": "About",
+  "detail_cast": "Cast",
+  "detail_info": "Info",
+  "detail_kindMovie": "Movie",
+  "detail_kindTvShow": "TV Show",
+  "detail_like": "Like",
+  "detail_moreLikeThis": "More like this",
+  "detail_trailer": "Trailer",
+  "detail_trailers": "Trailers",
+  "detail_unlike": "Remove from Liked",
+  "detail_watchlist": "Watchlist",
+  "episode_details": "Episode details",
+  "filter_allCountries": "All countries",
+  "filter_country": "Country",
+  "filter_sort": "Sort",
+  "genres_noMatch": "No genres match",
+  "genres_search": "Search genres",
+  "grid_loadFailed": "Could not load titles",
+  "library_empty": "Your library is empty",
+  "library_noMatch": "No titles match this filter",
+  "library_openFeatured": "Open featured title",
+  "library_refresh": "Refresh library",
+  "library_searchTitle": "Search title",
+  "library_series": "Series",
+  "menu_mediaOptions": "Media options",
+  "person_knownFor": "Known for",
+  "playlink_clearConfirm": "Clear all recent links?",
+  "playlink_hint": "Torrent / https link",
+  "playlink_import": "Import .torrent",
+  "playlink_noFiles": "Apple TV cannot open files. Paste a torrent or https link above instead.",
+  "playlink_insert": "Insert link",
+  "playlink_recent": "Recent",
+  "playlink_recentEmpty": "Links you play will appear here.",
+  "play_finding": "Finding sources…",
+  "play_infoFileName": "File name",
+  "play_badgeDubbed": "Dubbed",
+  "play_infoRelease": "Release",
+  "play_insertLink": "Insert link…",
+  "play_best": "Play best",
+  "play_otherSources": "Other sources",
+  "play_pickProvider": "Pick a provider",
+  "play_refresh": "Refresh",
+  "play_linkChecking": "Checking",
+  "play_linkWorks": "Works",
+  "play_linkDead": "Not working",
+  "play_providerUnreachable": "Not reachable from here",
+  "play_sortSeeds": "Seeds",
+  "play_sortSize": "Size",
+  "play_sortStreams": "Sort streams",
+  "play_torrent": "Torrent",
+  "row_scrollLeft": "Scroll left",
+  "row_scrollRight": "Scroll right",
+  "search_hint": "Search your libraries",
+  "search_noResults": "No results",
+  "search_noResultsBody": "Check the spelling or try another title.",
+  "search_promptTitle": "Search movies and shows",
+  "search_promptBody": "Type a title, a person or a year.",
+  "search_recent": "Recent searches",
+  "sort_popularity": "Popularity",
+  "sort_rating": "Rating",
+  "sort_releaseDate": "Release date",
+  "sort_titleAz": "Title A–Z",
+  "state_emptyTitle": "Nothing here yet",
+  "year_from": "From",
+  "year_pastYear": "Past year",
+  "year_range": "Range",
+  "year_single": "Single",
+  "year_singleOrRange": "Single year or range",
+  "year_title": "Year",
+  "year_to": "To",
+  "failure_transportHttpNoRangeSupport": "This HTTP source does not support seeking. Choose another source.",
+  "failure_transportHttpValidatorChanged": "The HTTP file changed while it was loading. Try again.",
+  "failure_transportHttpUnreachable": "The HTTP source could not be reached. Check your connection and try again.",
+  "failure_transportRangeUnsatisfiable": "The requested part of the media is unavailable. Choose another source.",
+  "failure_transportTorrentNoMetadata": "Torrent details did not arrive in time. Try again.",
+  "failure_transportTorrentUdpBlocked": "This network blocks the UDP traffic torrents need to find peers. Switch your VPN app to proxy mode, set it to bypass this app, or enter its SOCKS5 address under Settings > Streaming > Proxy.",
+  "failure_transportTorrentNoPeers": "This torrent has no available peers. Choose another torrent.",
+  "failure_transportTorrentStalled": "The torrent stopped delivering the media. Try again or choose another source.",
+  "failure_transportTorrentFileError": "The torrent could not access its files. Check that the device has free storage space and try again.",
+  "failure_transportTorrentFileNotFound": "The requested file is not in the torrent. Choose another file.",
+  "failure_transportEngineUnavailable": "The streaming engine failed to start on this device. Restart the app; if it keeps happening, reinstall it.",
+  "failure_transportDiskInsufficient": "There is not enough free storage space to start this stream. Free up space or lower the cache size limit in Settings, then try again.",
+  "failure_transportLocalNotFound": "The local file could not be found. Check that it has not been moved or deleted.",
+  "failure_transportLocalNotReadable": "The local file could not be read. Check the file permissions.",
+  "failure_transportLocalEmpty": "The local file is empty. Choose another file.",
+  "failure_transportLocalUnsupportedUri": "This local source address is not supported. Choose another file.",
+  "failure_playbackOpenFailed": "The media could not be opened. Try again or choose another source.",
+  "failure_playbackDecodeFailed": "The media could not be decoded. Choose another source.",
+  "failure_playbackSurfaceUnavailable": "The video output could not start on this device. Restart the app and try again.",
+  "failure_playbackEngineCrashed": "The playback engine stopped unexpectedly. Try again; if it keeps happening, restart the app.",
+  "failure_playbackSourceUnreachable": "The connection to the playback source was lost. Check your connection and try again.",
+  "failure_playbackUnsupportedCodec": "This media uses a codec that is not supported. Choose another source.",
+  "failure_playbackTrackSelectionFailed": "The requested track could not be selected. Choose another track.",
+  "failure_playbackSubtitleLoadFailed": "The external subtitle could not be loaded. Check the subtitle file and try again.",
+  "failure_platformUnsupported": "This operation is not supported on this device.",
+  "failure_platformPermissionDenied": "The required permission was not granted. Check the permissions in the device settings.",
+  "failure_platformDisplaySwitchFailed": "The display mode could not be changed. Choose another mode.",
+  "failure_platformAudioDeviceLost": "The selected audio device is no longer available. Choose another device.",
+  "failure_platformProbeFailed": "The device capabilities could not be determined. Try again.",
+  "failure_appUnexpected": "The app hit an unexpected error. Try again.",
+  "failure_appCancelled": "The operation was cancelled before completion.",
+  "failure_storageOpenFailed": "The app database could not be opened. Restart the app; if it keeps happening, free up storage space.",
+  "failure_storageMigrationFailed": "The app database could not be updated to the new version. Restart the app; if it keeps happening, reinstall it.",
+  "failure_storageWriteFailed": "Your changes could not be saved. Check that the device has free storage space and try again.",
+  "failure_storageCorrupt": "The app database is damaged. Restart the app; if it keeps happening, reinstall it.",
+  "badge_progress": "Progress {percent} percent",
+  "badge_unwatchedEpisodes": "{count, plural, other{{number} unwatched episodes}}",
+  "cast_castingTo": "Casting to {device}",
+  "detail_browse": "Browse {label}",
+  "detail_resumeAt": "Resume {time}",
+  "episode_title": "E{number} · {title}",
+  "episode_minutes": "{minutes} min",
+  "filter_sortBy": "Sort: {sort}",
+  "filter_yearRange": "{from} – {to}",
+  "home_featuredItem": "Featured item {index} of {count}",
+  "playlink_remove": "Remove {label}",
+  "play_seeders": "{count, plural, other{{number} seeders}}",
+  "rating_imdb": "IMDb rating {score}",
+  "rating_tmdb": "TMDB rating {score}",
+  "rating_tomatoFresh": "Rotten Tomatoes fresh {score}",
+  "rating_tomatoRotten": "Rotten Tomatoes rotten {score}",
+  "shelf_removeContinue": "Remove from Continue Watching",
+  "year_lastYears": "{count, plural, other{Last {number} years}}",
+  "failure_unknown": "Something went wrong while processing this request ({code}).",
+  "@app_title": {
+    "description": "App UI: title; displayed in app screens."
+  },
+  "@settings_language_title": {
+    "description": "Settings UI: language_title; displayed in settings screens."
+  },
+  "@settings_language_system": {
+    "description": "Settings UI: language_system; displayed in settings screens."
+  },
+  "@settings_language_en": {
+    "description": "Settings UI: language_en; displayed in settings screens."
+  },
+  "@settings_language_fa": {
+    "description": "Settings UI: language_fa; displayed in settings screens."
+  },
+  "@common_retry": {
+    "description": "Common UI: retry; displayed in shared shell, browse, detail, dialogs and buttons."
+  },
+  "@common_cancel": {
+    "description": "Common UI: cancel; displayed in shared shell, browse, detail, dialogs and buttons."
+  },
+  "@player_errorTitle": {
+    "description": "Player UI: short heading of the playback error card."
+  },
+  "@player_tryAnotherSource": {
+    "description": "Player UI: error card button that opens the source list for the same title."
+  },
+  "@common_close": {
+    "description": "Common UI: close; displayed in shared shell, browse, detail, dialogs and buttons."
+  },
+  "@common_back": {
+    "description": "Common UI: back; displayed in shared shell, browse, detail, dialogs and buttons."
+  },
+  "@common_play": {
+    "description": "Common UI: play; displayed in shared shell, browse, detail, dialogs and buttons."
+  },
+  "@common_resume": {
+    "description": "Common UI: resume; displayed in shared shell, browse, detail, dialogs and buttons."
+  },
+  "@common_seeAll": {
+    "description": "Common UI: seeAll; displayed in shared shell, browse, detail, dialogs and buttons."
+  },
+  "@common_loading": {
+    "description": "Common UI: loading; displayed in shared shell, browse, detail, dialogs and buttons."
+  },
+  "@common_details": {
+    "description": "Common UI: details; displayed in shared shell, browse, detail, dialogs and buttons."
+  },
+  "@common_on": {
+    "description": "Common UI: on; displayed in shared shell, browse, detail, dialogs and buttons."
+  },
+  "@common_off": {
+    "description": "Common UI: off; displayed in shared shell, browse, detail, dialogs and buttons."
+  },
+  "@common_auto": {
+    "description": "Common UI: auto; displayed in shared shell, browse, detail, dialogs and buttons."
+  },
+  "@common_anyYear": {
+    "description": "Common UI: anyYear; displayed in shared shell, browse, detail, dialogs and buttons."
+  },
+  "@common_apply": {
+    "description": "Common UI: apply; displayed in shared shell, browse, detail, dialogs and buttons."
+  },
+  "@common_clear": {
+    "description": "Common UI: clear; displayed in shared shell, browse, detail, dialogs and buttons."
+  },
+  "@common_clearAll": {
+    "description": "Common UI: clearAll; displayed in shared shell, browse, detail, dialogs and buttons."
+  },
+  "@common_default": {
+    "description": "Common UI: default; displayed in shared shell, browse, detail, dialogs and buttons."
+  },
+  "@common_genres": {
+    "description": "Common UI: genres; displayed in shared shell, browse, detail, dialogs and buttons."
+  },
+  "@common_less": {
+    "description": "Common UI: less; displayed in shared shell, browse, detail, dialogs and buttons."
+  },
+  "@common_more": {
+    "description": "Common UI: more; displayed in shared shell, browse, detail, dialogs and buttons."
+  },
+  "@common_movies": {
+    "description": "Common UI: movies; displayed in shared shell, browse, detail, dialogs and buttons."
+  },
+  "@common_pause": {
+    "description": "Common UI: pause; displayed in shared shell, browse, detail, dialogs and buttons."
+  },
+  "@common_playLink": {
+    "description": "Common UI: playLink; displayed in shared shell, browse, detail, dialogs and buttons."
+  },
+  "@common_search": {
+    "description": "Common UI: search; displayed in shared shell, browse, detail, dialogs and buttons."
+  },
+  "@common_tv": {
+    "description": "Common UI: tv; displayed in shared shell, browse, detail, dialogs and buttons."
+  },
+  "@common_tvShows": {
+    "description": "Common UI: tvShows; displayed in shared shell, browse, detail, dialogs and buttons."
+  },
+  "@common_watched": {
+    "description": "Common UI: watched; displayed in shared shell, browse, detail, dialogs and buttons."
+  },
+  "@common_continueWatching": {
+    "description": "Title of the Home row of partly watched titles."
+  },
+  "@common_liked": {
+    "description": "Common UI: liked; displayed in shared shell, browse, detail, dialogs and buttons."
+  },
+  "@common_home": {
+    "description": "Common UI: home; displayed in shared shell, browse, detail, dialogs and buttons."
+  },
+  "@common_settings": {
+    "description": "Common UI: settings; displayed in shared shell, browse, detail, dialogs and buttons."
+  },
+  "@artwork_unavailable": {
+    "description": "Artwork UI: unavailable; displayed in artwork screens."
+  },
+  "@cast_airPlay": {
+    "description": "Cast UI: airPlay; displayed in cast screens."
+  },
+  "@cast_checking": {
+    "description": "Cast UI: checking; displayed in cast screens."
+  },
+  "@cast_looking": {
+    "description": "Cast UI: looking; displayed in cast screens."
+  },
+  "@cast_notCompatible": {
+    "description": "Cast UI: notCompatible; displayed in cast screens."
+  },
+  "@cast_stop": {
+    "description": "Cast UI: stop; displayed in cast screens."
+  },
+  "@cast_title": {
+    "description": "Cast UI: title; displayed in cast screens."
+  },
+  "@detail_about": {
+    "description": "Detail UI: about; displayed in detail screens."
+  },
+  "@detail_cast": {
+    "description": "Detail UI: cast; displayed in detail screens."
+  },
+  "@detail_info": {
+    "description": "Detail UI: info; displayed in detail screens."
+  },
+  "@detail_kindMovie": {
+    "description": "Detail UI: kindMovie; displayed in detail screens."
+  },
+  "@detail_kindTvShow": {
+    "description": "Detail UI: kindTvShow; displayed in detail screens."
+  },
+  "@detail_like": {
+    "description": "Detail UI: like; displayed in detail screens."
+  },
+  "@detail_moreLikeThis": {
+    "description": "Detail UI: moreLikeThis; displayed in detail screens."
+  },
+  "@detail_trailer": {
+    "description": "Detail UI: trailer; displayed in detail screens."
+  },
+  "@detail_trailers": {
+    "description": "Detail UI: trailers; displayed in detail screens."
+  },
+  "@detail_unlike": {
+    "description": "Detail UI: unlike; displayed in detail screens."
+  },
+  "@detail_watchlist": {
+    "description": "Detail UI: watchlist; displayed in detail screens."
+  },
+  "@episode_details": {
+    "description": "Episode UI: details; displayed in series episode rows."
+  },
+  "@filter_allCountries": {
+    "description": "Filter UI: allCountries; displayed in filter screens."
+  },
+  "@filter_country": {
+    "description": "Filter UI: country; displayed in filter screens."
+  },
+  "@filter_sort": {
+    "description": "Filter UI: sort; displayed in filter screens."
+  },
+  "@genres_noMatch": {
+    "description": "Genres UI: noMatch; displayed in genres screens."
+  },
+  "@genres_search": {
+    "description": "Genres UI: search; displayed in genres screens."
+  },
+  "@grid_loadFailed": {
+    "description": "Grid UI: loadFailed; displayed in grid screens."
+  },
+  "@library_empty": {
+    "description": "Library UI: empty; displayed in library screens."
+  },
+  "@library_noMatch": {
+    "description": "Library UI: noMatch; displayed in library screens."
+  },
+  "@library_openFeatured": {
+    "description": "Library UI: openFeatured; displayed in library screens."
+  },
+  "@library_refresh": {
+    "description": "Library UI: refresh; displayed in library screens."
+  },
+  "@library_searchTitle": {
+    "description": "Library UI: searchTitle; displayed in library screens."
+  },
+  "@library_series": {
+    "description": "Library UI: series; displayed in library screens."
+  },
+  "@menu_mediaOptions": {
+    "description": "Menu UI: mediaOptions; displayed in menu screens."
+  },
+  "@person_knownFor": {
+    "description": "Person UI: knownFor; displayed in person screens."
+  },
+  "@playlink_clearConfirm": {
+    "description": "Playlink UI: clearConfirm; displayed in playLink screens."
+  },
+  "@playlink_hint": {
+    "description": "Playlink UI: hint; displayed in playLink screens. LTR: URLs, file names and diagnostic codes remain LTR."
+  },
+  "@playlink_noFiles": {
+    "description": "Playlink UI: shown instead of the Import .torrent button where the platform has no file picker (tvOS)."
+  },
+  "@playlink_import": {
+    "description": "Playlink UI: import; displayed in playLink screens. LTR: URLs, file names and diagnostic codes remain LTR."
+  },
+  "@playlink_insert": {
+    "description": "Playlink UI: insert; displayed in playLink screens."
+  },
+  "@playlink_recent": {
+    "description": "Playlink UI: recent; displayed in playLink screens."
+  },
+  "@playlink_recentEmpty": {
+    "description": "Playlink UI: recentEmpty; displayed in playLink screens."
+  },
+  "@play_finding": {
+    "description": "Play UI: finding; displayed in play screens."
+  },
+  "@play_infoFileName": {
+    "description": "Play UI: infoFileName; displayed in play screens. LTR: URLs, file names and diagnostic codes remain LTR."
+  },
+  "@play_badgeDubbed": {
+    "description": "Play UI: badgeDubbed; displayed in the sources list quality badges for a Persian-dubbed stream."
+  },
+  "@play_infoRelease": {
+    "description": "Play UI: infoRelease; displayed in play screens. LTR: URLs, file names and diagnostic codes remain LTR."
+  },
+  "@play_insertLink": {
+    "description": "Play UI: insertLink; displayed in play screens."
+  },
+  "@play_best": {
+    "description": "Play UI: first row of a stream list that plays the best stream."
+  },
+  "@play_otherSources": {
+    "description": "Play UI: chip on the phone stream list that goes back to the provider list."
+  },
+  "@play_pickProvider": {
+    "description": "Play UI: pickProvider; displayed in play screens."
+  },
+  "@play_refresh": {
+    "description": "Play UI: refresh; displayed in play screens."
+  },
+  "@play_sortSeeds": {
+    "description": "Play UI: sortSeeds; displayed in play screens."
+  },
+  "@play_sortSize": {
+    "description": "Play UI: sortSize; displayed in play screens."
+  },
+  "@play_sortStreams": {
+    "description": "Play UI: sortStreams; displayed in play screens."
+  },
+  "@play_torrent": {
+    "description": "Play UI: torrent; displayed in play screens."
+  },
+  "@row_scrollLeft": {
+    "description": "Row UI: scrollLeft; displayed in row screens."
+  },
+  "@row_scrollRight": {
+    "description": "Row UI: scrollRight; displayed in row screens."
+  },
+  "@search_hint": {
+    "description": "Search UI: hint; displayed in search screens."
+  },
+  "@search_noResults": {
+    "description": "Search UI: noResults; displayed in search screens."
+  },
+  "@search_noResultsBody": {
+    "description": "Search UI: noResultsBody; displayed in search screens."
+  },
+  "@search_promptTitle": {
+    "description": "Search UI: promptTitle; displayed in search screens."
+  },
+  "@search_promptBody": {
+    "description": "Search UI: promptBody; displayed in search screens."
+  },
+  "@search_recent": {
+    "description": "Search UI: recent; displayed in search screens."
+  },
+  "@sort_popularity": {
+    "description": "Sort UI: popularity; displayed in sort screens."
+  },
+  "@sort_rating": {
+    "description": "Sort UI: rating; displayed in sort screens."
+  },
+  "@sort_releaseDate": {
+    "description": "Sort UI: releaseDate; displayed in sort screens."
+  },
+  "@sort_titleAz": {
+    "description": "Sort UI: titleAz; displayed in sort screens."
+  },
+  "@state_emptyTitle": {
+    "description": "State UI: emptyTitle; displayed in state screens."
+  },
+  "@year_from": {
+    "description": "Year UI: from; displayed in browse year picker."
+  },
+  "@year_pastYear": {
+    "description": "Year UI: pastYear; displayed in browse year picker."
+  },
+  "@year_range": {
+    "description": "Year UI: range; displayed in browse year picker."
+  },
+  "@year_single": {
+    "description": "Year UI: single; displayed in browse year picker."
+  },
+  "@year_singleOrRange": {
+    "description": "Year UI: singleOrRange; displayed in browse year picker."
+  },
+  "@year_title": {
+    "description": "Year UI: title; displayed in browse year picker."
+  },
+  "@year_to": {
+    "description": "Year UI: to; displayed in browse year picker."
+  },
+  "@failure_transportHttpNoRangeSupport": {
+    "description": "Failure UI: transportHttpNoRangeSupport; displayed in error states."
+  },
+  "@failure_transportHttpValidatorChanged": {
+    "description": "Failure UI: transportHttpValidatorChanged; displayed in error states."
+  },
+  "@failure_transportHttpUnreachable": {
+    "description": "Failure UI: transportHttpUnreachable; displayed in error states."
+  },
+  "@failure_transportRangeUnsatisfiable": {
+    "description": "Failure UI: transportRangeUnsatisfiable; displayed in error states."
+  },
+  "@failure_transportTorrentUdpBlocked": {
+    "description": "Failure UI: transportTorrentUdpBlocked; displayed in error states."
+  },
+  "@failure_transportTorrentNoMetadata": {
+    "description": "Failure UI: transportTorrentNoMetadata; displayed in error states."
+  },
+  "@failure_transportTorrentNoPeers": {
+    "description": "Failure UI: transportTorrentNoPeers; displayed in error states."
+  },
+  "@failure_transportTorrentStalled": {
+    "description": "Failure UI: transportTorrentStalled; displayed in error states."
+  },
+  "@failure_transportTorrentFileError": {
+    "description": "Failure UI: transportTorrentFileError; displayed in error states."
+  },
+  "@failure_transportTorrentFileNotFound": {
+    "description": "Failure UI: transportTorrentFileNotFound; displayed in error states."
+  },
+  "@failure_transportEngineUnavailable": {
+    "description": "Failure UI: transportEngineUnavailable; displayed in error states."
+  },
+  "@failure_transportDiskInsufficient": {
+    "description": "Failure UI: transportDiskInsufficient; displayed in error states."
+  },
+  "@failure_transportLocalNotFound": {
+    "description": "Failure UI: transportLocalNotFound; displayed in error states."
+  },
+  "@failure_transportLocalNotReadable": {
+    "description": "Failure UI: transportLocalNotReadable; displayed in error states."
+  },
+  "@failure_transportLocalEmpty": {
+    "description": "Failure UI: transportLocalEmpty; displayed in error states."
+  },
+  "@failure_transportLocalUnsupportedUri": {
+    "description": "Failure UI: transportLocalUnsupportedUri; displayed in error states."
+  },
+  "@failure_playbackOpenFailed": {
+    "description": "Failure UI: playbackOpenFailed; displayed in error states."
+  },
+  "@failure_playbackDecodeFailed": {
+    "description": "Failure UI: playbackDecodeFailed; displayed in error states."
+  },
+  "@failure_playbackSurfaceUnavailable": {
+    "description": "Failure UI: playbackSurfaceUnavailable; displayed in error states."
+  },
+  "@failure_playbackEngineCrashed": {
+    "description": "Failure UI: playbackEngineCrashed; displayed in error states."
+  },
+  "@failure_playbackSourceUnreachable": {
+    "description": "Failure UI: playbackSourceUnreachable; displayed in error states."
+  },
+  "@failure_playbackUnsupportedCodec": {
+    "description": "Failure UI: playbackUnsupportedCodec; displayed in error states."
+  },
+  "@failure_playbackTrackSelectionFailed": {
+    "description": "Failure UI: playbackTrackSelectionFailed; displayed in error states."
+  },
+  "@failure_playbackSubtitleLoadFailed": {
+    "description": "Failure UI: playbackSubtitleLoadFailed; displayed in error states."
+  },
+  "@failure_platformUnsupported": {
+    "description": "Failure UI: platformUnsupported; displayed in error states."
+  },
+  "@failure_platformPermissionDenied": {
+    "description": "Failure UI: platformPermissionDenied; displayed in error states."
+  },
+  "@failure_platformDisplaySwitchFailed": {
+    "description": "Failure UI: platformDisplaySwitchFailed; displayed in error states."
+  },
+  "@failure_platformAudioDeviceLost": {
+    "description": "Failure UI: platformAudioDeviceLost; displayed in error states."
+  },
+  "@failure_platformProbeFailed": {
+    "description": "Failure UI: platformProbeFailed; displayed in error states."
+  },
+  "@failure_appUnexpected": {
+    "description": "Failure UI: appUnexpected; displayed in error states."
+  },
+  "@failure_appCancelled": {
+    "description": "Failure UI: appCancelled; displayed in error states."
+  },
+  "@badge_progress": {
+    "description": "Badge UI: progress; displayed in media progress badges.",
+    "placeholders": {
+      "percent": {
+        "type": "String"
+      }
+    }
+  },
+  "@badge_unwatchedEpisodes": {
+    "description": "Badge UI: unwatchedEpisodes; displayed in media progress badges.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "number": {
+        "type": "String"
+      }
+    }
+  },
+  "@cast_castingTo": {
+    "description": "Cast UI: castingTo; displayed in cast screens.",
+    "placeholders": {
+      "device": {
+        "type": "String"
+      }
+    }
+  },
+  "@detail_browse": {
+    "description": "Detail UI: browse; displayed in detail screens.",
+    "placeholders": {
+      "label": {
+        "type": "String"
+      }
+    }
+  },
+  "@detail_resumeAt": {
+    "description": "Detail UI: resumeAt; displayed in detail screens.",
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "@episode_title": {
+    "description": "Episode UI: title; displayed in series episode rows.",
+    "placeholders": {
+      "number": {
+        "type": "String"
+      },
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "@episode_minutes": {
+    "description": "Episode UI: minutes; displayed in series episode rows.",
+    "placeholders": {
+      "minutes": {
+        "type": "String"
+      }
+    }
+  },
+  "@filter_sortBy": {
+    "description": "Filter UI: sortBy; displayed in filter screens.",
+    "placeholders": {
+      "sort": {
+        "type": "String"
+      }
+    }
+  },
+  "@filter_yearRange": {
+    "description": "Filter UI: yearRange; displayed in filter screens.",
+    "placeholders": {
+      "from": {
+        "type": "String"
+      },
+      "to": {
+        "type": "String"
+      }
+    }
+  },
+  "@home_featuredItem": {
+    "description": "Home UI: featuredItem; displayed in home screens.",
+    "placeholders": {
+      "index": {
+        "type": "String"
+      },
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "@playlink_remove": {
+    "description": "Playlink UI: remove; displayed in playLink screens.",
+    "placeholders": {
+      "label": {
+        "type": "String"
+      }
+    }
+  },
+  "@play_seeders": {
+    "description": "Play UI: seeders; displayed in play screens.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "number": {
+        "type": "String"
+      }
+    }
+  },
+  "@rating_imdb": {
+    "description": "Rating UI: imdb; displayed in detail rating badges.",
+    "placeholders": {
+      "score": {
+        "type": "String"
+      }
+    }
+  },
+  "@rating_tmdb": {
+    "description": "Rating UI: tmdb; displayed in detail rating badges.",
+    "placeholders": {
+      "score": {
+        "type": "String"
+      }
+    }
+  },
+  "@rating_tomatoFresh": {
+    "description": "Rating UI: tomatoFresh; displayed in detail rating badges.",
+    "placeholders": {
+      "score": {
+        "type": "String"
+      }
+    }
+  },
+  "@rating_tomatoRotten": {
+    "description": "Rating UI: tomatoRotten; displayed in detail rating badges.",
+    "placeholders": {
+      "score": {
+        "type": "String"
+      }
+    }
+  },
+  "@shelf_removeContinue": {
+    "description": "Continue Watching row context menu removal action."
+  },
+  "@year_lastYears": {
+    "description": "Year UI: lastYears; displayed in browse year picker.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "number": {
+        "type": "String"
+      }
+    }
+  },
+  "@failure_unknown": {
+    "description": "Failure UI: unknown; displayed in error states. LTR: URLs, file names and diagnostic codes remain LTR.",
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "common_dismiss": "Dismiss",
+  "@common_dismiss": {
+    "description": "common UI: dismiss, shown in the corresponding shell, screen or state."
+  },
+  "state_errorTitle": "Unable to continue",
+  "@state_errorTitle": {
+    "description": "state UI: errorTitle, shown in the corresponding shell, screen or state."
+  },
+  "state_hideCode": "Hide details",
+  "@state_hideCode": {
+    "description": "state UI: hideCode, shown in the corresponding shell, screen or state."
+  },
+  "state_showCode": "Details",
+  "@state_showCode": {
+    "description": "state UI: showCode, shown in the corresponding shell, screen or state."
+  },
+  "state_copyDetails": "Copy",
+  "@state_copyDetails": {
+    "description": "Error details: copies the error code and message."
+  },
+  "state_offline": "You're offline",
+  "@state_offline": {
+    "description": "state UI: offline, shown in the corresponding shell, screen or state."
+  },
+  "state_offlineBody": "Check your connection. We'll retry automatically.",
+  "@state_offlineBody": {
+    "description": "state UI: offlineBody, shown in the corresponding shell, screen or state."
+  },
+  "state_reconnecting": "Reconnecting…",
+  "@state_reconnecting": {
+    "description": "state UI: reconnecting, shown in the corresponding shell, screen or state."
+  },
+  "state_retryFailed": "Still offline. Try again.",
+  "@state_retryFailed": {
+    "description": "state UI: retryFailed, shown in the corresponding shell, screen or state."
+  },
+  "home_trendingMovies": "Trending Movies",
+  "@home_trendingMovies": {
+    "description": "home UI: trendingMovies, shown in the corresponding shell, screen or state."
+  },
+  "home_trendingShows": "Trending Shows",
+  "@home_trendingShows": {
+    "description": "home UI: trendingShows, shown in the corresponding shell, screen or state."
+  },
+  "liked_emptyTitle": "No liked titles yet",
+  "@liked_emptyTitle": {
+    "description": "liked UI: emptyTitle, shown in the corresponding shell, screen or state."
+  },
+  "liked_emptyBody": "Titles you like appear here.",
+  "@liked_emptyBody": {
+    "description": "liked UI: emptyBody, shown in the corresponding shell, screen or state."
+  },
+  "liked_browseMovies": "Browse movies",
+  "@liked_browseMovies": {
+    "description": "liked UI: browseMovies, shown in the corresponding shell, screen or state."
+  },
+  "app_resolvingCache": "resolving cache path…",
+  "@app_resolvingCache": {
+    "description": "app UI: resolvingCache, shown in the corresponding shell, screen or state."
+  },
+  "state_loading": "Loading",
+  "@state_loading": {
+    "description": "state UI: loading, shown in the corresponding shell, screen or state."
+  },
+  "playlink_badMagnet": "Not a playable link: bad magnet link.",
+  "@playlink_badMagnet": {
+    "description": "Play link validation or source-provider error shown to the viewer. LTR: paths, host names and HTTP status codes."
+  },
+  "playlink_invalid": "Not a playable link.",
+  "@playlink_invalid": {
+    "description": "Play link validation or source-provider error shown to the viewer. LTR: paths, host names and HTTP status codes."
+  },
+  "playlink_fileMissing": "Torrent file not found: {path}",
+  "@playlink_fileMissing": {
+    "description": "Play link validation or source-provider error shown to the viewer. LTR: paths, host names and HTTP status codes.",
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "playlink_unreachable": "Could not reach {host}.",
+  "@playlink_unreachable": {
+    "description": "Play link validation or source-provider error shown to the viewer. LTR: paths, host names and HTTP status codes.",
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "playlink_httpStatus": "The torrent link answered {status}.",
+  "@playlink_httpStatus": {
+    "description": "Play link validation or source-provider error shown to the viewer. LTR: paths, host names and HTTP status codes.",
+    "placeholders": {
+      "status": {
+        "type": "String"
+      }
+    }
+  },
+  "playlink_tooLarge": "The torrent file is larger than 10 MB.",
+  "@playlink_tooLarge": {
+    "description": "Play link validation or source-provider error shown to the viewer. LTR: paths, host names and HTTP status codes."
+  },
+  "playlink_notTorrent": "The link did not return a torrent file.",
+  "@playlink_notTorrent": {
+    "description": "Play link validation or source-provider error shown to the viewer. LTR: paths, host names and HTTP status codes."
+  },
+  "playlink_downloadFailed": "Could not download the torrent from {host}.",
+  "@playlink_downloadFailed": {
+    "description": "Play link validation or source-provider error shown to the viewer. LTR: paths, host names and HTTP status codes.",
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "play_providerUnavailable": "This provider is unavailable right now.",
+  "@play_providerUnavailable": {
+    "description": "Play link validation or source-provider error shown to the viewer. LTR: paths, host names and HTTP status codes."
+  },
+  "cast_failedToCast": "Couldn't cast to {device}",
+  "@cast_failedToCast": {
+    "description": "Error below cast target rows when connecting fails.",
+    "placeholders": {
+      "device": {
+        "type": "String"
+      }
+    }
+  },
+  "subtitle_picker": "Subtitles",
+  "@subtitle_picker": {
+    "description": "App subtitle-file import dialog or validation error, shown by the importing widget. LTR: file names and raw filesystem diagnostics."
+  },
+  "subtitle_invalidZip": "Not a valid zip file.",
+  "@subtitle_invalidZip": {
+    "description": "App subtitle-file import dialog or validation error, shown by the importing widget. LTR: file names and raw filesystem diagnostics."
+  },
+  "subtitle_damagedDirectory": "Zip directory is damaged.",
+  "@subtitle_damagedDirectory": {
+    "description": "App subtitle-file import dialog or validation error, shown by the importing widget. LTR: file names and raw filesystem diagnostics."
+  },
+  "subtitle_unsafeName": "Unsafe file name in zip: {name}",
+  "@subtitle_unsafeName": {
+    "description": "App subtitle-file import dialog or validation error, shown by the importing widget. LTR: file names and raw filesystem diagnostics.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "subtitle_encrypted": "Zip entry is encrypted: {name}",
+  "@subtitle_encrypted": {
+    "description": "App subtitle-file import dialog or validation error, shown by the importing widget. LTR: file names and raw filesystem diagnostics.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "subtitle_entryTooLarge": "Subtitle in zip is too large: {name}",
+  "@subtitle_entryTooLarge": {
+    "description": "App subtitle-file import dialog or validation error, shown by the importing widget. LTR: file names and raw filesystem diagnostics.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "subtitle_unsupportedCompression": "Unsupported zip compression: {name}",
+  "@subtitle_unsupportedCompression": {
+    "description": "App subtitle-file import dialog or validation error, shown by the importing widget. LTR: file names and raw filesystem diagnostics.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "subtitle_damagedEntry": "Zip entry is damaged: {name}",
+  "@subtitle_damagedEntry": {
+    "description": "App subtitle-file import dialog or validation error, shown by the importing widget. LTR: file names and raw filesystem diagnostics.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "subtitle_damagedZip": "Zip file is damaged.",
+  "@subtitle_damagedZip": {
+    "description": "App subtitle-file import dialog or validation error, shown by the importing widget. LTR: file names and raw filesystem diagnostics."
+  },
+  "subtitle_emptyZip": "No subtitle files found in the zip.",
+  "@subtitle_emptyZip": {
+    "description": "App subtitle-file import dialog or validation error, shown by the importing widget. LTR: file names and raw filesystem diagnostics."
+  },
+  "subtitle_unsupportedType": "Unsupported file type: {name}",
+  "@subtitle_unsupportedType": {
+    "description": "App subtitle-file import dialog or validation error, shown by the importing widget. LTR: file names and raw filesystem diagnostics.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "subtitle_fileTooLarge": "File is too large: {name}",
+  "@subtitle_fileTooLarge": {
+    "description": "App subtitle-file import dialog or validation error, shown by the importing widget. LTR: file names and raw filesystem diagnostics.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "subtitle_readFailed": "Could not read {name}: {error}",
+  "@subtitle_readFailed": {
+    "description": "App subtitle-file import dialog or validation error, shown by the importing widget. LTR: file names and raw filesystem diagnostics.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "settings_playback_resume_label": "Resume playback",
+  "settings_playback_autoPlayNext_label": "Auto-play next episode",
+  "settings_playback_rememberPosition_label": "Remember position",
+  "settings_playback_speed_label": "Playback speed",
+  "settings_playback_syncToDisplay_label": "Sync to display",
+  "settings_playback_avSyncCorrection_label": "A/V sync correction",
+  "settings_playback_cachePreset_label": "Cache preset",
+  "settings_playback_demuxerCacheSize_label": "Demuxer cache size",
+  "settings_playback_readAhead_label": "Read ahead",
+  "settings_playback_networkTimeout_label": "Network timeout",
+  "settings_video_hwdec_label": "Hardware decoding",
+  "settings_video_hdr_label": "HDR handling",
+  "settings_video_matchFrameRate_label": "Match frame rate",
+  "settings_video_matchResolution_label": "Match resolution",
+  "settings_video_aspectRatio_label": "Aspect ratio",
+  "settings_video_decoder_label": "Video decoder",
+  "settings_video_scalingQuality_label": "Scaling quality",
+  "settings_video_deinterlace_label": "Deinterlacing",
+  "settings_video_toneMapping_label": "HDR to SDR tone mapping",
+  "settings_video_pixelFormat_label": "Pixel format",
+  "settings_video_bitDepth_label": "Bit depth",
+  "settings_video_chroma_label": "Chroma",
+  "settings_video_dithering_label": "Dithering",
+  "settings_video_interpolation_label": "Interpolation",
+  "settings_video_debanding_label": "Debanding",
+  "settings_video_gpuRendering_label": "GPU rendering options",
+  "settings_video_displayModeWhitelist_label": "Display mode whitelist",
+  "settings_audio_outputDevice_label": "Output device",
+  "settings_audio_speakerLayout_label": "Speaker layout",
+  "settings_audio_normalizeVolume_label": "Normalize volume",
+  "settings_audio_outputMode_label": "Output mode",
+  "settings_audio_passthrough_label": "Passthrough",
+  "settings_audio_passthroughDevice_label": "Passthrough device",
+  "settings_audio_receiver_dolbyDigital_label": "Receiver supports Dolby Digital",
+  "settings_audio_receiver_ddPlus_label": "Receiver supports Dolby Digital Plus",
+  "settings_audio_receiver_dts_label": "Receiver supports DTS",
+  "settings_audio_receiver_trueHd_label": "Receiver supports Dolby TrueHD",
+  "settings_audio_receiver_dtsHd_label": "Receiver supports DTS-HD",
+  "settings_audio_receiver_atmos_label": "Receiver supports Dolby Atmos",
+  "settings_audio_receiver_dtsX_label": "Receiver supports DTS:X",
+  "settings_audio_multichannelLpcm_label": "Multichannel LPCM",
+  "settings_audio_ac3Transcode_label": "AC3 transcoding",
+  "settings_audio_stereoUpmix_label": "Stereo upmix",
+  "settings_audio_downmixDialogue_label": "Downmix dialogue",
+  "settings_audio_resamplingQuality_label": "Resampling quality",
+  "settings_audio_sampleRate_label": "Sample rate",
+  "settings_audio_exclusiveMode_label": "Exclusive mode",
+  "settings_audio_deviceKeepAlive_label": "Device keep alive",
+  "settings_subtitles_autoEnable_label": "Auto enable",
+  "settings_subtitles_hearingImpaired_label": "Hearing impaired",
+  "settings_subtitles_font_label": "Font",
+  "settings_subtitles_position_label": "Position",
+  "settings_subtitles_encoding_label": "Encoding",
+  "settings_subtitles_border_label": "Border",
+  "settings_subtitles_shadow_label": "Shadow",
+  "settings_subtitles_background_label": "Background",
+  "settings_subtitles_delay_label": "Delay",
+  "settings_subtitles_forcedBehaviour_label": "Forced behaviour",
+  "settings_subtitles_assStyling_label": "ASS/SSA styling",
+  "settings_display_monitor_label": "Monitor",
+  "settings_display_fullscreenMode_label": "Fullscreen mode",
+  "settings_display_refreshRate_label": "Refresh rate",
+  "settings_display_hdrOutputMode_label": "Hdr output mode",
+  "settings_display_calibration_label": "Calibration",
+  "settings_streaming_quality_label": "Quality",
+  "settings_streaming_protocol_label": "Protocol",
+  "settings_streaming_cacheSizeLimit_label": "Cache size limit",
+  "settings_streaming_bufferSize_label": "Buffer size",
+  "settings_streaming_prebuffer_label": "Prebuffer",
+  "settings_streaming_maxHttpConnections_label": "Max HTTP connections",
+  "settings_streaming_connectionTimeout_label": "Connection timeout",
+  "settings_streaming_retryCount_label": "Retry count",
+  "settings_streaming_proxy_label": "Proxy",
+  "settings_streaming_userAgent_label": "User agent",
+  "settings_streaming_headers_label": "Custom HTTP headers",
+  "settings_streaming_tls_label": "TLS options",
+  "settings_downloads_bandwidthLimit_label": "Bandwidth limit",
+  "settings_downloads_torrentDownLimit_label": "Torrent down limit",
+  "settings_downloads_torrentUpLimit_label": "Torrent up limit",
+  "settings_downloads_connectionLimit_label": "Connection limit",
+  "settings_downloads_peerLimit_label": "Peer limit",
+  "settings_downloads_seeding_label": "Seeding",
+  "settings_downloads_tracker_label": "Tracker",
+  "settings_downloads_dht_label": "DHT",
+  "settings_downloads_pex_label": "PEX",
+  "settings_languages_preferOriginalAudio_label": "Prefer original audio",
+  "settings_languages_preferForcedSubtitles_label": "Prefer forced subtitles",
+  "settings_languages_preferBestAudio_label": "Prefer best audio",
+  "settings_languages_trackPriority_label": "Track priority",
+  "settings_performance_mode_label": "Mode",
+  "settings_performance_gpuQuality_label": "GPU quality",
+  "settings_performance_backgroundPreload_label": "Background preload",
+  "settings_performance_decoderThreads_label": "Decoder threads",
+  "settings_performance_maxDecoderResolution_label": "Max decoder resolution",
+  "settings_advanced_customMpvOptions_label": "Custom mpv options",
+  "settings_playback_preferredAudioLanguage_label": "Preferred audio language",
+  "settings_playback_preferredSubtitleLanguage_label": "Preferred subtitle language",
+  "settings_playback_defaultSubtitleSize_label": "Subtitle size",
+  "settings_app_language_label": "Language",
+  "settings_language_choice_en": "English",
+  "settings_language_choice_fa": "Persian",
+  "settings_language_choice_ar": "Arabic",
+  "settings_language_choice_fr": "French",
+  "settings_language_choice_de": "German",
+  "settings_language_choice_es": "Spanish",
+  "settings_language_choice_tr": "Turkish",
+  "settings_language_choice_ru": "Russian",
+  "settings_language_choice_ja": "Japanese",
+  "settings_language_choice_ko": "Korean",
+  "settings_language_choice_zh": "Chinese",
+  "settings_playback_resume_choice_Ask": "Ask",
+  "settings_playback_resume_choice_Always": "Always",
+  "settings_playback_resume_choice_Never": "Never",
+  "settings_playback_cachePreset_choice_Low_latency": "Low latency",
+  "settings_playback_cachePreset_choice_Balanced": "Balanced",
+  "settings_playback_cachePreset_choice_Large": "Large",
+  "settings_video_hdr_choice_Force_SDR": "Force SDR",
+  "settings_video_hdr_choice_Passthrough_HDR": "Passthrough HDR",
+  "settings_video_matchFrameRate_choice_On_start_stop": "On start-stop",
+  "settings_video_matchFrameRate_choice_Always": "Always",
+  "settings_video_aspectRatio_choice_Original": "Original",
+  "settings_video_aspectRatio_choice_Fit": "Fit",
+  "settings_video_aspectRatio_choice_Fill": "Fill",
+  "settings_video_aspectRatio_choice_Stretch": "Stretch",
+  "settings_video_decoder_choice_hardware": "hardware",
+  "settings_video_decoder_choice_software": "software",
+  "settings_video_scalingQuality_choice_Fast": "Fast",
+  "settings_video_scalingQuality_choice_Balanced": "Balanced",
+  "settings_video_scalingQuality_choice_High": "High",
+  "settings_video_toneMapping_choice_clip": "clip",
+  "settings_video_toneMapping_choice_mobius": "mobius",
+  "settings_video_toneMapping_choice_reinhard": "reinhard",
+  "settings_video_toneMapping_choice_hable": "hable",
+  "settings_video_toneMapping_choice_gamma": "gamma",
+  "settings_video_toneMapping_choice_linear": "linear",
+  "settings_video_toneMapping_choice_spline": "spline",
+  "settings_video_toneMapping_choice_bt_2390": "bt.2390",
+  "settings_video_toneMapping_choice_bt_2446a": "bt.2446a",
+  "settings_video_toneMapping_choice_st2094_40": "st2094-40",
+  "settings_video_toneMapping_choice_st2094_10": "st2094-10",
+  "settings_video_pixelFormat_choice_nv12": "nv12",
+  "settings_video_pixelFormat_choice_yuv420p": "yuv420p",
+  "settings_video_pixelFormat_choice_yuv420p10": "yuv420p10",
+  "settings_video_pixelFormat_choice_yuv422p": "yuv422p",
+  "settings_video_pixelFormat_choice_yuv422p10": "yuv422p10",
+  "settings_video_pixelFormat_choice_yuv444p": "yuv444p",
+  "settings_video_pixelFormat_choice_yuv444p10": "yuv444p10",
+  "settings_video_pixelFormat_choice_rgb24": "rgb24",
+  "settings_video_chroma_choice_4_2_0": "4:2:0",
+  "settings_video_chroma_choice_4_2_2": "4:2:2",
+  "settings_video_chroma_choice_4_4_4": "4:4:4",
+  "settings_video_dithering_choice_fruit": "fruit",
+  "settings_video_dithering_choice_ordered": "ordered",
+  "settings_video_gpuRendering_choice_opengl": "opengl",
+  "settings_audio_speakerLayout_choice_Stereo": "Stereo",
+  "settings_audio_outputMode_choice_Best_Match": "Best Match",
+  "settings_audio_outputMode_choice_Fixed": "Fixed",
+  "settings_audio_outputMode_choice_Optimized": "Optimized",
+  "settings_audio_resamplingQuality_choice_Fast": "Fast",
+  "settings_audio_resamplingQuality_choice_Balanced": "Balanced",
+  "settings_audio_resamplingQuality_choice_High": "High",
+  "settings_subtitles_hearingImpaired_choice_Prefer": "Prefer",
+  "settings_subtitles_hearingImpaired_choice_Avoid": "Avoid",
+  "settings_subtitles_hearingImpaired_choice_No_preference": "No preference",
+  "settings_subtitles_encoding_choice_utf_8": "utf-8",
+  "settings_subtitles_encoding_choice_cp1250": "cp1250",
+  "settings_subtitles_encoding_choice_cp1251": "cp1251",
+  "settings_subtitles_encoding_choice_cp1252": "cp1252",
+  "settings_subtitles_encoding_choice_cp1253": "cp1253",
+  "settings_subtitles_encoding_choice_cp1254": "cp1254",
+  "settings_subtitles_encoding_choice_cp1256": "cp1256",
+  "settings_subtitles_encoding_choice_iso_8859_1": "iso-8859-1",
+  "settings_subtitles_encoding_choice_iso_8859_2": "iso-8859-2",
+  "settings_subtitles_encoding_choice_shift_jis": "shift_jis",
+  "settings_subtitles_encoding_choice_gbk": "gbk",
+  "settings_subtitles_encoding_choice_big5": "big5",
+  "settings_subtitles_encoding_choice_euc_kr": "euc-kr",
+  "settings_subtitles_forcedBehaviour_choice_Always": "Always",
+  "settings_subtitles_forcedBehaviour_choice_Never": "Never",
+  "settings_subtitles_assStyling_choice_Embedded": "Embedded",
+  "settings_subtitles_assStyling_choice_Override": "Override",
+  "settings_subtitles_assStyling_choice_Hybrid": "Hybrid",
+  "settings_display_fullscreenMode_choice_Windowed": "Windowed",
+  "settings_display_fullscreenMode_choice_Fullscreen": "Fullscreen",
+  "settings_display_hdrOutputMode_choice_SDR": "SDR",
+  "settings_display_hdrOutputMode_choice_HDR10": "HDR10",
+  "settings_display_hdrOutputMode_choice_Dolby_Vision": "Dolby Vision",
+  "settings_streaming_quality_choice_Original": "Original",
+  "settings_streaming_cacheSizeLimit_choice_Minimal": "Minimal",
+  "settings_streaming_protocol_choice_HTTP": "HTTP",
+  "settings_streaming_protocol_choice_Torrent": "Torrent",
+  "settings_streaming_tls_choice_Verify": "Verify",
+  "settings_streaming_tls_choice_Don_t_verify": "Don't verify",
+  "settings_downloads_seeding_choice_ratio": "ratio",
+  "settings_downloads_seeding_choice_duration": "duration",
+  "settings_languages_preferBestAudio_choice_Atmos": "Atmos",
+  "settings_languages_preferBestAudio_choice_lossless": "lossless",
+  "settings_languages_preferBestAudio_choice_highest_channel": "highest-channel",
+  "settings_performance_mode_choice_Battery_saver": "Battery saver",
+  "settings_performance_mode_choice_Quality": "Quality",
+  "settings_performance_gpuQuality_choice_Fast": "Fast",
+  "settings_performance_gpuQuality_choice_High": "High",
+  "settings_playback_defaultSubtitleSize_choice_Small": "Small",
+  "settings_playback_defaultSubtitleSize_choice_Normal": "Normal",
+  "settings_playback_defaultSubtitleSize_choice_Large": "Large",
+  "settings_playback_defaultSubtitleSize_choice_Extra_large": "Extra large",
+  "settings_forcedOnly": "Forced only",
+  "settings_original": "Original",
+  "settings_none": "None",
+  "settings_applyNext": "Applies on next playback",
+  "settings_restartNeeded": "Restart needed",
+  "settings_playback_title": "Playback",
+  "settings_video_title": "Video",
+  "settings_audio_title": "Audio",
+  "settings_subtitles_title": "Subtitles",
+  "settings_display_title": "Display",
+  "settings_streaming_title": "Network",
+  "settings_downloads_title": "Downloads & Torrent",
+  "settings_languages_title": "Languages & Tracks",
+  "settings_performance_title": "Performance",
+  "settings_advanced_title": "Advanced",
+  "settings_decrease": "Decrease",
+  "settings_increase": "Increase",
+  "settings_unlimited": "Unlimited",
+  "settings_providers": "Providers",
+  "settings_advancedMode": "Advanced mode",
+  "settings_desc_advancedMode": "Shows advanced and expert options.",
+  "settings_diagnostics": "Diagnostics",
+  "settings_skipForward": "Skip forward",
+  "settings_viewLogs": "View logs",
+  "settings_exportLogs": "Export logs",
+  "settings_logSize": "Log size",
+  "settings_clearLogs": "Clear logs",
+  "settings_clearLogsConfirm": "Delete all saved log files? This cannot be undone.",
+  "settings_logsCleared": "Logs cleared",
+  "settings_logsEmpty": "No log lines yet. Turn on Verbose logging and use the app.",
+  "settings_logsSaved": "Saved: {path}",
+  "@settings_logsSaved": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "settings_verboseLogging": "Verbose logging",
+  "settings_clearCache": "Clear cache",
+  "settings_deviceUnavailable": "Saved audio device unavailable; using Auto.",
+  "settings_noReceiverFormats": "No receiver formats selected",
+  "player_replayTen": "Replay 10 seconds",
+  "player_skipThirty": "Skip 30 seconds",
+  "player_loading": "Loading",
+  "player_chapters": "Chapters",
+  "player_advanced": "Advanced",
+  "player_copyDebug": "Copy debug info",
+  "player_castTo": "Cast to",
+  "player_close": "Close player",
+  "player_subtitles": "Subtitles",
+  "player_audio": "Audio",
+  "player_options": "Options",
+  "player_downloadInfo": "Download info",
+  "player_upNext": "Up Next",
+  "player_download": "Download",
+  "player_errorTitle": "Couldn't play this",
+  "player_tryAnotherSource": "Try another source",
+  "player_nextEpisode": "Next episode",
+  "player_addSubtitleFile": "Add subtitle file…",
+  "player_defaultBadge": "DEFAULT",
+  "player_tracks": "Tracks",
+  "player_video": "Video",
+  "player_upNextUpper": "UP NEXT",
+  "player_playNext": "Play Next",
+  "player_countdownCanceled": "Countdown canceled",
+  "player_resumeCountdown": "Resume countdown",
+  "player_pauseCountdown": "Pause countdown",
+  "player_cancelCountdown": "Cancel countdown",
+  "player_season": "Season",
+  "player_show": "Show",
+  "providers_noAccount": "No account needed",
+  "providers_unavailable": "Sign-in is not available in the app yet",
+  "providers_signedIn": "Signed in",
+  "providers_signedOut": "Not signed in",
+  "providers_free": "Free",
+  "providers_signOut": "Sign out",
+  "providers_signInQr": "Sign in with QR code",
+  "providers_signIn": "Sign in",
+  "providers_login": "Log in",
+  "providers_loginRequired": "Sign in to continue",
+  "providers_buy": "Buy",
+  "providers_signUp": "Sign Up",
+  "providers_username": "Username or email",
+  "providers_apiKey": "API key",
+  "providers_password": "Password",
+  "providers_signingIn": "Signing in…",
+  "providers_newCode": "New code",
+  "providers_copyLink": "Copy link",
+  "providers_linkCopied": "Link copied",
+  "providers_openInBrowser": "Open in browser",
+  "player_infoFormat": "Format",
+  "player_infoSize": "Size",
+  "player_infoLength": "Length",
+  "player_infoBitrate": "Bitrate",
+  "player_infoVideo": "Video",
+  "player_infoAudio": "Audio",
+  "player_infoSubtitle": "Subtitle",
+  "player_infoFile": "File",
+  "player_infoStreams": "Streams",
+  "player_backToSubtitles": "Back to subtitles",
+  "player_subtitleDownloadFailed": "The subtitle could not be downloaded.",
+  "player_subtitleAuthFailed": "The subtitle service rejected your key or login. Sign in again in Settings → Providers.",
+  "player_subtitleQuotaReached": "The daily subtitle download limit is reached. Try again tomorrow.",
+  "player_subtitleServiceDown": "The subtitle service is not responding. Try again later.",
+  "home_limitedMode": "Limited mode — international internet unavailable",
+  "player_subtitleSearchFailed": "Subtitle search failed.",
+  "player_noSubtitlesFound": "No subtitles found for this title.",
+  "player_subtitleSignIn": "Sign in to {services} in Settings → Providers to search them.",
+  "@player_subtitleSignIn": {"placeholders": {"services": {"type": "String"}}},
+  "player_noSubtitleSources": "No subtitle sources yet",
+  "player_size": "Size",
+  "player_position": "Position",
+  "player_aspectRatio": "Aspect ratio",
+  "player_downloadSubtitles": "Download subtitles…",
+  "player_subtitleUri": "Subtitle URI",
+  "player_subtitleUriHint": "https://… or file:///…",
+  "player_addExternalSubtitle": "Add external subtitle",
+  "player_fillScreen": "Fill screen",
+  "player_speed": "Speed",
+  "player_reset": "Reset",
+  "player_delay": "Delay {value} s",
+  "@player_delay": {
+    "placeholders": {
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "player_decreaseSubtitleDelay": "Decrease subtitle delay",
+  "player_decreaseAudioDelay": "Decrease audio delay",
+  "player_increaseSubtitleDelay": "Increase subtitle delay",
+  "player_increaseAudioDelay": "Increase audio delay",
+  "player_info": "Info",
+  "player_bottom": "Bottom",
+  "player_raised": "Raised",
+  "providers_signInTo": "Sign in to {name}",
+  "@providers_signInTo": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "providers_scanInstructions": "Scan with a phone signed in to {name}, or open {url} there.",
+  "@providers_scanInstructions": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "url": {
+        "type": "String"
+      }
+    }
+  },
+  "settings_seconds": "{value} seconds",
+  "@settings_seconds": {
+    "placeholders": {
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "settings_cacheUsed": "Cache used",
+  "settings_cacheUsedValue": "{used} of {cap}",
+  "@settings_cacheUsedValue": {
+    "placeholders": {
+      "used": {
+        "type": "String"
+      },
+      "cap": {
+        "type": "String"
+      }
+    }
+  },
+  "settings_savedPictures": "Saved pictures",
+  "settings_savedAnswers": "Saved titles and lists",
+  "settings_savedStreamLists": "Saved stream lists",
+  "settings_clearSaved": "Clear saved data",
+  "settings_clearSavedConfirm": "Delete the saved pictures, titles and stream lists? They load again when needed.",
+  "settings_nothingToClear": "Nothing to clear",
+  "settings_freedMb": "Freed {value} MB",
+  "settings_freedGb": "Freed {value} GB",
+  "@settings_freedMb": {
+    "placeholders": {
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "@settings_freedGb": {
+    "placeholders": {
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "state_noMedia": "No media is available.",
+  "state_offlineWithPeriod": "You're offline.",
+  "player_connecting": "Connecting…",
+  "player_fetchingMetadata": "Fetching metadata…",
+  "player_caching": "Caching…",
+  "player_preparing": "Preparing video…",
+  "player_bufferingProgress": "Buffering {percent}%{speed}",
+  "@player_bufferingProgress": {
+    "placeholders": {
+      "percent": {
+        "type": "int",
+        "format": "decimalPattern"
+      },
+      "speed": {
+        "type": "String"
+      }
+    }
+  },
+  "player_preparingProgress": "Preparing video… {progress}",
+  "@player_preparingProgress": {
+    "placeholders": {
+      "progress": {
+        "type": "String"
+      }
+    }
+  },
+  "player_skipIntro": "Skip Intro",
+  "player_skipCredits": "Skip Credits",
+  "player_skip": "Skip",
+  "player_sourceTorrent_magnet": "Torrent magnet",
+  "player_sourceTorrent_file": "Torrent file",
+  "player_sourceLocal_file": "Local file",
+  "player_sourceWaiting_for_status": "Waiting for status",
+  "player_sourceResolving_source": "Resolving source",
+  "player_sourceReading_metadata": "Reading metadata",
+  "player_sourceBuffering": "Buffering",
+  "player_sourceReady": "Ready",
+  "player_sourceStalled": "Stalled",
+  "player_sourceFailed": "Failed",
+  "player_sourceClosed": "Closed",
+  "diagnostics_Resolution": "Resolution",
+  "diagnostics_Status": "Status",
+  "diagnostics_Log_folder": "Log folder",
+  "diagnostics_Hardware_decoding": "Hardware decoding",
+  "diagnostics_Decoders": "Decoders",
+  "diagnostics_HDR_output": "HDR output",
+  "diagnostics_HDR_formats": "HDR formats",
+  "diagnostics_Display_mode_switching": "Display mode switching",
+  "diagnostics_Audio_passthrough": "Audio passthrough",
+  "diagnostics_Passthrough_formats": "Passthrough formats",
+  "diagnostics_Decoder_fallback": "Decoder fallback",
+  "diagnostics_Video_codec": "Video codec",
+  "diagnostics_Decoder": "Decoder",
+  "diagnostics_Pixel_format": "Pixel format",
+  "diagnostics_Color_matrix": "Color matrix",
+  "diagnostics_Transfer_function": "Transfer function",
+  "diagnostics_Color_primaries": "Color primaries",
+  "diagnostics_HDR_signal_peak": "HDR signal peak",
+  "diagnostics_HDR_max_CLL": "HDR max CLL",
+  "diagnostics_HDR_max_FALL": "HDR max FALL",
+  "diagnostics_Audio_codec": "Audio codec",
+  "diagnostics_Audio_format": "Audio format",
+  "diagnostics_Audio_output": "Audio output",
+  "diagnostics_Audio_output_format": "Audio output format",
+  "diagnostics_Playback": "Playback",
+  "diagnostics_Position": "Position",
+  "diagnostics_Duration": "Duration",
+  "diagnostics_Paused": "Paused",
+  "diagnostics_Volume": "Volume",
+  "diagnostics_Video_width": "Video width",
+  "diagnostics_Video_height": "Video height",
+  "diagnostics_supported": "Supported",
+  "diagnostics_unsupported": "Not supported",
+  "diagnostics_copy": "Copy diagnostics",
+  "diagnostics_previousCrash": "The app closed unexpectedly last time — share the log using Copy diagnostics.",
+  "diagnostics_copied": "Diagnostics copied",
+  "diagnostics_deviceCapabilities": "Device capabilities",
+  "player_sourceStatus": "{state} · {speed} B/s · {connections} connections · {ranges} available ranges",
+  "@player_sourceStatus": {
+    "placeholders": {
+      "state": {
+        "type": "String"
+      },
+      "speed": {
+        "type": "String"
+      },
+      "connections": {
+        "type": "int",
+        "format": "decimalPattern"
+      },
+      "ranges": {
+        "type": "int",
+        "format": "decimalPattern"
+      }
+    }
+  },
+  "player_stats_Source": "Source",
+  "player_stats_Provider": "Provider",
+  "player_stats_Host": "Host",
+  "player_stats_Protocol": "Protocol",
+  "player_stats_TLS": "TLS",
+  "player_stats_Connections": "Connections",
+  "player_stats_Network": "Network",
+  "player_stats_Downloading": "Downloading",
+  "player_stats_Finding_peers": "Finding peers",
+  "player_stats_Complete": "Complete",
+  "player_stats_Failed": "Failed: {message}",
+  "@player_stats_Failed": {
+    "placeholders": {
+      "message": {
+        "type": "String"
+      }
+    }
+  },
+  "player_stats_Speed": "Speed",
+  "player_stats_Speed_down": "Speed down",
+  "player_stats_Speed_up": "Speed up",
+  "player_stats_Pieces": "Pieces",
+  "player_stats_Piece_size": "Piece size",
+  "player_stats_Swarm_tracker_": "Swarm (tracker)",
+  "player_stats_Availability": "Availability",
+  "player_stats_Info_hash": "Info-hash",
+  "player_stats_Time_left": "Time left",
+  "player_stats_Buffer": "Buffer",
+  "player_stats_Buffered_ahead": "Buffered ahead",
+  "player_stats_Cache_in_memory": "Cache in memory",
+  "player_stats_Cache_read_speed": "Cache read speed",
+  "player_stats_Video": "Video",
+  "player_stats_Codec": "Codec",
+  "player_stats_Resolution": "Resolution",
+  "player_stats_Display_size": "Display size",
+  "player_stats_Frame_rate": "Frame rate",
+  "player_stats_Bitrate": "Bitrate",
+  "player_stats_Pixel_format": "Pixel format",
+  "player_stats_Colour": "Colour",
+  "player_stats_Hardware_decoding": "Hardware decoding",
+  "player_stats_Dropped_frames": "Dropped frames",
+  "player_stats_A_V_sync": "A/V sync",
+  "player_stats_Audio": "Audio",
+  "player_stats_Channels": "Channels",
+  "player_stats_Sample_rate": "Sample rate",
+  "player_stats_Output": "Output",
+  "player_stats_Subtitles": "Subtitles",
+  "player_stats_Track": "Track",
+  "player_stats_Player": "Player",
+  "player_stats_Container": "Container",
+  "player_stats_Position": "Position",
+  "player_stats_Engine": "Engine",
+  "player_stats_Downloaded": "Downloaded",
+  "player_stats_Progress": "Progress",
+  "player_statsTitle": "Stats for nerds",
+  "player_stats_Download_speed": "Download speed",
+  "player_stats_Upload_speed": "Upload speed",
+  "player_stats_Seeds_connected": "Seeds connected",
+  "player_stats_Peers_connected": "Peers connected",
+  "player_stats_Swarm": "Swarm",
+  "player_audioOutput": "Audio output: {value}",
+  "@player_audioOutput": {
+    "placeholders": {
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "player_castTab": "cast",
+  "player_triviaTab": "trivia",
+  "player_filmographyTab": "filmography",
+  "player_subtitleUriError": "Enter an HTTP, HTTPS or file subtitle URI.",
+  "settings_numericChoice": "{value}",
+  "@settings_numericChoice": {
+    "placeholders": {
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "settings_valueUnit": "{value} {unit}",
+  "@settings_valueUnit": {
+    "placeholders": {
+      "value": {
+        "type": "String"
+      },
+      "unit": {
+        "type": "String"
+      }
+    }
+  },
+  "settings_unit_connections": "connections",
+  "settings_unit_retries": "retries",
+  "settings_unit_peers": "peers",
+  "settings_unit_threads": "threads",
+  "settings_unit_seconds": "s",
+  "settings_unit_px": "px",
+  "settings_unit_dB": "dB",
+  "settings_unit_MB": "MB",
+  "settings_unit_KBps": "KB/s",
+  "settings_unit_percent": "%",
+  "settings_working": "Working...",
+  "settings_failed": "Failed",
+  "settings_invalidTrackRule": "Invalid rule \"{token}\". Use lang:<code>, original, atmos, lossless, channels or default.",
+  "@settings_invalidTrackRule": {
+    "placeholders": {
+      "token": {
+        "type": "String"
+      }
+    }
+  },
+  "player_playbackPosition": "Playback position",
+  "player_chapterEyebrow": "CHAPTER {number} · {name}",
+  "@player_chapterEyebrow": {
+    "placeholders": {
+      "number": {
+        "type": "int",
+        "format": "decimalPattern"
+      },
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "player_chapter": "Chapter {number}",
+  "@player_chapter": {
+    "placeholders": {
+      "number": {
+        "type": "int",
+        "format": "decimalPattern"
+      }
+    }
+  },
+  "player_insights": "Insights",
+  "player_contentFilter": "Content Filter",
+  "player_filterOn": "{label} (on)",
+  "@player_filterOn": {
+    "placeholders": {
+      "label": {
+        "type": "String"
+      }
+    }
+  },
+  "player_action_subtitles": "subtitles",
+  "player_action_audio": "audio",
+  "player_action_info": "info",
+  "player_action_upNext": "upNext",
+  "player_failure_openFailed": "Failed to open the media",
+  "player_failure_decodeFailed": "Failed to decode the media",
+  "player_failure_engineCrashed": "The playback engine crashed",
+  "player_failure_sourceUnreachable": "The media source became unreachable",
+  "player_failure_unsupportedCodec": "Unsupported codec: {detail}",
+  "@player_failure_unsupportedCodec": {
+    "placeholders": {
+      "detail": {
+        "type": "String"
+      }
+    }
+  },
+  "player_failure_trackSelectionFailed": "Failed to select playback track: {detail}",
+  "@player_failure_trackSelectionFailed": {
+    "placeholders": {
+      "detail": {
+        "type": "String"
+      }
+    }
+  },
+  "player_failure_subtitleLoadFailed": "Failed to load external subtitle: {detail}",
+  "@player_failure_subtitleLoadFailed": {
+    "placeholders": {
+      "detail": {
+        "type": "String"
+      }
+    }
+  },
+  "player_unableToSelectTrack": "Unable to select track: {error}",
+  "@player_unableToSelectTrack": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "settings_adjust": "{action} {title}",
+  "@settings_adjust": {
+    "placeholders": {
+      "action": {
+        "type": "String"
+      },
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "player_transportHttpNoRangeSupport": "This server does not support ranged reads.",
+  "player_transportHttpValidatorChanged": "The HTTP file changed while it was loading.",
+  "player_transportHttpUnreachable": "The HTTP source cannot be reached right now.",
+  "player_transportRangeUnsatisfiable": "The requested byte range is unavailable.",
+  "player_transportTorrentNoMetadata": "Torrent metadata has not arrived.",
+  "player_transportTorrentUdpBlocked": "Torrents cannot find peers: UDP is blocked on this network.",
+  "player_transportTorrentNoPeers": "This torrent has no available peers.",
+  "player_transportTorrentStalled": "The torrent stopped making progress.",
+  "player_transportTorrentFileError": "The torrent could not access its files.",
+  "player_transportTorrentFileNotFound": "The requested torrent file was not found.",
+  "player_transportEngineUnavailable": "The native transport engine is unavailable.",
+  "player_transportUnknownTransport": "The source reported an unknown transport failure.",
+  "settings_choiceMbps": "{value} Mbps",
+  "settings_choiceGB": "{value} GB",
+  "settings_choiceResolution": "{value}p",
+  "@settings_choiceResolution": {
+    "placeholders": {
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "@settings_choiceMbps": {
+    "placeholders": {
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "@settings_choiceGB": {
+    "placeholders": {
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "player_playbackRate": "{value}×",
+  "@player_playbackRate": {
+    "placeholders": {
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "providers_codeExpired": "The code expired. Make a new one.",
+  "common_enabled": "Enabled",
+  "common_disabled": "Disabled",
+  "player_optionFailed": "Unable to apply option: {error}",
+  "@player_optionFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "player_subtitleNotAdded": "Subtitle was not added.",
+  "@failure_storageOpenFailed": {
+    "description": "Failure UI: storageOpenFailed; displayed in error states."
+  },
+  "@failure_storageMigrationFailed": {
+    "description": "Failure UI: storageMigrationFailed; displayed in error states."
+  },
+  "@failure_storageWriteFailed": {
+    "description": "Failure UI: storageWriteFailed; displayed in error states."
+  },
+  "@failure_storageCorrupt": {
+    "description": "Failure UI: storageCorrupt; displayed in error states."
+  },
+  "settings_titleApi": "Title API",
+  "settings_titleApi_hint": "Where titles, posters and details come from. The app tries these from top to bottom.",
+  "domain_label": "Domain",
+  "domain_change": "Change Domain",
+  "domain_useDefault": "Use default",
+  "domain_save": "Save",
+  "domain_hint": "e.g. https://example.com:8888/path",
+  "domain_invalid": "Enter an http or https address with a host.",
+  "titleApi_proxy": "Backup proxy",
+  "titleApi_reorder": "Drag to reorder",
+  "titleApi_providerProxy": "Provider proxy",
+  "titleApi_reset": "Reset domains and order",
+  "toast_liked": "Added to Liked",
+  "@toast_liked": {
+    "description": "Toast after liking a title."
+  },
+  "toast_unliked": "Removed from Liked",
+  "@toast_unliked": {
+    "description": "Toast after unliking a title."
+  },
+  "toast_removedContinue": "Removed from Continue Watching",
+  "@toast_removedContinue": {
+    "description": "Toast after removing a card from Continue Watching."
+  },
+  "back_pressAgainToExit": "Press back again to exit",
+  "@back_pressAgainToExit": {
+    "description": "Toast on Android after Back on Home; a second Back within 2 s exits."
+  },
+  "toast_undo": "Undo",
+  "@toast_undo": {
+    "description": "Toast action that reverses the last change."
+  },
+  "toast_saveFailed": "Couldn't save. Try again.",
+  "@toast_saveFailed": {
+    "description": "Toast shown when a change could not be saved."
+  },
+  "menu_resumeAt": "Resume at {time}",
+  "@menu_resumeAt": {
+    "description": "Menu action: resume playback; {time} is the saved position like 1:07.",
+    "placeholders": {
+      "time": {"type": "String"}
+    }
+  },
+  "menu_moreOptions": "More options",
+  "@menu_moreOptions": {
+    "description": "Label of the hover button that opens a poster's menu."
+  },
+  "hint_holdOk": "Hold OK for options",
+  "@hint_holdOk": {
+    "description": "One-time TV hint shown on first card focus."
+  },
+  "hint_tvMenu": "Press ◀ for the menu",
+  "@hint_tvMenu": {
+    "description": "One-time TV hint shown on the first Home visit."
+  },
+  "hint_phoneHold": "Press and hold a poster for options",
+  "@hint_phoneHold": {
+    "description": "One-time phone hint shown on the first Home visit."
+  },
+  "detail_more": "More",
+  "@detail_more": {
+    "description": "TV button after a cut summary that opens the full text."
+  },
+  "shortcuts_title": "Keyboard shortcuts",
+  "@shortcuts_title": {
+    "description": "Part 07 p11 desktop shortcuts and menu bar."
+  },
+  "shortcuts_app": "App",
+  "@shortcuts_app": {
+    "description": "Part 07 p11 desktop shortcuts and menu bar."
+  },
+  "shortcuts_player": "Player",
+  "@shortcuts_player": {
+    "description": "Part 07 p11 desktop shortcuts and menu bar."
+  },
+  "shortcuts_refresh": "Refresh this page",
+  "@shortcuts_refresh": {
+    "description": "Part 07 p11 desktop shortcuts and menu bar."
+  },
+  "shortcuts_back": "Go back",
+  "@shortcuts_back": {
+    "description": "Part 07 p11 desktop shortcuts and menu bar."
+  },
+  "shortcuts_menu": "Open the menu",
+  "@shortcuts_menu": {
+    "description": "Part 07 p11 desktop shortcuts and menu bar."
+  },
+  "shortcuts_help": "Show this list",
+  "@shortcuts_help": {
+    "description": "Part 07 p11 desktop shortcuts and menu bar."
+  },
+  "shortcuts_playPause": "Play or pause",
+  "@shortcuts_playPause": {
+    "description": "Part 07 p11 desktop shortcuts and menu bar."
+  },
+  "shortcuts_seek": "Skip 10 seconds back or forward",
+  "@shortcuts_seek": {
+    "description": "Part 07 p11 desktop shortcuts and menu bar."
+  },
+  "shortcuts_volume": "Volume up or down",
+  "@shortcuts_volume": {
+    "description": "Part 07 p11 desktop shortcuts and menu bar."
+  },
+  "shortcuts_mute": "Mute or unmute",
+  "@shortcuts_mute": {
+    "description": "Part 07 p11 desktop shortcuts and menu bar."
+  },
+  "shortcuts_fullscreen": "Full screen",
+  "@shortcuts_fullscreen": {
+    "description": "Part 07 p11 desktop shortcuts and menu bar."
+  },
+  "shortcuts_subtitles": "Subtitles on or off",
+  "@shortcuts_subtitles": {
+    "description": "Part 07 p11 desktop shortcuts and menu bar."
+  },
+  "shortcuts_stats": "Playback stats",
+  "@shortcuts_stats": {
+    "description": "Part 07 p11 desktop shortcuts and menu bar."
+  },
+  "shortcuts_jump": "Jump back or forward",
+  "@shortcuts_jump": {
+    "description": "Part 07 p11 desktop shortcuts and menu bar."
+  },
+  "menuBar_view": "View",
+  "@menuBar_view": {
+    "description": "Part 07 p11 desktop shortcuts and menu bar."
+  },
+  "menuBar_help": "Help",
+  "@menuBar_help": {
+    "description": "Part 07 p11 desktop shortcuts and menu bar."
+  },
+  "player_badge_seconds": "{n} s",
+  "@player_badge_seconds": {
+    "description": "Part 07 p12 player badges, fullscreen and TV hint.",
+    "placeholders": {"n": {"type": "int"}}
+  },
+  "player_badge_volume": "Volume {percent}%",
+  "@player_badge_volume": {
+    "description": "Part 07 p12 player badges, fullscreen and TV hint.",
+    "placeholders": {"percent": {"type": "int"}}
+  },
+  "player_badge_muted": "Muted",
+  "@player_badge_muted": {
+    "description": "Part 07 p12 player badges, fullscreen and TV hint."
+  },
+  "player_fullscreen": "Full screen",
+  "@player_fullscreen": {
+    "description": "Part 07 p12 player badges, fullscreen and TV hint."
+  },
+  "player_exitFullscreen": "Exit full screen",
+  "@player_exitFullscreen": {
+    "description": "Part 07 p12 player badges, fullscreen and TV hint."
+  },
+  "player_fitScreen": "Fit to screen",
+  "@player_fitScreen": {
+    "description": "Part 07 p14 phone fill/fit button."
+  },
+  "hint_tvSeek": "◀ ▶ skip 10 s · hold to scrub · OK to confirm",
+  "@hint_tvSeek": {
+    "description": "Part 07 p12 player badges, fullscreen and TV hint."
+  },
+  "settings_desc_playback_resume": "Choose whether a video continues where you stopped.",
+  "settings_desc_playback_autoPlayNext": "Starts the next episode on its own when one ends.",
+  "settings_desc_playback_rememberPosition": "Saves how far you watched so you can come back later.",
+  "settings_desc_playback_speed": "How fast videos play by default.",
+  "settings_desc_playback_syncToDisplay": "Matches video timing to the screen for smoother motion.",
+  "settings_desc_playback_avSyncCorrection": "Keeps picture and sound together when they drift apart.",
+  "settings_desc_playback_cachePreset": "How much video is loaded ahead of time; more helps on slow networks.",
+  "settings_desc_playback_demuxerCacheSize": "The memory set aside for video that is loaded but not yet played.",
+  "settings_desc_playback_readAhead": "How many seconds of video are loaded in advance.",
+  "settings_desc_playback_networkTimeout": "How long to wait for a slow server before giving up.",
+  "settings_desc_video_hwdec": "Uses the device's video chip, which saves battery and runs smoother.",
+  "settings_desc_video_hdr": "Chooses how bright, high-contrast HDR videos are shown.",
+  "settings_desc_video_matchFrameRate": "Switches the screen to the video's frame rate for smoother motion.",
+  "settings_desc_video_matchResolution": "Switches the screen to the video's resolution when it can.",
+  "settings_desc_video_aspectRatio": "Chooses how the picture is stretched or cropped to fit the screen.",
+  "settings_desc_video_decoder": "Picks which decoder turns the video file into a picture.",
+  "settings_desc_video_deinterlace": "Removes the comb-like lines that interlaced videos can show.",
+  "settings_desc_video_scalingQuality": "Higher quality sharpens upscaled video but uses more power.",
+  "settings_desc_video_toneMapping": "Converts HDR colours so they look right on a normal screen.",
+  "settings_desc_video_pixelFormat": "The colour format used inside the video pipeline.",
+  "settings_desc_video_bitDepth": "How many shades of colour the output can show.",
+  "settings_desc_video_chroma": "How colour detail is scaled; leave on automatic unless you see colour fringes.",
+  "settings_desc_video_dithering": "Adds tiny noise to hide visible bands in smooth colours.",
+  "settings_desc_video_interpolation": "Blends frames to make motion look smoother.",
+  "settings_desc_video_debanding": "Smooths visible colour bands in skies and dark scenes.",
+  "settings_desc_video_gpuRendering": "Advanced options for how the graphics chip draws the video.",
+  "settings_desc_video_displayModeWhitelist": "Limits which screen modes the app may switch to.",
+  "settings_desc_audio_outputDevice": "Where sound plays: speakers, headphones or another device.",
+  "settings_desc_audio_speakerLayout": "How many speakers your setup has, from stereo to surround.",
+  "settings_desc_audio_normalizeVolume": "Evens out loud and quiet scenes so you touch the volume less.",
+  "settings_desc_audio_outputMode": "Lets the app adjust sound automatically or keeps a fixed format.",
+  "settings_desc_audio_passthrough": "Sends the original surround sound to your receiver untouched.",
+  "settings_desc_audio_passthroughDevice": "The device that receives passthrough sound.",
+  "settings_desc_audio_receiver_dolbyDigital": "Turn on if your receiver can play Dolby Digital.",
+  "settings_desc_audio_receiver_ddPlus": "Turn on if your receiver can play Dolby Digital Plus.",
+  "settings_desc_audio_receiver_dts": "Turn on if your receiver can play DTS.",
+  "settings_desc_audio_receiver_trueHd": "Turn on if your receiver can play Dolby TrueHD.",
+  "settings_desc_audio_receiver_dtsHd": "Turn on if your receiver can play DTS-HD.",
+  "settings_desc_audio_receiver_atmos": "Turn on if your receiver can play Dolby Atmos.",
+  "settings_desc_audio_receiver_dtsX": "Turn on if your receiver can play DTS:X.",
+  "settings_desc_audio_multichannelLpcm": "Sends surround sound as uncompressed audio over HDMI.",
+  "settings_desc_audio_ac3Transcode": "Converts other surround formats to Dolby Digital for older receivers.",
+  "settings_desc_audio_stereoUpmix": "Spreads two-channel sound across all your speakers.",
+  "settings_desc_audio_downmixDialogue": "Makes voices louder when surround is mixed down to fewer speakers.",
+  "settings_desc_audio_resamplingQuality": "Higher quality gives cleaner sound but uses more processing.",
+  "settings_desc_audio_sampleRate": "The sound rate sent to your output device.",
+  "settings_desc_audio_exclusiveMode": "Gives this app full control of the sound device for the best quality.",
+  "settings_desc_audio_deviceKeepAlive": "Keeps the sound device awake so playback starts without a pop or delay.",
+  "settings_desc_subtitles_autoEnable": "Turns subtitles on by itself when they are found.",
+  "settings_desc_subtitles_hearingImpaired": "Prefer or avoid subtitles that also describe sounds.",
+  "settings_desc_subtitles_font": "The typeface used for subtitles.",
+  "settings_desc_subtitles_position": "How high or low subtitles sit on the screen.",
+  "settings_desc_subtitles_encoding": "The text encoding used to read subtitle files; change it if letters look wrong.",
+  "settings_desc_subtitles_border": "The outline around subtitle letters.",
+  "settings_desc_subtitles_shadow": "A soft shadow behind subtitle letters.",
+  "settings_desc_subtitles_background": "A dark box behind subtitles so they are easier to read.",
+  "settings_desc_subtitles_delay": "Moves subtitles earlier or later to match the speech.",
+  "settings_desc_subtitles_forcedBehaviour": "What to do with forced subtitles, which only translate foreign speech.",
+  "settings_desc_subtitles_assStyling": "Use the subtitle file's own styling or the app's style.",
+  "settings_desc_display_monitor": "Which screen the video plays on.",
+  "settings_desc_display_fullscreenMode": "How the player fills the screen on a computer.",
+  "settings_desc_display_refreshRate": "The screen refresh rate used during playback.",
+  "settings_desc_display_hdrOutputMode": "Whether the screen is switched into HDR mode for HDR videos.",
+  "settings_desc_display_calibration": "Adjusts brightness and colour to suit your screen.",
+  "settings_desc_streaming_quality": "The video quality to prefer when a title offers several.",
+  "settings_desc_streaming_protocol": "The network method used to fetch streams.",
+  "settings_desc_streaming_cacheSizeLimit": "Auto uses half of the free space above a 1.5 GB reserve, at most 20 GB. A size is the most the cache may use; the reserve is always kept. Minimal keeps nothing on disk: HTTP streams play from memory.",
+  "settings_desc_streaming_bufferSize": "How much video is held in memory while streaming.",
+  "settings_desc_streaming_prebuffer": "How much video loads before playback starts.",
+  "settings_desc_streaming_maxHttpConnections": "How many connections the app opens at once to download a stream.",
+  "settings_desc_streaming_connectionTimeout": "How long to wait for a connection before trying again.",
+  "settings_desc_streaming_retryCount": "How many times to retry a failed download.",
+  "settings_desc_streaming_proxy": "Send streams through a proxy server if your network needs one.",
+  "settings_desc_streaming_userAgent": "The name this app gives to servers when it asks for video.",
+  "settings_desc_streaming_headers": "Extra information sent with every video request, for advanced setups.",
+  "settings_desc_streaming_tls": "Security options for encrypted connections.",
+  "settings_desc_downloads_bandwidthLimit": "The fastest speed downloads may use, so the network stays free.",
+  "settings_desc_downloads_torrentDownLimit": "The fastest speed torrents may download at.",
+  "settings_desc_downloads_torrentUpLimit": "The fastest speed torrents may upload at.",
+  "settings_desc_downloads_connectionLimit": "The most connections torrents may open in total.",
+  "settings_desc_downloads_peerLimit": "The most other users a single torrent may connect to.",
+  "settings_desc_downloads_seeding": "Whether to keep sharing a torrent after it has finished.",
+  "settings_desc_downloads_tracker": "Extra tracker addresses that help torrents find other users.",
+  "settings_desc_downloads_dht": "Lets torrents find other users without a tracker.",
+  "settings_desc_downloads_pex": "Lets torrent users share the addresses of others they know.",
+  "settings_desc_languages_preferOriginalAudio": "Plays the original language of a title when it is available.",
+  "settings_desc_languages_preferForcedSubtitles": "Picks forced subtitles that translate only foreign speech.",
+  "settings_desc_languages_preferBestAudio": "Chooses the track with the best sound quality in your language.",
+  "settings_desc_languages_trackPriority": "Rules that decide which audio and subtitle tracks are picked first.",
+  "settings_desc_performance_mode": "Balances picture quality against speed and battery.",
+  "settings_desc_performance_gpuQuality": "Lower this if video stutters on an older device.",
+  "settings_desc_performance_backgroundPreload": "Prepares the next video in the background so it opens faster.",
+  "settings_desc_performance_maxDecoderResolution": "The largest picture size the app will try to play.",
+  "settings_desc_performance_decoderThreads": "How many processor cores may decode video; automatic is best.",
+  "settings_desc_advanced_customMpvOptions": "Extra player options for experts; wrong values can break playback.",
+  "settings_desc_playback_preferredAudioLanguage": "The audio language picked first when a video has several.",
+  "settings_desc_playback_preferredSubtitleLanguage": "The subtitle language picked first when a video has several.",
+  "settings_desc_playback_defaultSubtitleSize": "How large subtitles appear.",
+  "settings_desc_app_language": "The language of the app's menus and buttons.",
+  "home_emptyBody": "Nothing to show yet. Check your sources in Settings or try again.",
+  "home_openSettings": "Open Settings",
+  "settings_searchHint": "Search settings",
+  "settings_searchNone": "No setting matches.",
+  "common_downloads": "Downloads",
+  "downloads_delete": "Delete",
+  "downloads_deleteConfirm": "Delete the stored data of {title}? This cannot be undone.",
+  "@downloads_deleteConfirm": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "downloads_deleteAll": "Delete all",
+  "downloads_deleteAllConfirm": "Delete every stored stream that is not playing now? This cannot be undone.",
+  "downloads_used": "{size} used",
+  "@downloads_used": {
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "downloads_keep": "Keep downloading",
+  "downloads_stop": "Stop downloading",
+  "downloads_downloading": "Downloading {percent}",
+  "@downloads_downloading": {
+    "placeholders": {
+      "percent": {
+        "type": "String"
+      }
+    }
+  },
+  "downloads_paused": "Paused",
+  "downloads_playingNow": "This stream is playing now. Close the player first.",
+  "downloads_notOffered": "The provider no longer offers this stream.",
+  "downloads_openTitle": "Open title",
+  "downloads_tooBig": "This file is larger than the cache limit, so it cannot be kept downloading.",
+  "downloads_keeping": "Downloading in the background",
+  "downloads_actions": "Actions",
+  "downloads_empty": "Nothing is stored yet. Streams you play are kept here.",
+  "downloads_progress": "{percent} \u00b7 {have} of {total}",
+  "downloads_unknownSize": "{have} stored",
+  "@downloads_progress": {
+    "placeholders": {
+      "percent": {"type": "String"},
+      "have": {"type": "String"},
+      "total": {"type": "String"}
+    }
+  },
+  "@downloads_unknownSize": {
+    "placeholders": {
+      "have": {"type": "String"}
+    }
+  },
+  "routes_title": "Network routes",
+  "routes_hint": "How the app reaches each service, and what the last test found. A route marked in use is the one the app tries first.",
+  "routes_database": "Our database",
+  "routes_pictures": "Pictures",
+  "routes_direct": "Direct",
+  "routes_proxy": "Through backup proxy",
+  "routes_untested": "Not tested",
+  "routes_working": "Working",
+  "routes_blocked": "Blocked",
+  "routes_noAnswer": "No answer",
+  "routes_wrongAnswer": "Wrong answer",
+  "routes_inUse": "In use",
+  "routes_justNow": "just now",
+  "routes_testAgain": "Test again",
+  "routes_testing": "Testing...",
+  "routes_copy": "Copy results",
+  "routes_copied": "Results copied",
+  "settings_networkRoutes": "Network routes",
+  "routes_minutesAgo": "{value} min ago",
+  "@routes_minutesAgo": {"placeholders": {"value": {"type": "int"}}},
+  "routes_hoursAgo": "{value} h ago",
+  "@routes_hoursAgo": {"placeholders": {"value": {"type": "int"}}},
+  "settings_credits": "Credits",
+  "settings_tmdbCredit": "This product uses the TMDB API but is not endorsed or certified by TMDB."
+}

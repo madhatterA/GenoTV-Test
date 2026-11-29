@@ -1,0 +1,12 @@
+diff --git a/audio/out/ao_audiotrack.c b/audio/out/ao_audiotrack.c
+index b465aa6..f43e729 100644
+--- a/audio/out/ao_audiotrack.c
++++ b/audio/out/ao_audiotrack.c
+@@ -686,7 +686,6 @@ static int init(struct ao *ao)
+             AudioManager.STREAM_MUSIC
+         );
+         if (MP_JNI_EXCEPTION_LOG(ao) == 0) {
+-            ao->samplerate = samplerate;
+             MP_VERBOSE(ao, "AudioTrack.nativeOutputSampleRate = %d\n", samplerate);
+         }
+     }
