@@ -1,0 +1,53 @@
+name: genotv_test
+description: GenoTV Test - the main app plus an automated user-journey self-test.
+publish_to: 'none'
+version: 0.4.0+20
+
+environment:
+  sdk: ^3.13.3
+
+dependencies:
+  flutter:
+    sdk: flutter
+  # The real app: composition, screens, providers (same code, by path).
+  video_player:
+    path: ../app
+  core:
+    path: ../packages/core
+  contracts:
+    path: ../packages/contracts
+  ui:
+    path: ../packages/ui
+  platform_services:
+    path: ../packages/platform_services
+  persistence:
+    path: ../packages/persistence
+  playback:
+    path: ../packages/playback
+  transport:
+    path: ../packages/transport
+  content_sources:
+    path: ../packages/content_sources
+  media_kit: ^1.2.6
+  media_kit_video: any
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/official_logo.png
+    - assets/Butterfly-209.mp4
+    - assets/rerun.txt
+
+dependency_overrides:
+  media_kit:
+    path: ../packages/media_kit
+  media_kit_video:
+    path: ../packages/media_kit_video
+  media_kit_libs_android_video:
+    path: ../packages/media_kit_libs_android_video
+  media_kit_libs_ios_video:
+    path: ../packages/media_kit_libs_ios_video
+  media_kit_libs_macos_video:
+    path: ../packages/media_kit_libs_macos_video
+  media_kit_libs_windows_video:
+    path: ../packages/media_kit_libs_windows_video

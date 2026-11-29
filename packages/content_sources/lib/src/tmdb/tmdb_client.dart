@@ -1,0 +1,845 @@
+import 'dart:async';
+import 'dart:collection';
+
+import 'package:core/core.dart'
+    show AppLogger, JsonDiskCache, builtInMetaRoute, cataloguePath, rebase;
+
+import '../content_source_failure.dart';
+import '../provider_http.dart';
+import 'tmdb_records.dart';
+
+/// GenoMeta catalogue client. Stored details use the v3 response format.
+class TmdbClient {
+  TmdbClient({
+    required this.http,
+    Uri? baseUrl,
+    this.domain,
+    this.fetchJson,
+    this.disk,
+    this.logger,
+    DateTime Function() clock = DateTime.now,
+  }) : baseUrl = baseUrl ?? Uri.parse(builtInMetaRoute),
+       _now = clock;
+
+  /// The user's Title API domain for TMDB, read on every request (phase 14).
+  final Uri? Function()? domain;
+
+  /// Saved answers that survive a restart (CLIENT_CACHE_PLAN.md C2).
+  final JsonDiskCache? disk;
+  final AppLogger? logger;
+
+  final DateTime Function() _now;
+  final _refreshing = <String>{};
+
+  /// Same URL (query and language included) already in flight: one request.
+  final _inFlight = <String, Future<Map<String, dynamic>>>{};
+
+  /// Successful responses only, oldest first; errors are never stored.
+  final _cache =
+      <String, ({DateTime at, Duration ttl, Map<String, dynamic> json})>{};
+  static const _maxCached = 200;
+  static const _maxConcurrent = 6;
+  static const _listTtl = Duration(minutes: 10);
+  static const _detailTtl = Duration(minutes: 10);
+  static final _detailPath = RegExp(
+    r'^/(movie|tv)/\d+|^/(genre|configuration)',
+  );
+  int _active = 0;
+  final _waiting = Queue<Completer<void>>();
+
+  final ProviderHttp http;
+  final Future<Object?> Function(Uri)? fetchJson;
+  final Uri baseUrl;
+
+  Future<List<TmdbTitle>> trending({required bool isTv, int page = 1}) =>
+      _titlesPage('/trending/${isTv ? 'tv' : 'movie'}/week', isTv, page);
+
+  Future<List<TmdbTitle>> popular({required bool isTv, int page = 1}) =>
+      _titlesPage('/${isTv ? 'tv' : 'movie'}/popular', isTv, page);
+
+  Future<List<TmdbTitle>> topRated({required bool isTv, int page = 1}) =>
+      _titlesPage('/${isTv ? 'tv' : 'movie'}/top_rated', isTv, page);
+
+  /// "Inception" and " inception  " are one address for the cache and the relay.
+  static String _cleanQuery(String text) =>
+      text.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+
+  Future<List<TmdbTitle>> searchMulti(String query) => _search(query, 'all');
+
+  Future<List<TmdbTitle>> _search(
+    String query,
+    String type, {
+    bool mapGenres = false,
+  }) async {
+    final json = await _get('/api/search', {
+      'q': _cleanQuery(query),
+      'mode': 'full',
+      'type': type,
+      'limit': '50',
+    });
+    final hits = (json['media'] as List? ?? const []).whereType<Map>();
+    final genreIds = {
+      if (mapGenres && hits.isNotEmpty)
+        for (final genre in await genres(isTv: type == 'tv'))
+          genre.name.toLowerCase(): genre.id,
+    };
+    return [
+      for (final row in hits)
+        if (row['tmdb_id'] is int &&
+            (row['media_type'] == 'movie' || row['media_type'] == 'tv'))
+          TmdbTitle(
+            id: row['tmdb_id'] as int,
+            isTv: row['media_type'] == 'tv',
+            title: row['title'] as String,
+            year: row['release_year'] as int?,
+            posterPath: row['poster_path'] as String?,
+            genreIds: [
+              for (final name
+                  in (row['genres'] as List? ?? const []).whereType<String>())
+                ?genreIds[name.toLowerCase()],
+            ],
+            rating:
+                (row['tmdb_rating'] as num?)?.toDouble() ??
+                (row['imdb_rating'] as num?)?.toDouble() ??
+                0,
+          ),
+    ];
+  }
+
+  static const _unsupportedGenoMetaMovieGenres = {10770};
+  static const _unsupportedGenoMetaTvGenres = {
+    10759,
+    10762,
+    10763,
+    10764,
+    10766,
+    10767,
+    10768,
+  };
+
+  final _tvCredits = <int, Map<String, dynamic>>{};
+  final _genres = <bool, List<TmdbNamedId>>{};
+
+  Future<List<TmdbNamedId>> genres({required bool isTv}) async {
+    var list = _genres[isTv];
+    if (list == null) {
+      final json = await _get('/genre/${isTv ? 'tv' : 'movie'}/list', {});
+      list = List<TmdbNamedId>.unmodifiable(_namedIds(json['genres']));
+      _genres[isTv] = list;
+    }
+    if (!_isGenoMeta) return list;
+    final unsupported = isTv
+        ? _unsupportedGenoMetaTvGenres
+        : _unsupportedGenoMetaMovieGenres;
+    return List<TmdbNamedId>.unmodifiable(
+      list.where((g) => !unsupported.contains(g.id)),
+    );
+  }
+
+  Future<List<TmdbCountry>> countries() async => const [
+    TmdbCountry('AR', 'Argentina'),
+    TmdbCountry('AU', 'Australia'),
+    TmdbCountry('AT', 'Austria'),
+    TmdbCountry('BE', 'Belgium'),
+    TmdbCountry('BR', 'Brazil'),
+    TmdbCountry('CA', 'Canada'),
+    TmdbCountry('CN', 'China'),
+    TmdbCountry('DK', 'Denmark'),
+    TmdbCountry('EG', 'Egypt'),
+    TmdbCountry('FI', 'Finland'),
+    TmdbCountry('FR', 'France'),
+    TmdbCountry('DE', 'Germany'),
+    TmdbCountry('HK', 'Hong Kong'),
+    TmdbCountry('IN', 'India'),
+    TmdbCountry('IR', 'Iran'),
+    TmdbCountry('IE', 'Ireland'),
+    TmdbCountry('IL', 'Israel'),
+    TmdbCountry('IT', 'Italy'),
+    TmdbCountry('JP', 'Japan'),
+    TmdbCountry('MX', 'Mexico'),
+    TmdbCountry('NL', 'Netherlands'),
+    TmdbCountry('NZ', 'New Zealand'),
+    TmdbCountry('NG', 'Nigeria'),
+    TmdbCountry('NO', 'Norway'),
+    TmdbCountry('PL', 'Poland'),
+    TmdbCountry('RU', 'Russia'),
+    TmdbCountry('ZA', 'South Africa'),
+    TmdbCountry('KR', 'South Korea'),
+    TmdbCountry('ES', 'Spain'),
+    TmdbCountry('SE', 'Sweden'),
+    TmdbCountry('CH', 'Switzerland'),
+    TmdbCountry('TW', 'Taiwan'),
+    TmdbCountry('TH', 'Thailand'),
+    TmdbCountry('TR', 'Turkey'),
+    TmdbCountry('GB', 'United Kingdom'),
+    TmdbCountry('US', 'United States'),
+  ];
+
+  /// Discover uses server filters. Search pages the filtered ranked results.
+  /// TV person credits are cached and paged locally per owner ruling.
+  Future<TmdbTitlePage> titlePage({
+    required bool isTv,
+    int page = 1,
+    List<int> genreIds = const [],
+    String? countryCode,
+    int? yearFrom,
+    int? yearTo,
+    String sort = 'popularity',
+    int? personId,
+    bool crew = false,
+    String? searchText,
+    bool trending = false,
+    List<int> keywordIds = const [],
+    String? keywordName,
+  }) async {
+    if (page < 1 || page > 500) throw ArgumentError.value(page, 'page');
+    if (!const {
+      'popularity',
+      'rating',
+      'releaseDate',
+      'title',
+    }.contains(sort)) {
+      throw ArgumentError.value(sort, 'sort');
+    }
+    if ((personId != null && searchText != null) ||
+        (trending && (personId != null || searchText != null))) {
+      throw ArgumentError('Person and search bases are mutually exclusive');
+    }
+    bool matches(TmdbTitle t, {bool checkCountry = true}) =>
+        genreIds.every(t.genreIds.contains) &&
+        (!checkCountry ||
+            countryCode == null ||
+            t.originCountries.contains(countryCode)) &&
+        (yearFrom == null || (t.year != null && t.year! >= yearFrom)) &&
+        (yearTo == null || (t.year != null && t.year! <= yearTo));
+
+    if (isTv && personId != null) {
+      var json = _tvCredits[personId];
+      if (json == null) {
+        json = await _get('/person/$personId/tv_credits', {});
+        _tvCredits[personId] = json;
+      }
+      final seen = <int>{};
+      final titles = [
+        for (final row
+            in (json[crew ? 'crew' : 'cast'] as List? ?? const [])
+                .whereType<Map>())
+          _title(row.map((k, v) => MapEntry('$k', v)), true),
+      ].where((t) => seen.add(t.id) && matches(t)).toList();
+      titles.sort((a, b) {
+        final comparison = switch (sort) {
+          'rating' => b.rating.compareTo(a.rating),
+          'releaseDate' => (b.releaseDate ?? '').compareTo(a.releaseDate ?? ''),
+          'title' => a.title.toLowerCase().compareTo(b.title.toLowerCase()),
+          _ => b.popularity.compareTo(a.popularity),
+        };
+        return comparison == 0 ? a.id.compareTo(b.id) : comparison;
+      });
+      final offset = (page - 1) * 20;
+      return TmdbTitlePage(
+        items: List.unmodifiable(titles.skip(offset).take(20)),
+        nextPage: offset + 20 < titles.length && page < 500 ? page + 1 : null,
+      );
+    }
+
+    final kind = isTv ? 'tv' : 'movie';
+    if (searchText != null) {
+      final results = await _search(
+        searchText,
+        kind,
+        mapGenres: genreIds.isNotEmpty,
+      );
+      final candidates = results
+          .where((t) => matches(t, checkCountry: false))
+          .toList();
+      var titles = candidates;
+      if (countryCode != null) {
+        final countries = await Future.wait([
+          for (final title in candidates)
+            _searchTitleInCountry(kind, title.id, countryCode),
+        ]);
+        titles = [
+          for (var i = 0; i < candidates.length; i++)
+            if (countries[i]) candidates[i],
+        ];
+      }
+      final offset = (page - 1) * 20;
+      return TmdbTitlePage(
+        items: List.unmodifiable(titles.skip(offset).take(20)),
+        nextPage: offset + 20 < titles.length ? page + 1 : null,
+      );
+    }
+
+    final genoMeta = _isGenoMeta;
+    // GenoMeta's trending movie results omit countries. Use its indexed
+    // country query instead of opening up to 500 pages of title details.
+    final local = trending && !(genoMeta && !isTv && countryCode != null);
+    final normalizedKeywordName = keywordName?.trim().toLowerCase();
+    if (keywordName != null && normalizedKeywordName!.isEmpty) {
+      throw ArgumentError.value(keywordName, 'keywordName');
+    }
+    if (genoMeta &&
+        !local &&
+        keywordIds.isNotEmpty &&
+        normalizedKeywordName == null) {
+      throw ArgumentError(
+        'GenoMeta keyword filters require the keyword display name',
+      );
+    }
+    final date = isTv ? 'first_air_date' : 'primary_release_date';
+    var current = page;
+    while (true) {
+      final json = await _get(
+        local ? '/trending/$kind/week' : '/discover/$kind',
+        {
+          'page': '$current',
+          if (!local) ...{
+            'include_adult': 'false',
+            if (genreIds.isNotEmpty) 'with_genres': genreIds.join(','),
+            if (!genoMeta && keywordIds.isNotEmpty)
+              'with_keywords': keywordIds.join(','),
+            if (genoMeta && normalizedKeywordName != null)
+              'keyword_name': normalizedKeywordName,
+            if (countryCode != null)
+              isTv ? 'with_origin_country' : 'with_production_country':
+                  countryCode,
+            if (yearFrom != null) '$date.gte': '$yearFrom-01-01',
+            if (yearTo != null) '$date.lte': '$yearTo-12-31',
+            if (!genoMeta && personId != null)
+              crew ? 'with_crew' : 'with_cast': '$personId',
+            'sort_by': switch (sort) {
+              'rating' => 'vote_average.desc',
+              'releaseDate' => '$date.desc',
+              'title' =>
+                genoMeta
+                    ? 'popularity.desc'
+                    : (isTv ? 'name.asc' : 'title.asc'),
+              _ => 'popularity.desc',
+            },
+            if (!genoMeta && sort == 'rating') 'vote_count.gte': '200',
+          },
+        },
+      );
+      final total = (json['total_pages'] as num?)?.toInt() ?? 1;
+      final next = current < total && current < 500 ? current + 1 : null;
+      final rows = (json['results'] as List? ?? const []).whereType<Map>();
+      final entries = [
+        for (final row in rows)
+          row.map((key, value) => MapEntry('$key', value)),
+      ];
+      final titles = !local
+          ? entries.map((row) => _title(row, isTv)).toList()
+          : (await Future.wait([
+              for (final row in entries)
+                if (matches(_title(row, isTv), checkCountry: false))
+                  _trendingTitleByCountry(row, isTv, countryCode),
+            ])).nonNulls.toList();
+      if (!local || titles.isNotEmpty || next == null) {
+        return TmdbTitlePage(items: List.unmodifiable(titles), nextPage: next);
+      }
+      current = next;
+    }
+  }
+
+  Future<TmdbTitle?> _trendingTitleByCountry(
+    Map<String, dynamic> row,
+    bool isTv,
+    String? countryCode,
+  ) async {
+    if (countryCode != null && !isTv && row['origin_country'] == null) {
+      try {
+        final details = await _get('/movie/${row['id']}', {});
+        row = {...row, 'origin_country': details['origin_country']};
+      } on ContentSourceFailure catch (error) {
+        // A trending response can still reference a title the catalogue removed.
+        if (error.code == 'provider.not_found') return null;
+        rethrow;
+      }
+    }
+    final title = _title(row, isTv);
+    return countryCode == null || title.originCountries.contains(countryCode)
+        ? title
+        : null;
+  }
+
+  Future<bool> _searchTitleInCountry(
+    String kind,
+    int id,
+    String countryCode,
+  ) async {
+    final details = await _get('/$kind/$id', {});
+    final origins = details['origin_country'] as List?;
+    if (origins != null && origins.isNotEmpty) {
+      return origins.contains(countryCode);
+    }
+    return (details['production_countries'] as List? ?? const [])
+        .whereType<Map>()
+        .any((country) => country['iso_3166_1'] == countryCode);
+  }
+
+  /// A person's movies and shows (cast roles plus directing credits), most
+  /// popular first, each title once. `/person/{id}/combined_credits`.
+
+  /// Counts unique credits for the role used to open the person page.
+  Future<({int movies, int tv})> personCreditCounts(
+    int personId, {
+    bool crew = false,
+  }) async {
+    final json = await _get('/person/$personId/combined_credits', {});
+    final rows = (json[crew ? 'crew' : 'cast'] as List? ?? const [])
+        .whereType<Map>();
+    Set<int> ids(String kind) => {
+      for (final row in rows)
+        if (row['media_type'] == kind && row['id'] is num)
+          (row['id'] as num).toInt(),
+    };
+    return (movies: ids('movie').length, tv: ids('tv').length);
+  }
+
+  Future<TmdbMovieDetails> movie(int id) async {
+    final json = await _get('/movie/$id', {
+      'append_to_response': 'external_ids,credits,keywords',
+    });
+    return TmdbMovieDetails(
+      id: id,
+      title: json['title']?.toString() ?? '',
+      year: tmdbYearOf(json['release_date']?.toString()),
+      posterPath: json['poster_path']?.toString(),
+      backdropPath: json['backdrop_path']?.toString(),
+      overview: json['overview']?.toString(),
+      originalLanguage: json['original_language'] as String?,
+      imdbId: _imdbId(json),
+      voteAverage: (json['vote_average'] as num?)?.toDouble(),
+      runtimeMinutes: (json['runtime'] as num?)?.toInt(),
+      genres: _genreNames(json),
+      genreIds: _namedIds(json['genres']),
+      keywords: _namedIds((json['keywords'] as Map?)?['keywords']),
+      countries: (json['production_countries'] as List? ?? const [])
+          .whereType<Map>()
+          .where((c) => c['iso_3166_1'] != null)
+          .map(
+            (c) => TmdbCountry(
+              c['iso_3166_1'].toString(),
+              c['name']?.toString() ?? c['iso_3166_1'].toString(),
+            ),
+          )
+          .toList(),
+      people: _people(json),
+      tagline: (json['tagline']?.toString().isEmpty ?? true)
+          ? null
+          : json['tagline'].toString(),
+    );
+  }
+
+  Future<TmdbTvDetails> tv(int id) async {
+    final json = await _get('/tv/$id', {
+      'append_to_response': 'external_ids,credits,keywords',
+    });
+    final seasons = (json['seasons'] as List? ?? const [])
+        .cast<Map<String, dynamic>>()
+        .map(
+          (s) => TmdbSeasonSummary(
+            number: (s['season_number'] as num).toInt(),
+            name: s['name']?.toString() ?? '',
+            episodeCount: (s['episode_count'] as num?)?.toInt() ?? 0,
+            posterPath: s['poster_path']?.toString(),
+          ),
+        )
+        .toList();
+    return TmdbTvDetails(
+      id: id,
+      title: json['name']?.toString() ?? '',
+      year: tmdbYearOf(json['first_air_date']?.toString()),
+      posterPath: json['poster_path']?.toString(),
+      backdropPath: json['backdrop_path']?.toString(),
+      overview: json['overview']?.toString(),
+      originalLanguage: json['original_language'] as String?,
+      imdbId: _imdbId(json),
+      voteAverage: (json['vote_average'] as num?)?.toDouble(),
+      genres: _genreNames(json),
+      genreIds: _namedIds(json['genres']),
+      keywords: _namedIds((json['keywords'] as Map?)?['results']),
+      countries: (json['origin_country'] as List? ?? const []).map((c) {
+        final countries = (json['production_countries'] as List? ?? const [])
+            .whereType<Map>();
+        final match = countries.where((p) => p['iso_3166_1'] == c).firstOrNull;
+        return TmdbCountry(
+          c.toString(),
+          match?['name']?.toString() ?? c.toString(),
+        );
+      }).toList(),
+      people: _people(json, isTv: true),
+      runtimeMinutes: (json['episode_run_time'] as List?)
+          ?.whereType<num>()
+          .firstOrNull
+          ?.toInt(),
+      seasons: seasons,
+    );
+  }
+
+  Future<TmdbSeasonDetail> season(int tvId, int seasonNumber) async {
+    final json = await _get('/tv/$tvId/season/$seasonNumber', const {});
+    final episodes = (json['episodes'] as List? ?? const [])
+        .cast<Map<String, dynamic>>()
+        .map(
+          (e) => TmdbEpisode(
+            seasonNumber: (e['season_number'] as num).toInt(),
+            episodeNumber: (e['episode_number'] as num).toInt(),
+            name: e['name']?.toString() ?? '',
+            overview: e['overview']?.toString(),
+            runtimeMinutes: (e['runtime'] as num?)?.toInt(),
+            stillPath: e['still_path']?.toString(),
+            airDate: e['air_date']?.toString(),
+          ),
+        )
+        .toList();
+    return TmdbSeasonDetail(
+      seasonNumber: seasonNumber,
+      name: json['name']?.toString() ?? '',
+      episodes: episodes,
+    );
+  }
+
+  Future<List<TmdbTitle>> _titlesPage(String path, bool isTv, int page) async {
+    final (titles, _) = await _titlesPageWithTotal(path, isTv, page);
+    return titles;
+  }
+
+  /// Same as the page fetch above but also returns TMDB's `total_pages`, so
+  /// callers doing their own multi-page fetch (the catalogue's `browse`)
+  /// know when to stop. ch03-p02 addition: ch03-p01's public `trending`/
+  /// `popular`/`topRated` return only titles and are unchanged; the
+  /// catalogue calls these `*WithTotal` variants instead. See decisions.md.
+  Future<(List<TmdbTitle>, int)> _titlesPageWithTotal(
+    String path,
+    bool isTv,
+    int page,
+  ) async {
+    final json = await _get(path, {'page': '$page'});
+    final results = (json['results'] as List? ?? const [])
+        .cast<Map<String, dynamic>>();
+    final totalPages = (json['total_pages'] as num?)?.toInt() ?? 1;
+    return ([for (final r in results) _title(r, isTv)], totalPages);
+  }
+
+  Future<(List<TmdbTitle>, int)> trendingWithTotal({
+    required bool isTv,
+    int page = 1,
+  }) => _titlesPageWithTotal(
+    '/trending/${isTv ? 'tv' : 'movie'}/week',
+    isTv,
+    page,
+  );
+
+  /// Movies with a digital (4) or physical (5) release on or before today, most popular first. Titles
+  /// still in cinemas or not out yet have no such release, so Home never shows an unreleased film.
+  Future<(List<TmdbTitle>, int)> releasedMoviesWithTotal({int page = 1}) async {
+    final today = _now();
+    final genoMeta = _isGenoMeta;
+    final year = today.year.toString().padLeft(4, '0');
+    final json = await _get('/discover/movie', {
+      'page': '$page',
+      'include_adult': 'false',
+      'sort_by': 'popularity.desc',
+      if (genoMeta)
+        'primary_release_date.lte': '$year-12-31'
+      else ...{
+        'with_release_type': '4|5',
+        'release_date.lte':
+            '$year-${today.month.toString().padLeft(2, '0')}-${today.day.toString().padLeft(2, '0')}',
+        'vote_count.gte': '20',
+      },
+    });
+    final results = (json['results'] as List? ?? const [])
+        .cast<Map<String, dynamic>>();
+    final totalPages = (json['total_pages'] as num?)?.toInt() ?? 1;
+    return ([for (final r in results) _title(r, false)], totalPages);
+  }
+
+  Future<(List<TmdbTitle>, int)> popularWithTotal({
+    required bool isTv,
+    int page = 1,
+  }) => _titlesPageWithTotal('/${isTv ? 'tv' : 'movie'}/popular', isTv, page);
+
+  Future<(List<TmdbTitle>, int)> topRatedWithTotal({
+    required bool isTv,
+    int page = 1,
+  }) => _titlesPageWithTotal('/${isTv ? 'tv' : 'movie'}/top_rated', isTv, page);
+
+  TmdbTitle _title(Map<String, dynamic> r, bool isTv) => TmdbTitle(
+    id: (r['id'] as num).toInt(),
+    isTv: isTv,
+    title: (isTv ? r['name'] : r['title'])?.toString() ?? '',
+    year: tmdbYearOf(
+      (isTv ? r['first_air_date'] : r['release_date'])?.toString(),
+    ),
+    releaseDate: (isTv ? r['first_air_date'] : r['release_date'])?.toString(),
+    posterPath: r['poster_path']?.toString(),
+    backdropPath: r['backdrop_path']?.toString(),
+    overview: r['overview']?.toString(),
+    genreIds: List.unmodifiable(
+      (r['genre_ids'] as List? ?? const []).whereType<num>().map(
+        (n) => n.toInt(),
+      ),
+    ),
+    originCountries: List.unmodifiable(
+      (r['origin_country'] as List? ?? const []).whereType<String>(),
+    ),
+    popularity: (r['popularity'] as num?)?.toDouble() ?? 0,
+    rating: (r['vote_average'] as num?)?.toDouble() ?? 0,
+    voteCount: (r['vote_count'] as num?)?.toInt() ?? 0,
+  );
+
+  String? _imdbId(Map<String, dynamic> json) {
+    final id = (json['external_ids'] as Map?)?['imdb_id']?.toString();
+    return (id == null || id.isEmpty) ? null : id;
+  }
+
+  List<String> _genreNames(Map<String, dynamic> json) =>
+      (json['genres'] as List? ?? const [])
+          .cast<Map<String, dynamic>>()
+          .map((g) => g['name']?.toString() ?? '')
+          .where((n) => n.isNotEmpty)
+          .toList();
+
+  List<TmdbNamedId> _namedIds(Object? value) => (value as List? ?? const [])
+      .whereType<Map>()
+      .where((entry) => entry['id'] is num && entry['name'] != null)
+      .map(
+        (entry) =>
+            TmdbNamedId((entry['id'] as num).toInt(), entry['name'].toString()),
+      )
+      .toList();
+
+  List<TmdbPerson> _people(Map<String, dynamic> json, {bool isTv = false}) {
+    final credits = json['credits'] as Map?;
+    final crew = (credits?['crew'] as List? ?? const []).whereType<Map>();
+    final cast = (credits?['cast'] as List? ?? const []).whereType<Map>();
+    final directors = crew.where((p) => p['job'] == 'Director');
+    final leads = directors.isNotEmpty
+        ? directors
+        : (isTv
+              ? (json['created_by'] as List? ?? const []).whereType<Map>()
+              : const <Map>[]);
+    TmdbPerson person(Map p, String role, {bool isCrew = false}) => TmdbPerson(
+      p['name']?.toString() ?? '',
+      role,
+      p['profile_path']?.toString(),
+      id: (p['id'] as num?)?.toInt(),
+      isCrew: isCrew,
+    );
+    return [
+      for (final p in leads)
+        if (p['name'] != null)
+          person(
+            p,
+            directors.isNotEmpty ? 'Director' : 'Creator',
+            isCrew: true,
+          ),
+      for (final p in cast.take(20))
+        if (p['name'] != null) person(p, p['character']?.toString() ?? 'Cast'),
+    ];
+  }
+
+  /// The plot in Persian (`fa-IR`), for Farsi mode only; everything else
+  /// stays `en-US`. Null when TMDB has no Persian plot.
+  Future<String?> overviewFa(int id, {required bool isTv}) async {
+    final json = await _get('/${isTv ? 'tv' : 'movie'}/$id', const {}, 'fa-IR');
+    final text = json['overview']?.toString().trim();
+    return text == null || text.isEmpty ? null : text;
+  }
+
+  /// Fresh / keep ages of a saved answer (CLIENT_CACHE_PLAN.md section 3);
+  /// null = never saved on disk.
+  static ({Duration fresh, Duration keep})? _ages(
+    String path,
+    Map<String, String> query,
+  ) {
+    final page = int.tryParse(query['page'] ?? '1') ?? 1;
+    const week = Duration(days: 7), month = Duration(days: 30);
+    if (path.startsWith('/search/')) {
+      return page == 1 ? (fresh: const Duration(hours: 1), keep: week) : null;
+    }
+    if (path.startsWith('/discover/')) {
+      return page <= 2
+          ? (fresh: const Duration(minutes: 30), keep: week)
+          : null;
+    }
+    if (path.startsWith('/trending/')) {
+      return page <= 2 ? (fresh: Duration.zero, keep: week) : null;
+    }
+    if (RegExp(r'^/(movie|tv)/(popular|top_rated)$').hasMatch(path)) {
+      return page <= 2
+          ? (fresh: const Duration(minutes: 10), keep: week)
+          : null;
+    }
+    // Existing catalogue snapshots may omit seasons and episode stills.
+    if (RegExp(r'^/tv/\d+(?:/season/\d+)?$').hasMatch(path)) {
+      return (fresh: Duration.zero, keep: month);
+    }
+    if (RegExp(r'^/(movie|tv)/\d+').hasMatch(path)) {
+      return (fresh: const Duration(hours: 12), keep: month);
+    }
+    if (RegExp(r'^/(genre|person|configuration)').hasMatch(path)) {
+      return (fresh: week, keep: month);
+    }
+    return null;
+  }
+
+  bool get _isGenoMeta {
+    final base = rebase(baseUrl, Uri.parse(baseUrl.origin), domain?.call());
+    return base.path == cataloguePath || base.path.endsWith(cataloguePath);
+  }
+
+  Future<Map<String, dynamic>> _get(
+    String path,
+    Map<String, String> query, [
+    String language = 'en-US',
+  ]) {
+    final base = rebase(baseUrl, Uri.parse(baseUrl.origin), domain?.call());
+    final search = path == '/api/search';
+    final params = {...query, if (!search) 'language': language};
+    final uri = base.replace(
+      path: search ? path : '${base.path}$path',
+      queryParameters: params,
+    );
+    // The key keeps no host: the same answer is found on every route.
+    String keyFor(Map<String, String> values) =>
+        '$path?${(values.entries.toList()..sort((a, b) => a.key.compareTo(b.key))).map((e) => '${e.key}=${e.value}').join('&')}';
+    final home =
+        path == '/discover/movie' && params['with_release_type'] == '4|5';
+    final key = keyFor(
+      home
+          ? (Map<String, String>.of(params)..remove('release_date.lte'))
+          : params,
+    );
+    final legacyKeys = <String>[];
+    if (home) {
+      for (var day = 0; day <= 7; day++) {
+        final date = _now().subtract(Duration(days: day));
+        final value =
+            '${date.year.toString().padLeft(4, '0')}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
+        legacyKeys.add(keyFor({...params, 'release_date.lte': value}));
+      }
+    }
+    final hit = _cache[key];
+    if (hit != null) {
+      if (_now().difference(hit.at) < hit.ttl) return Future.value(hit.json);
+      _cache.remove(key);
+    }
+    final ages = disk == null ? null : _ages(path, query);
+    return _inFlight[key] ??= _load(uri, key, path, ages, legacyKeys)
+        .whenComplete(() {
+          _inFlight.remove(
+            key,
+          ); // block body: a returned future would be awaited
+        });
+  }
+
+  /// Order after memory: disk fresh, disk stale (refreshed behind), network;
+  /// a network failure falls back to a stale copy still inside `keep`.
+  Future<Map<String, dynamic>> _load(
+    Uri uri,
+    String key,
+    String path,
+    ({Duration fresh, Duration keep})? ages,
+    List<String> legacyKeys,
+  ) async {
+    if (ages == null) return _fetch(uri, key, path);
+    var saved = await disk!.read(key);
+    for (final oldKey in legacyKeys) {
+      if (saved != null) break;
+      saved = await disk!.read(oldKey);
+    }
+    final json = saved?.json;
+    if (saved != null && json is Map) {
+      final age = _now().difference(saved.savedAt);
+      if (age <= ages.keep) {
+        final answer = json.map((k, v) => MapEntry('$k', v));
+        if (age < ages.fresh) {
+          _remember(key, path, answer);
+          return answer;
+        }
+        final mustRefresh =
+            path.startsWith('/trending/') ||
+            RegExp(r'^/tv/\d+(?:/season/\d+)?$').hasMatch(path);
+        if (!mustRefresh) {
+          _remember(key, path, answer);
+          if (_refreshing.add(key)) {
+            unawaited(
+              _fetchAndSave(uri, key, path)
+                  .then<void>(
+                    (_) {},
+                    onError: (Object e, StackTrace s) {
+                      logger?.warn(
+                        'tmdb refresh failed: $path',
+                        error: e,
+                        stack: s,
+                      );
+                    },
+                  )
+                  .whenComplete(() => _refreshing.remove(key)),
+            );
+          }
+          return answer;
+        }
+      }
+    }
+    try {
+      return await _fetchAndSave(uri, key, path);
+    } on Object catch (error, stack) {
+      if (json is Map && _now().difference(saved!.savedAt) <= ages.keep) {
+        logger?.warn(
+          'tmdb network failed, saved copy used: $path',
+          error: error,
+          stack: stack,
+        );
+        return json.map((k, v) => MapEntry('$k', v));
+      }
+      rethrow;
+    }
+  }
+
+  Future<Map<String, dynamic>> _fetchAndSave(
+    Uri uri,
+    String key,
+    String path,
+  ) async {
+    final result = await _fetch(uri, key, path);
+    await disk!.write(key, result);
+    return result;
+  }
+
+  void _remember(String key, String path, Map<String, dynamic> json) {
+    _cache.remove(key);
+    _cache[key] = (
+      at: _now(),
+      ttl: _detailPath.hasMatch(path) ? _detailTtl : _listTtl,
+      json: json,
+    );
+    if (_cache.length > _maxCached) _cache.remove(_cache.keys.first);
+  }
+
+  Future<Map<String, dynamic>> _fetch(Uri uri, String key, String path) async {
+    if (_active >= _maxConcurrent) {
+      final turn = Completer<void>();
+      _waiting.add(turn);
+      await turn.future; // the finishing request hands its slot over
+    } else {
+      _active++;
+    }
+    try {
+      final json = await (fetchJson?.call(uri) ?? http.getJson(uri));
+      if (json is! Map) throw const ContentSourceFailure.invalidResponse();
+      final result = json.map((k, v) => MapEntry('$k', v));
+      _remember(key, path, result);
+      return result;
+    } finally {
+      if (_waiting.isNotEmpty) {
+        _waiting.removeFirst().complete();
+      } else {
+        _active--;
+      }
+    }
+  }
+}

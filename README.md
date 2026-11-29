@@ -23,17 +23,17 @@ flutter pub get
 flutter run -d <device-id>
 ```
 
-Developers can also set `--dart-define=GENOTV_AUTORUN=P` to run only the playback engine section at launch. See the test app notes for device drivers and platform-specific details.
+Developers can also set `--dart-define=GENOTV_AUTORUN=P` to run only the playback engine section at launch. See the [test app notes](test_app/README.md) for device drivers and platform-specific details.
 
 ## Playback fixtures
 
-Playback checks use a hand-picked catalog of public reference clips hosted on Cloudflare R2 for fast delivery across devices. The catalog spans formats such as H.264, HEVC, AV1, HDR, Dolby Vision, multichannel audio, and several subtitle formats. The R2 fixture catalog lists the files used by the suite, and the fixture inventory describes the formats and scenarios.
+Playback checks use a hand-picked catalog of public reference clips hosted on Cloudflare R2 for fast delivery across devices. The catalog spans formats such as H.264, HEVC, AV1, HDR, Dolby Vision, multichannel audio, and several subtitle formats. The [R2 fixture catalog](test_app/TEST_MEDIA_LINKS.md) lists the files used by the suite, and the [fixture inventory](test_app/TEST_FILES.md) describes the formats and scenarios.
 
 Use public-domain clips or clips with an open license that permits redistribution, and keep any required credits. For example, Blender’s [Sintel](https://durian.blender.org/about/) is available under CC BY 3.0.
 
 ## License
 
-See LICENSE.
+See [LICENSE](LICENSE).
 
 ## فارسی
 
@@ -60,16 +60,16 @@ See LICENSE.
 flutter pub get
 flutter run -d &lt;device-id&gt;</code></pre>
 
-<p>توسعه‌دهندگان می‌توانند با <code dir="ltr">--dart-define=GENOTV_AUTORUN=P</code> در زمان راه‌اندازی فقط آزمون موتور پخش را اجرا کنند. جزئیات مربوط به دستگاه‌ها در یادداشت‌های برنامهٔ تست آمده است.</p>
+<p>توسعه‌دهندگان می‌توانند با <code dir="ltr">--dart-define=GENOTV_AUTORUN=P</code> در زمان راه‌اندازی فقط آزمون موتور پخش را اجرا کنند. جزئیات مربوط به دستگاه‌ها در <a href="test_app/README.md">یادداشت‌های برنامهٔ تست</a> آمده است.</p>
 
 <h3>ویدیوهای مرجع</h3>
 
-<p>برای آزمون پخش، مجموعه‌ای از ویدیوهای مرجع عمومی را انتخاب کرده‌ایم و برای دسترسی سریع از دستگاه‌های مختلف، روی Cloudflare R2 قرار داده‌ایم. نمونه‌ها قالب‌هایی مثل H.264، HEVC، AV1، HDR و Dolby Vision، صدای چندکاناله و چند قالب زیرنویس را پوشش می‌دهند. نام فایل‌ها را در فهرست فایل‌های R2 و جزئیات قالب‌ها و سناریوها را در فهرست نمونه‌های آزمایشی ببینید.</p>
+<p>برای آزمون پخش، مجموعه‌ای از ویدیوهای مرجع عمومی را انتخاب کرده‌ایم و برای دسترسی سریع از دستگاه‌های مختلف، روی Cloudflare R2 قرار داده‌ایم. نمونه‌ها قالب‌هایی مثل H.264، HEVC، AV1، HDR و Dolby Vision، صدای چندکاناله و چند قالب زیرنویس را پوشش می‌دهند. نام فایل‌ها را در <a href="test_app/TEST_MEDIA_LINKS.md">فهرست فایل‌های R2</a> و جزئیات قالب‌ها و سناریوها را در <a href="test_app/TEST_FILES.md">فهرست نمونه‌های آزمایشی</a> ببینید.</p>
 
 <p>برای افزودن نمونه، از آثار در مالکیت عمومی یا آثاری با مجوز بازِ قابل بازنشر استفاده کنید و نام و اعتبار پدیدآورندگان را طبق مجوز حفظ کنید. برای نمونه، <a href="https://durian.blender.org/about/">Sintel</a> از بلندر با مجوز CC BY 3.0 منتشر شده است.</p>
 
 <h3>مجوز</h3>
 
-<p>به فایل مجوز مراجعه کنید.</p>
+<p>به <a href="LICENSE">فایل مجوز</a> مراجعه کنید.</p>
 
 </div>

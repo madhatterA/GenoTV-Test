@@ -1,0 +1,354 @@
+name: release
+
+on:
+  push:
+    tags: ['v*']
+    branches: [ci/release]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  LIBMPV_MAKE_TIMEOUT: 14400
+  FLUTTER_VERSION: '3.47.4'
+
+jobs:
+  macos:
+    runs-on: macos-26
+    timeout-minutes: 330
+    env:
+      GENOTV_R2_PUBLIC_URL: ${{ vars.GENOTV_R2_PUBLIC_URL }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - name: Build tools
+        run: |
+          brew install cmake ninja meson autoconf automake libtool pkg-config nasm gettext coreutils
+          mkdir -p "$RUNNER_TEMP/bin" && ln -sf "$(brew --prefix coreutils)/bin/gtimeout" "$RUNNER_TEMP/bin/timeout" && echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: libmpv cache
+        id: libmpv
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/vp-libmpv-ios-recipe-v0.6.0
+          key: macos-libmpv-${{ hashFiles('packages/playback/tool/**', 'packages/playback/native/ios-simulator/**') }}
+          restore-keys: macos-libmpv-
+      - name: libmpv (macOS)
+        run: timeout 270m bash packages/playback/tool/build_libmpv_macos_ci.sh
+      - name: Save libmpv cache
+        if: always() && steps.libmpv.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/vp-libmpv-ios-recipe-v0.6.0
+          key: macos-libmpv-${{ hashFiles('packages/playback/tool/**', 'packages/playback/native/ios-simulator/**') }}
+      - name: Native build caches
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/aria2-src-*
+            ~/cast-ffmpeg
+            /tmp/transport-macos-native-*
+          key: macos-native-${{ hashFiles('packages/transport/tool/**', 'packages/transport/src/lt_shim/**', 'packages/cast/tool/build_ffmpeg.sh') }}
+      - name: Build
+        working-directory: test_app
+        env:
+          CAST_FFMPEG_CACHE: ${{ github.workspace }}/../cast-ffmpeg
+        run: |
+          flutter config --enable-macos-desktop
+          flutter pub get
+          flutter build macos --release "--dart-define=GENOTV_R2_PUBLIC_URL=$GENOTV_R2_PUBLIC_URL"
+      - name: Package
+        run: ditto -c -k --sequesterRsrc --keepParent test_app/build/macos/Build/Products/Release/*.app GenoTV-Test-macos.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: GenoTV-Test-macos
+          path: GenoTV-Test-macos.zip
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 330
+    env:
+      GENOTV_R2_PUBLIC_URL: ${{ vars.GENOTV_R2_PUBLIC_URL }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e # v2.33.0
+        with:
+          msystem: MINGW64
+          release: false
+          update: false
+          install: >-
+            make patch diffutils tar xz curl perl autoconf automake libtool
+            pkgconf gettext-devel git python nasm yasm
+            mingw-w64-x86_64-cmake mingw-w64-x86_64-meson mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-gcc mingw-w64-x86_64-pkgconf
+      - name: Build libmpv from pinned sources
+        shell: msys2 {0}
+        run: |
+          export PATH="$(cygpath -u "$USERPROFILE")/.cargo/bin:$PATH"
+          rustup toolchain install nightly-2026-11-06 --profile minimal --component rust-src
+          bash packages/playback/tool/build_libmpv_windows.sh
+      - name: Native outputs cache
+        id: native
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            packages/transport/windows/native
+            packages/cast/windows/native
+          key: windows-native-v1-${{ hashFiles('packages/transport/tool/**', 'packages/transport/src/lt_shim/**', 'packages/transport/ios/Classes/aria2_shim.*', 'packages/cast/tool/**', 'packages/cast/native/remux/**') }}
+      - name: Locate Visual Studio
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          "VS_PATH=$vs" | Out-File -Append -Encoding ascii $env:GITHUB_ENV
+      - name: libtorrent shim
+        if: steps.native.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: >
+          packages/transport/tool/build_libtorrent_windows.ps1
+          -VisualStudio $env:VS_PATH -CMake (Get-Command cmake).Source
+      - name: aria2 shim
+        if: steps.native.outputs.cache-hit != 'true'
+        shell: msys2 {0}
+        run: bash packages/transport/tool/build_libaria2_windows.sh
+      - name: FFmpeg remux DLL
+        if: steps.native.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: packages/cast/tool/build_remux_windows.ps1 -VisualStudio $env:VS_PATH
+      - name: Save native outputs
+        if: steps.native.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            packages/transport/windows/native
+            packages/cast/windows/native
+          key: windows-native-v1-${{ hashFiles('packages/transport/tool/**', 'packages/transport/src/lt_shim/**', 'packages/transport/ios/Classes/aria2_shim.*', 'packages/cast/tool/**', 'packages/cast/native/remux/**') }}
+      - name: Build
+        working-directory: test_app
+        run: |
+          flutter config --enable-windows-desktop
+          flutter pub get
+          flutter build windows --release "--dart-define=GENOTV_R2_PUBLIC_URL=$env:GENOTV_R2_PUBLIC_URL"
+      - name: Package
+        shell: pwsh
+        run: Compress-Archive -Path test_app/build/windows/x64/runner/Release/* -DestinationPath GenoTV-Test-windows.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: GenoTV-Test-windows
+          path: GenoTV-Test-windows.zip
+
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    env:
+      GENOTV_R2_PUBLIC_URL: ${{ vars.GENOTV_R2_PUBLIC_URL }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - name: Build Android native libraries from pinned sources
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y autoconf automake build-essential cmake libtool libtool-bin meson nasm ninja-build pkg-config yasm
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "ndk;25.2.9519653" "ndk;28.2.13676358"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            export ANDROID_ABI="$abi"
+            bash packages/playback/tool/build_libmpv_android.sh
+            bash packages/transport/tool/build_libaria2_android.sh
+            bash packages/transport/tool/build_libtorrent_android.sh
+            bash packages/cast/tool/build_remux_android.sh
+          done
+      - name: Release key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          umask 077
+          mkdir -p "$HOME/.genotv"
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+            "$RUNNER_TEMP/release.jks" "$KEYSTORE_PASSWORD" "$KEY_ALIAS" "$KEYSTORE_PASSWORD" \
+            > "$HOME/.genotv/key.properties"
+      - name: Build
+        working-directory: test_app
+        run: |
+          flutter pub get
+          flutter build apk --release "--dart-define=GENOTV_R2_PUBLIC_URL=$GENOTV_R2_PUBLIC_URL"
+      - run: |
+          cp test_app/build/app/outputs/flutter-apk/app-release.apk GenoTV-Test-android.apk
+          unzip -l GenoTV-Test-android.apk | grep 'lib/'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: GenoTV-Test-android
+          path: GenoTV-Test-android.apk
+
+  # iOS and tvOS: the libmpv engine is compiled here from pinned sources
+  # (packages/playback/tool/build_libmpv_ios_metal.sh), cached between runs, then the
+  # app is built unsigned and packed as an .ipa (Payload/Runner.app).
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 330
+    env:
+      GENOTV_R2_PUBLIC_URL: ${{ vars.GENOTV_R2_PUBLIC_URL }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - name: Build tools
+        run: |
+          brew install cmake ninja meson nasm pkg-config coreutils autoconf automake libtool gettext
+          mkdir -p "$RUNNER_TEMP/bin" && ln -sf "$(brew --prefix coreutils)/bin/gtimeout" "$RUNNER_TEMP/bin/timeout" && echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: libmpv cache
+        id: libmpv
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/vp-libmpv-ios-recipe-v0.6.0
+          key: ios-libmpv-${{ hashFiles('packages/playback/tool/**', 'packages/playback/native/ios-simulator/**') }}
+          restore-keys: ios-libmpv-
+      - name: libmpv (iOS)
+        run: timeout 270m bash packages/playback/tool/build_libmpv_ios_metal.sh
+      - name: Save libmpv cache
+        if: always() && steps.libmpv.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/vp-libmpv-ios-recipe-v0.6.0
+          key: ios-libmpv-${{ hashFiles('packages/playback/tool/**', 'packages/playback/native/ios-simulator/**') }}
+      - name: Cast FFmpeg cache
+        id: castffmpeg
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: packages/cast/native/ffmpeg
+          key: ios-cast-ffmpeg-${{ hashFiles('packages/cast/tool/build_ffmpeg.sh') }}
+      - name: Cast remux (iOS)
+        run: bash packages/cast/tool/build_remux_ios.sh
+      - name: Save cast FFmpeg cache
+        if: always() && steps.castffmpeg.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: packages/cast/native/ffmpeg
+          key: ios-cast-ffmpeg-${{ hashFiles('packages/cast/tool/build_ffmpeg.sh') }}
+      - name: Transport libraries (iOS)
+        run: |
+          bash packages/transport/tool/build_libaria2_ios.sh
+          bash packages/transport/tool/build_libtorrent_ios.sh
+      - name: Build
+        working-directory: test_app
+        run: |
+          flutter pub get
+          flutter build ios --release --no-codesign "--dart-define=GENOTV_R2_PUBLIC_URL=$GENOTV_R2_PUBLIC_URL"
+      - name: Package
+        run: |
+          mkdir Payload
+          cp -R test_app/build/ios/iphoneos/Runner.app Payload/
+          zip -qry GenoTV-Test-ios-unsigned.ipa Payload
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: GenoTV-Test-ios-unsigned
+          path: GenoTV-Test-ios-unsigned.ipa
+
+  tvos:
+    runs-on: macos-26
+    timeout-minutes: 330
+    env:
+      LIBMPV_PLATFORM: tvos
+      GENOTV_R2_PUBLIC_URL: ${{ vars.GENOTV_R2_PUBLIC_URL }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: flutter-tvos
+        run: |
+          git init "$RUNNER_TEMP/flutter-tvos"
+          git -C "$RUNNER_TEMP/flutter-tvos" remote add origin https://github.com/fluttertv/flutter-tvos.git
+          git -C "$RUNNER_TEMP/flutter-tvos" fetch --depth 1 origin 8241f95b140b36396a249e7c4597f13c1532df66
+          git -C "$RUNNER_TEMP/flutter-tvos" checkout --detach FETCH_HEAD
+          echo "$RUNNER_TEMP/flutter-tvos/bin" >> "$GITHUB_PATH"
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - name: Build tools
+        run: |
+          brew install cmake ninja meson nasm pkg-config coreutils autoconf automake libtool gettext
+          mkdir -p "$RUNNER_TEMP/bin" && ln -sf "$(brew --prefix coreutils)/bin/gtimeout" "$RUNNER_TEMP/bin/timeout" && echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: libmpv cache
+        id: libmpv
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/vp-libmpv-ios-recipe-v0.6.0
+          key: tvos-libmpv-${{ hashFiles('packages/playback/tool/**', 'packages/playback/native/ios-simulator/**') }}
+          restore-keys: tvos-libmpv-
+      - name: libmpv (tvOS)
+        run: |
+          timeout 270m bash packages/playback/tool/build_libmpv_ios_metal.sh
+          python3 packages/playback/tool/package_tvos_frameworks.py
+      - name: Save libmpv cache
+        if: always() && steps.libmpv.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/vp-libmpv-ios-recipe-v0.6.0
+          key: tvos-libmpv-${{ hashFiles('packages/playback/tool/**', 'packages/playback/native/ios-simulator/**') }}
+      - name: Transport and remux libraries (tvOS)
+        run: |
+          LIBARIA2_PLATFORM=tvos bash packages/transport/tool/build_libaria2_ios.sh
+          LIBTORRENT_PLATFORM=tvos bash packages/transport/tool/build_libtorrent_ios.sh
+          CAST_REMUX_PLATFORM=tvos bash packages/cast/tool/build_remux_ios.sh
+      - name: Build
+        working-directory: test_app
+        run: |
+          flutter-tvos pub get
+          flutter-tvos build tvos --release --no-codesign "--dart-define=GENOTV_R2_PUBLIC_URL=$GENOTV_R2_PUBLIC_URL"
+      - name: Package
+        run: |
+          mkdir Payload
+          cp -R test_app/build/tvos/Release-appletvos/Runner.app Payload/
+          zip -qry GenoTV-Test-tvos-unsigned.ipa Payload
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: GenoTV-Test-tvos-unsigned
+          path: GenoTV-Test-tvos-unsigned.ipa
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [macos, windows, android, ios, tvos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Require Apple privacy audit receipts
+        run: |
+          for platform in macos ios tvos; do
+            receipt="dist/privacy-audit/${platform}.PASS"
+            if [ ! -s "$receipt" ]; then
+              echo "Missing successful final payload privacy audit receipt: $receipt" >&2
+              exit 1
+            fi
+          done
+      - uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
+        with:
+          files: dist/*

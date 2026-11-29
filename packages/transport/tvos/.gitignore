@@ -1,0 +1,8 @@
+# copied from ios/ by app/tvos/Podfile
+/Classes
+/transport
+/lt_shim.cpp
+/lt_shim.h
+/fs_shim.c
+/hybrid_disk_io.cpp
+/hybrid_disk_io.hpp

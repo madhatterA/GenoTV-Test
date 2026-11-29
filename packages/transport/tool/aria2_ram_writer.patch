@@ -1,0 +1,373 @@
+diff -uN -r a/src/DefaultDiskWriterFactory.cc b/src/DefaultDiskWriterFactory.cc
+--- a/src/DefaultDiskWriterFactory.cc
++++ b/src/DefaultDiskWriterFactory.cc
+@@ -35,13 +35,89 @@
+ #include "DefaultDiskWriterFactory.h"
+ #include "DefaultDiskWriter.h"
+ #include "a2functional.h"
++#include "RamDiskWriter.h"
+ 
+ namespace aria2 {
+ 
+ std::unique_ptr<DiskWriter>
+ DefaultDiskWriterFactory::newDiskWriter(const std::string& filename)
+ {
++  ram::Registry::Entry entry;
++  if (ram::registry().lookup(filename, entry)) {
++    return make_unique<RamDiskWriter>(std::move(entry.store), entry.base);
++  }
+   return make_unique<DefaultDiskWriter>(filename);
+ }
+ 
+ } // namespace aria2
++
++// C entry points for the application's shim (see ram/Registry in
++// RamDiskWriter.h). They live here because this file is always compiled.
++extern "C" {
++
++int32_t aria2_ram_register(const char* path, int64_t storeId, int64_t base,
++                           int64_t ringBytes)
++{
++  if (!path || storeId < 0 || base < 0 || ringBytes <= 0) {
++    return -1;
++  }
++  aria2::ram::registry().registerPath(path, storeId, base, ringBytes);
++  return 0;
++}
++
++int32_t aria2_ram_unregister_path(const char* path)
++{
++  if (!path) {
++    return -1;
++  }
++  aria2::ram::registry().unregisterPath(path);
++  return 0;
++}
++
++int64_t aria2_ram_read(int64_t storeId, int64_t offset, unsigned char* buf,
++                       int64_t len)
++{
++  auto store = aria2::ram::registry().store(storeId);
++  if (!store || offset < 0 || len < 0 || (!buf && len > 0)) {
++    return -1;
++  }
++  return store->read(offset, buf, len);
++}
++
++int64_t aria2_ram_write(int64_t storeId, int64_t offset,
++                         const unsigned char* buf, int64_t len)
++{
++  auto store = aria2::ram::registry().store(storeId);
++  if (!store || offset < 0 || len < 0 || (!buf && len > 0)) {
++    return -1;
++  }
++  try {
++    store->write(buf, static_cast<size_t>(len), offset);
++  }
++  catch (const std::exception&) {
++    return -2;
++  }
++  return len;
++}
++
++int64_t aria2_ram_drop(int64_t storeId, int64_t offset, int64_t len)
++{
++  auto store = aria2::ram::registry().store(storeId);
++  if (!store || offset < 0 || len < 0) {
++    return -1;
++  }
++  return store->drop(offset, len);
++}
++
++int64_t aria2_ram_bytes(int64_t storeId)
++{
++  auto store = aria2::ram::registry().store(storeId);
++  return store ? store->bytes() : -1;
++}
++
++int32_t aria2_ram_release(int64_t storeId)
++{
++  return aria2::ram::registry().release(storeId) ? 0 : -1;
++}
++
++} // extern "C"
+diff -uN -r a/src/RamDiskWriter.h b/src/RamDiskWriter.h
+--- a/src/RamDiskWriter.h
++++ b/src/RamDiskWriter.h
+@@ -0,0 +1,276 @@
++#ifndef D_RAM_DISK_WRITER_H
++#define D_RAM_DISK_WRITER_H
++
++#include "DiskWriter.h"
++#include "DlAbortEx.h"
++#include "error_code.h"
++#include "fmt.h"
++
++#include <algorithm>
++#include <cstdint>
++#include <cstring>
++#include <inttypes.h>
++#include <iterator>
++#include <utility>
++#include <map>
++#include <memory>
++#include <mutex>
++#include <string>
++#include <unordered_map>
++
++// Memory download target for the embedding application (GenoTV). A path
++// registered here is downloaded into a Store instead of a file. The registry
++// is process-wide; the application fills it through the aria2_ram_* C
++// functions defined in DefaultDiskWriterFactory.cc.
++namespace aria2 {
++namespace ram {
++
++constexpr int64_t kChunkSize = 1 << 20;
++
++// Bytes live in 1 MiB chunks allocated on first write. Each chunk remembers
++// the byte span [lo, hi) written into it; "used" counts those spans.
++class Store {
++public:
++  explicit Store(int64_t capBytes) : cap_(capBytes) {}
++
++  void write(const unsigned char* data, size_t len, int64_t offset)
++  {
++    std::lock_guard<std::mutex> guard(mutex_);
++    if (released_) {
++      throw DL_ABORT_EX2("memory store was released",
++                         error_code::FILE_IO_ERROR);
++    }
++    int64_t growth = 0;
++    forEachChunk(offset, len, [&](int64_t index, int64_t from, int64_t to) {
++      auto it = chunks_.find(index);
++      if (it == chunks_.end()) {
++        growth += to - from;
++      }
++      else {
++        growth += std::max(it->second.hi, to) - std::min(it->second.lo, from) -
++                  (it->second.hi - it->second.lo);
++      }
++    });
++    if (used_ + growth > cap_) {
++      throw DL_ABORT_EX2(
++          fmt("Not enough memory: store holds %" PRId64 " bytes, cap is %" PRId64
++              " bytes",
++              used_, cap_),
++          error_code::FILE_IO_ERROR);
++    }
++    const unsigned char* src = data;
++    forEachChunk(offset, len, [&](int64_t index, int64_t from, int64_t to) {
++      auto it = chunks_.find(index);
++      if (it == chunks_.end()) {
++        Chunk fresh;
++        fresh.data.reset(new unsigned char[kChunkSize]);
++        fresh.lo = from;
++        fresh.hi = to;
++        it = chunks_.emplace(index, std::move(fresh)).first;
++        used_ += to - from;
++      }
++      else {
++        const int64_t lo = std::min(it->second.lo, from);
++        const int64_t hi = std::max(it->second.hi, to);
++        used_ += (hi - lo) - (it->second.hi - it->second.lo);
++        it->second.lo = lo;
++        it->second.hi = hi;
++      }
++      std::memcpy(it->second.data.get() + from, src, to - from);
++      src += to - from;
++    });
++  }
++
++  // Copies the contiguous written bytes starting at offset; a short result
++  // means the next byte is not stored (never written, or dropped).
++  int64_t read(int64_t offset, unsigned char* out, int64_t len)
++  {
++    std::lock_guard<std::mutex> guard(mutex_);
++    int64_t done = 0;
++    while (done < len) {
++      const int64_t pos = offset + done;
++      auto it = chunks_.find(pos / kChunkSize);
++      const int64_t in = pos % kChunkSize;
++      if (it == chunks_.end() || in < it->second.lo || in >= it->second.hi) {
++        break;
++      }
++      const int64_t n = std::min(it->second.hi - in, len - done);
++      std::memcpy(out + done, it->second.data.get() + in, n);
++      done += n;
++    }
++    return done;
++  }
++
++  // Frees the chunks that lie fully inside [offset, offset + len).
++  int64_t drop(int64_t offset, int64_t len)
++  {
++    std::lock_guard<std::mutex> guard(mutex_);
++    int64_t freed = 0;
++    for (auto it = chunks_.begin(); it != chunks_.end();) {
++      const int64_t start = it->first * kChunkSize;
++      if (start >= offset && start + kChunkSize <= offset + len) {
++        freed += it->second.hi - it->second.lo;
++        it = chunks_.erase(it);
++      }
++      else {
++        ++it;
++      }
++    }
++    used_ -= freed;
++    return freed;
++  }
++
++  int64_t bytes()
++  {
++    std::lock_guard<std::mutex> guard(mutex_);
++    return used_;
++  }
++
++  void release()
++  {
++    std::lock_guard<std::mutex> guard(mutex_);
++    released_ = true;
++    chunks_.clear();
++    used_ = 0;
++  }
++
++private:
++  struct Chunk {
++    std::unique_ptr<unsigned char[]> data;
++    int64_t lo = 0;
++    int64_t hi = 0;
++  };
++
++  template <typename F>
++  static void forEachChunk(int64_t offset, size_t len, F f)
++  {
++    int64_t pos = offset;
++    const int64_t end = offset + static_cast<int64_t>(len);
++    while (pos < end) {
++      const int64_t index = pos / kChunkSize;
++      const int64_t from = pos % kChunkSize;
++      const int64_t to = std::min<int64_t>(kChunkSize, from + (end - pos));
++      f(index, from, to);
++      pos += to - from;
++    }
++  }
++
++  std::mutex mutex_;
++  std::unordered_map<int64_t, Chunk> chunks_;
++  int64_t used_ = 0;
++  const int64_t cap_;
++  bool released_ = false;
++};
++
++class Registry {
++public:
++  struct Entry {
++    std::shared_ptr<Store> store;
++    int64_t base;
++  };
++
++  // The first registration of a store id fixes its cap at 2 x ringBytes.
++  void registerPath(const std::string& path, int64_t id, int64_t base,
++                    int64_t ringBytes)
++  {
++    std::lock_guard<std::mutex> guard(mutex_);
++    auto& store = stores_[id];
++    if (!store) {
++      store = std::make_shared<Store>(2 * ringBytes);
++    }
++    paths_[path] = Entry{store, base};
++  }
++
++  void unregisterPath(const std::string& path)
++  {
++    std::lock_guard<std::mutex> guard(mutex_);
++    paths_.erase(path);
++  }
++
++  bool lookup(const std::string& path, Entry& out)
++  {
++    std::lock_guard<std::mutex> guard(mutex_);
++    auto it = paths_.find(path);
++    if (it == paths_.end()) {
++      return false;
++    }
++    out = it->second;
++    return true;
++  }
++
++  std::shared_ptr<Store> store(int64_t id)
++  {
++    std::lock_guard<std::mutex> guard(mutex_);
++    auto it = stores_.find(id);
++    return it == stores_.end() ? nullptr : it->second;
++  }
++
++  bool release(int64_t id)
++  {
++    std::shared_ptr<Store> gone;
++    {
++      std::lock_guard<std::mutex> guard(mutex_);
++      auto it = stores_.find(id);
++      if (it == stores_.end()) {
++        return false;
++      }
++      gone = it->second;
++      stores_.erase(it);
++      for (auto p = paths_.begin(); p != paths_.end();) {
++        p = p->second.store == gone ? paths_.erase(p) : std::next(p);
++      }
++    }
++    gone->release();
++    return true;
++  }
++
++private:
++  std::mutex mutex_;
++  std::map<std::string, Entry> paths_;
++  std::unordered_map<int64_t, std::shared_ptr<Store>> stores_;
++};
++
++inline Registry& registry()
++{
++  static Registry instance;
++  return instance;
++}
++
++} // namespace ram
++
++// Nothing is opened, allocated or closed: the bytes live in the store until
++// the application releases it. Offsets are relative to the registered base.
++class RamDiskWriter : public DiskWriter {
++public:
++  RamDiskWriter(std::shared_ptr<ram::Store> store, int64_t base)
++      : store_(std::move(store)), base_(base), end_(0)
++  {
++  }
++
++  void initAndOpenFile(int64_t totalLength = 0) override {}
++  void openFile(int64_t totalLength = 0) override {}
++  void closeFile() override {}
++  void openExistingFile(int64_t totalLength = 0) override {}
++
++  void writeData(const unsigned char* data, size_t len, int64_t offset) override
++  {
++    store_->write(data, len, base_ + offset);
++    end_ = std::max(end_, offset + static_cast<int64_t>(len));
++  }
++
++  ssize_t readData(unsigned char* data, size_t len, int64_t offset) override
++  {
++    return store_->read(base_ + offset, data, static_cast<int64_t>(len));
++  }
++
++  int64_t size() override { return end_; }
++
++private:
++  std::shared_ptr<ram::Store> store_;
++  int64_t base_;
++  int64_t end_;
++};
++
++} // namespace aria2
++
++#endif // D_RAM_DISK_WRITER_H

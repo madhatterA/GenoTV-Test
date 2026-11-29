@@ -1,0 +1,8 @@
+include: ../../analysis_options.yaml
+analyzer:
+  exclude:
+    - build/**
+    - macos/**
+    - ios/**
+    - android/**
+    - windows/**
