@@ -1,6 +1,6 @@
 # GenoTV Test
 
-[فارسی](#فارسی)
+[Content policy](#content-policy-and-lawful-use) · [فارسی](#فارسی)
 
 GenoTV Test runs an automated test suite inside the real GenoTV app. It was built so contributors can quickly check a commit on different operating systems and devices, catch regressions, and see whether a change made the app slower. It uses the same screens and playback engine as GenoTV and keeps its own app data.
 
@@ -24,6 +24,14 @@ flutter run -d <device-id>
 ```
 
 Developers can also set `--dart-define=GENOTV_AUTORUN=P` to run only the playback engine section at launch. See the [test app notes](test_app/README.md) for device drivers and platform-specific details.
+
+## Content policy and lawful use
+
+GenoTV is a search and playback client for Iranian media providers. Each provider controls its catalog, media hosting, and access terms. A search result does not grant permission to watch, download, or share a work. Use only sources you are authorized to access.
+
+**GenoTV and GenoMeta do not host third-party movies, TV episodes, or provider video streams and will never host them.** For DMCA takedown requests about a video hosted by a third party, contact the provider hosting that video directly. For concerns about material in this repository or a specific GenoTV search result, contact the GenoTV maintainers.
+
+Movie and series descriptions and other title metadata are served by the separately hosted GenoMeta Title API. The metadata database includes data from TMDB and other credited sources. The populated database is separate from the source repositories.
 
 ## Playback fixtures
 
@@ -61,6 +69,14 @@ flutter pub get
 flutter run -d &lt;device-id&gt;</code></pre>
 
 <p>توسعه‌دهندگان می‌توانند با <code dir="ltr">--dart-define=GENOTV_AUTORUN=P</code> در زمان راه‌اندازی فقط آزمون موتور پخش را اجرا کنند. جزئیات مربوط به دستگاه‌ها در <a href="test_app/README.md">یادداشت‌های برنامهٔ تست</a> آمده است.</p>
+
+<h3>سیاست محتوا و استفادهٔ قانونی</h3>
+
+<p>گنو تیوی برنامه‌ای برای جست‌وجو و پخش از طریق ارائه‌دهندگان ایرانی محتوا است. هر ارائه‌دهنده فهرست آثار، میزبانی و شرایط دسترسی خودش را مدیریت می‌کند. نمایش یک عنوان در نتایج جست‌وجو مجوز تماشا، دانلود یا انتشار آن نیست. فقط از منابعی استفاده کنید که اجازهٔ دسترسی به آن‌ها را دارید.</p>
+
+<p><strong>گنو تیوی و GenoMeta فیلم‌ها، قسمت‌های سریال و جریان‌های ویدیویی متعلق به ارائه‌دهندگان دیگر را میزبانی نمی‌کنند و هرگز این کار را نخواهند کرد.</strong> برای درخواست حذف تحت DMCA دربارهٔ ویدیویی که شخص ثالث میزبانی می‌کند، مستقیماً با ارائه‌دهندهٔ میزبان تماس بگیرید. اگر نگرانی شما مربوط به محتوای همین مخزن یا یکی از نتایج جست‌وجوی گنو تیوی است، با گردانندگان گنو تیوی تماس بگیرید.</p>
+
+<p>توضیحات فیلم‌ها و سریال‌ها و سایر فرادادهٔ عناوین از طریق سرویس GenoMeta ارائه می‌شوند که جداگانه میزبانی می‌شود. پایگاه دادهٔ فراداده شامل داده‌های TMDB و دیگر منابع ذکرشده است و نسخهٔ حاوی داده جدا از مخازن کد منبع نگهداری می‌شود.</p>
 
 <h3>ویدیوهای مرجع</h3>
 
