@@ -43,6 +43,11 @@ Use public-domain clips or clips with an open license that permits redistributio
 
 See [LICENSE](LICENSE).
 
+## Contributors
+
+- **Project maintainer** — [madhatterA](https://github.com/madhatterA)
+- **AI assistants** — Claude, Gemini, Codex, DeepSeek, GLM, and Kimi
+
 ## فارسی
 
 <div dir="rtl">
