@@ -17,6 +17,11 @@ on:
         required: false
         default: v0.4.3-alpha
         type: string
+      require-macos-native-reuse:
+        description: Fail before macOS source compilation if its artifact from native-run-id cannot be reused
+        required: false
+        default: false
+        type: boolean
       require-windows-native-reuse:
         description: Fail before Windows source compilation if its artifact from native-run-id cannot be reused
         required: false
@@ -31,7 +36,9 @@ on:
           - all
           - android
           - apple
+          - macos
           - windows
+          - macos-windows
       require-android-native-reuse:
         description: Fail before Android source compilation if its artifact from native-run-id cannot be reused
         required: false
@@ -48,7 +55,7 @@ env:
 
 jobs:
   macos:
-    if: ${{ inputs.targets == 'all' || inputs.targets == 'apple' }}
+    if: ${{ inputs.targets == 'all' || inputs.targets == 'apple' || inputs.targets == 'macos' || inputs.targets == 'macos-windows' }}
     runs-on: macos-26
     timeout-minutes: 330
     steps:
@@ -60,7 +67,12 @@ jobs:
           NATIVE_RUN_ID: ${{ inputs['native-run-id'] }}
           NATIVE_PLATFORM: macos
           NATIVE_LABEL: ${{ inputs['native-label'] }}
-        run: python3 tool/audit_release_artifact.py --reuse-native --platform "$NATIVE_PLATFORM" --label "$NATIVE_LABEL" --relabel "${{ inputs.version }}" --native-run-id "$NATIVE_RUN_ID"
+          REQUIRE_NATIVE_REUSE: ${{ inputs['require-macos-native-reuse'] }}
+        shell: bash
+        run: |
+          args=(--reuse-native --platform "$NATIVE_PLATFORM" --label "$NATIVE_LABEL" --relabel "${{ inputs.version }}" --native-run-id "$NATIVE_RUN_ID")
+          if [[ "${REQUIRE_NATIVE_REUSE:-false}" == true ]]; then args+=(--require-reuse); fi
+          python3 tool/audit_release_artifact.py "${args[@]}"
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         if: steps.native_reuse.outputs.hit != 'true'
         with:
@@ -388,7 +400,7 @@ jobs:
           retention-days: 90
 
   windows:
-    if: ${{ inputs.targets == 'all' || inputs.targets == 'windows' }}
+    if: ${{ inputs.targets == 'all' || inputs.targets == 'windows' || inputs.targets == 'macos-windows' }}
     runs-on: windows-2025
     timeout-minutes: 330
     steps:
@@ -464,15 +476,12 @@ jobs:
           retention-days: 90
 
   apps:
-    needs: [macos, apple-mobile]
+    needs: apple-mobile
     if: ${{ !cancelled() && (inputs.targets == 'all' || inputs.targets == 'apple') }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - target: macos
-            runner: macos-26
-            native: macos
           - target: ios
             runner: macos-26
             native: ios
@@ -483,6 +492,84 @@ jobs:
     timeout-minutes: 180
     steps: &package-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Ensure unzip is available for flutter-action on Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          shim_dir="$RUNNER_TEMP/genotv-bin"
+          if ! command -v unzip >/dev/null 2>&1; then
+            mkdir -p "$shim_dir"
+            if [[ -x /c/msys64/usr/bin/unzip.exe ]] && cp /c/msys64/usr/bin/unzip.exe "$shim_dir/unzip.exe" && "$shim_dir/unzip.exe" -v >/dev/null 2>&1; then
+              :
+            else
+              rm -f "$shim_dir/unzip.exe"
+              cat > "$shim_dir/unzip" <<'SHIM'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          dest="."
+          archive=""
+          while (( $# )); do
+            case "$1" in
+              -d)
+                dest="$2"
+                shift 2
+                ;;
+              -d*)
+                dest="${1#-d}"
+                shift
+                ;;
+              -*)
+                shift
+                ;;
+              *)
+                if [[ -z "$archive" ]]; then
+                  archive="$1"
+                fi
+                shift
+                ;;
+            esac
+          done
+          if [[ -z "$archive" ]]; then
+            echo "unzip shim: missing archive path" >&2
+            exit 2
+          fi
+          dest_unix="$(cygpath -u "$dest" 2>/dev/null || printf '%s' "$dest")"
+          mkdir -p "$dest_unix"
+          sevenzip="$(command -v 7z.exe || command -v 7z || true)"
+          if [[ -z "$sevenzip" && -x "/c/Program Files/7-Zip/7z.exe" ]]; then
+            sevenzip="/c/Program Files/7-Zip/7z.exe"
+          fi
+          if [[ -n "$sevenzip" ]]; then
+            archive_win="$(cygpath -w "$archive" 2>/dev/null || printf '%s' "$archive")"
+            dest_win="$(cygpath -w "$dest" 2>/dev/null || printf '%s' "$dest")"
+            "$sevenzip" x -y -bd "-o${dest_win}" "$archive_win" >/dev/null
+          else
+            py="$(command -v python3 || command -v python)"
+            "$py" - "$archive" "$dest" <<'PY'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as zf:
+              zf.extractall(sys.argv[2])
+          PY
+          fi
+          SHIM
+              chmod +x "$shim_dir/unzip"
+            fi
+            cygpath -w "$shim_dir" >> "$GITHUB_PATH"
+            export PATH="$shim_dir:$PATH"
+          fi
+          smoke_dir="$RUNNER_TEMP/unzip-smoke"
+          rm -rf "$smoke_dir"
+          mkdir -p "$smoke_dir/out"
+          py="$(command -v python3 || command -v python)"
+          "$py" - "$smoke_dir/test.zip" <<'PY'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1], "w") as zf:
+              zf.writestr("ok.txt", "ok\n")
+          PY
+          unzip -q "$smoke_dir/test.zip" -d "$smoke_dir/out"
+          test "$(tr -d '\r\n' < "$smoke_dir/out/ok.txt")" = "ok"
+          rm -rf "$smoke_dir"
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           channel: stable
@@ -668,8 +755,21 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  macos-app:
+    if: ${{ inputs.targets == 'all' || inputs.targets == 'apple' || inputs.targets == 'macos' || inputs.targets == 'macos-windows' }}
+    needs: macos
+    strategy:
+      matrix:
+        include:
+          - target: macos
+            runner: macos-26
+            native: macos
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    steps: *package-steps
+
   windows-app:
-    if: ${{ inputs.targets == 'all' || inputs.targets == 'windows' }}
+    if: ${{ inputs.targets == 'all' || inputs.targets == 'windows' || inputs.targets == 'macos-windows' }}
     needs: windows
     strategy:
       matrix:

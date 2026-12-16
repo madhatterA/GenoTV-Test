@@ -398,11 +398,27 @@ class CliRequireReuseTest(unittest.TestCase):
                 self.assertEqual(main(), 0)
             reuse_mock.assert_called_once_with("123", "windows", "", "main", "owner/repo", True, relabel="")
 
-    def test_macos_require_reuse_exits_with_parser_error(self):
+    def test_macos_require_reuse_forwards_flag(self):
         argv = [
             "audit_release_artifact.py",
             "--platform",
             "macos",
+            "--reuse-native",
+            "--require-reuse",
+            "--native-run-id",
+            "123",
+        ]
+        env = {"GITHUB_REF_NAME": "main", "GITHUB_REPOSITORY": "owner/repo"}
+        with patch.object(sys, "argv", argv), patch.dict(os.environ, env, clear=False):
+            with patch("tool.audit_release_artifact.reuse_native", return_value=True) as reuse_mock:
+                self.assertEqual(main(), 0)
+            reuse_mock.assert_called_once_with("123", "macos", "", "main", "owner/repo", True, relabel="")
+
+    def test_ios_require_reuse_exits_with_parser_error(self):
+        argv = [
+            "audit_release_artifact.py",
+            "--platform",
+            "ios",
             "--reuse-native",
             "--require-reuse",
             "--native-run-id",

@@ -938,8 +938,8 @@ def main() -> int:
     parser.add_argument("artifact", type=pathlib.Path, nargs="?")
     args = parser.parse_args()
     if args.reuse_native:
-        if args.require_reuse and args.platform not in {"windows", "android"}:
-            parser.error("--require-reuse is only supported for the Windows and Android native producers")
+        if args.require_reuse and args.platform not in {"windows", "android", "macos"}:
+            parser.error("--require-reuse is only supported for the Windows, Android, and macOS native producers")
         return 0 if reuse_native(
             args.native_run_id,
             args.platform,
