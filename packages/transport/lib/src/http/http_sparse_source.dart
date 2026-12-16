@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:contracts/contracts.dart';
 import 'package:core/core.dart';
@@ -7,11 +8,15 @@ import 'package:core/core.dart';
 import '../cache/cache_budget.dart';
 import '../cache/cache_governor.dart';
 import '../cache/fs_native.dart';
+import '../cache/http_read_window.dart';
 import '../cache/range_ops.dart';
+import '../cache/storage_policy.dart' show isDiskFullErrno;
 import '../open_timing.dart';
 import '../server/sparse_source.dart';
 import 'aria2_backend.dart';
+import 'ffi/aria2_ffi_backend.dart' show Aria2FfiBackend;
 import 'ffi/aria2_ffi_session.dart' show Aria2RamStore;
+import 'origin_lane.dart' show isPermanentAuthCause;
 
 /// Reads aria2's partial output only after the backend marks pieces complete.
 class HttpSparseSource implements SparseSource, TransportStatsProvider {
@@ -24,8 +29,12 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
     this.logger,
     this.timing,
     this.ram,
+    this.readWindow,
     this.readThroughDelay = const Duration(milliseconds: 300),
     this.stallTimeout = const Duration(seconds: 8),
+    this.onDiskFailure,
+    this.pressure,
+    this.criticalPressure,
   }) : _available = available ?? RangeSet.empty() {
     _noteDownloaded(_available);
   }
@@ -33,12 +42,16 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
 
   /// The stream's bytes live in this memory store instead of [file] (no disk budget, or a full disk).
   Aria2RamStore? ram;
+  final HttpReadWindow? readWindow;
   @override
   int? totalBytes;
   final Aria2Backend? backend;
   final String? jobId;
   final AppLogger? logger;
   final OpenTiming? timing;
+  final Future<void> Function()? onDiskFailure;
+  final bool Function()? pressure;
+  final bool Function()? criticalPressure;
 
   /// A reader that has waited this long with no new bytes arriving gets a direct origin read-through.
   final Duration readThroughDelay;
@@ -62,6 +75,80 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
   bool _disposed = false;
   CacheGovernor? _governor;
   FsNative? _fs;
+  final Set<_ReaderHandle> _readers = <_ReaderHandle>{};
+  int _activeIoReaders = 0;
+  int _waitingExclusive = 0;
+  bool _ioExclusive = false;
+  final List<Completer<void>> _ioWaiters = <Completer<void>>[];
+  int _availabilityEpoch = 0;
+  int _seekGeneration = 0;
+  int get seekGeneration => _seekGeneration;
+  int _evicting = 0;
+  bool _migratingToRam = false;
+  bool _diskFrozen = false;
+  Completer<void>? _migrationGate;
+  int _logicalOffset = 0;
+
+  void _wakeIoWaiters() {
+    if (_ioWaiters.isEmpty) return;
+    final waiters = List<Completer<void>>.of(_ioWaiters);
+    _ioWaiters.clear();
+    for (final c in waiters) {
+      if (!c.isCompleted) c.complete();
+    }
+  }
+
+  Future<T> _withReadIo<T>(Future<T> Function() body) async {
+    while (_ioExclusive || _waitingExclusive > 0) {
+      final c = Completer<void>();
+      _ioWaiters.add(c);
+      await c.future;
+    }
+    _activeIoReaders++;
+    try {
+      return await body();
+    } finally {
+      _activeIoReaders--;
+      if (_activeIoReaders == 0) _wakeIoWaiters();
+    }
+  }
+
+  Future<T> _withExclusiveIo<T>(Future<T> Function() body) async {
+    _waitingExclusive++;
+    try {
+      while (_ioExclusive || _activeIoReaders > 0) {
+        final c = Completer<void>();
+        _ioWaiters.add(c);
+        await c.future;
+      }
+      _ioExclusive = true;
+      try {
+        return await body();
+      } finally {
+        _ioExclusive = false;
+        _wakeIoWaiters();
+      }
+    } finally {
+      _waitingExclusive--;
+      if (!_ioExclusive && _waitingExclusive == 0) _wakeIoWaiters();
+    }
+  }
+
+  /// Reader offset to preserve across disk-to-RAM migration.
+  int get migrationOffset {
+    final size = totalBytes;
+    final base = math.max(_governor?.playHead ?? 0, _logicalOffset);
+    int? activeNear;
+    for (final reader in _readers) {
+      final pos = reader.offset;
+      if ((pos - base).abs() <= 16 * 1024 * 1024) {
+        activeNear = activeNear == null ? pos : math.min(activeNear, pos);
+      }
+    }
+    final offset = activeNear ?? base;
+    if (size == null || size <= 0) return math.max(0, offset);
+    return offset.clamp(0, size - 1);
+  }
 
   /// The main download is paused (cache limit reached or a seek window).
   bool paused = false;
@@ -96,6 +183,7 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
     required AppLogger logger,
     Future<void> Function(int stop)? onClosing,
     RamLimits? ramLimits,
+    int? diskWindow,
   }) {
     _fs = fs;
     final store = ram;
@@ -108,35 +196,124 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
           : () => backend!.reservedBytes(jobId!),
       evictBatchBytes: store != null
           ? ramEvictBatch
-          : budget.batchFor(16 * 1024 * 1024),
+          : diskWindow != null ? 4 * 1024 * 1024 : budget.batchFor(16 * 1024 * 1024),
       evict: _evict,
       limitAhead: _limitAhead,
       logger: logger,
       onClosing: onClosing,
       ram: ramLimits,
+      diskWindow: diskWindow,
+      httpWindow: readWindow,
+      pressure: pressure,
+      criticalPressure: criticalPressure,
     );
+  }
+
+  /// Applies a system memory pressure reaction cleanly: stops speculative reads
+  /// on critical pressure and triggers cache window/rewind trimming.
+  Future<void> onMemoryPressure(MemoryPressureLevel level) async {
+    if (_disposed) return;
+    if (level == MemoryPressureLevel.critical &&
+        backend != null &&
+        jobId != null) {
+      final b = backend!;
+      if (b is Aria2FfiBackend) {
+        await b.cancelSpeculative(jobId!);
+      } else {
+        await b.setPaused(jobId!, paused: true);
+      }
+    }
+    _governor?.reevaluate();
   }
 
   /// Memory evicts in 1 MiB steps (the store frees whole 1 MiB chunks).
   static const int ramEvictBatch = 1024 * 1024;
 
+  /// Called only after continuity and RAM grant are proven, immediately before
+  /// the backend deletes the disk partial file: waits for active chunk reads and
+  /// closes all open [RandomAccessFile] handles so no file is deleted under a reader.
+  Future<void> prepareRamMigration() async {
+    _diskFrozen = true;
+    await _availabilityEvents?.cancel();
+    _availabilityEvents = null;
+    await _withExclusiveIo(() async {
+      _migratingToRam = true;
+      _migrationGate ??= Completer<void>();
+      _availabilityEpoch++;
+      for (final reader in _readers.toList()) {
+        await reader.closeHandle();
+      }
+    });
+  }
+
+  /// Releases any paused migration state after a failed migration attempt.
+  void abortRamMigration() {
+    _migratingToRam = false;
+    final gate = _migrationGate;
+    _migrationGate = null;
+    if (gate != null && !gate.isCompleted) gate.complete();
+    if (!_changed.isClosed) _changed.add(null);
+  }
+
+  /// Records a terminal failure (e.g. failed migration continuity or denied RAM grant)
+  /// so waiting and active readers fail visibly without reading stale partial data.
+  void fail(Object error, {bool clearAvailable = false}) {
+    _diskFrozen = true;
+    _migratingToRam = false;
+    _failure = error;
+    _availabilityEpoch++;
+    if (clearAvailable) {
+      _available = RangeSet.empty();
+    }
+    final gate = _migrationGate;
+    _migrationGate = null;
+    if (gate != null && !gate.isCompleted) gate.complete();
+    if (!_changed.isClosed) _changed.add(null);
+  }
+
   /// Disk full: the backend has moved the download to [store]. Everything on disk is forgotten; the
   /// governor now bounds memory and fetches again from the play head.
-  Future<void> moveToRam(Aria2RamStore store, RamLimits limits) async {
-    ram = store;
-    _available = RangeSet.empty();
-    _governor?.enterRam(
-      ram: limits,
-      used: () => store.bytes,
-      evictBatch: ramEvictBatch,
-    );
+  Future<void> moveToRam(
+    Aria2RamStore store,
+    RamLimits limits, {
+    int? resumeFrom,
+  }) async {
+    final size = totalBytes;
+    if (size == null || size <= 0) {
+      throw const TransportFailure.httpNoRangeSupport(
+        cause: 'cannot migrate stream without total size and range support',
+      );
+    }
+    await _withExclusiveIo(() async {
+      for (final reader in _readers.toList()) {
+        await reader.closeHandle();
+      }
+      ram = store;
+      _available = RangeSet.empty();
+      _availabilityEpoch++;
+      _migratingToRam = false;
+      _governor?.enterRam(
+        ram: limits,
+        used: () => store.bytes,
+        evictBatch: ramEvictBatch,
+      );
+      final gate = _migrationGate;
+      _migrationGate = null;
+      if (gate != null && !gate.isCompleted) gate.complete();
+    });
+    if (!_disposed && backend != null && jobId != null) {
+      await _availabilityEvents?.cancel();
+      _availabilityEvents = backend!
+          .availabilityChanges(jobId!)
+          .listen(updateAvailability);
+    }
     if (!_changed.isClosed) _changed.add(null);
     final governor = _governor;
     if (governor != null) {
-      final size = totalBytes;
-      await governor.seekTo(
-        size == null || size <= 0 ? 0 : governor.playHead.clamp(0, size - 1),
-      );
+      await governor.seekTo((resumeFrom ?? migrationOffset).clamp(0, size - 1));
+    }
+    if (!_disposed && _poller != null) {
+      unawaited(_poll());
     }
   }
 
@@ -170,25 +347,68 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
   }
 
   Future<void> _evict(List<ByteRange> ranges) async {
-    if (_disposed || backend == null || jobId == null) return;
-    final store = ram;
-    if (store == null && !hasEvicted) {
-      // Persist before punching: a crash must not reopen aria2's stale bits.
-      await File('${file.path}.evicted').writeAsString('1', flush: true);
-      hasEvicted = true;
+    if (_disposed || backend == null || jobId == null || _migratingToRam) {
+      return;
     }
-    for (final range in ranges) {
-      // Hide the range before punching so no reader starts on bytes about to
-      // vanish. forget() is queued behind any status poll already running,
-      // so a stale poll cannot bring the range back.
-      await backend!.forget(jobId!, range);
-      _available = subtractRange(_available, range);
-      if (store != null) {
-        store.drop(range.start, range.length);
-      } else {
-        _fs!.punchHole(file.path, range.start, range.length);
+    final store = ram;
+    if (store == null && _diskFrozen) return;
+    _evicting++;
+    _availabilityEpoch++;
+    try {
+      if (store == null && !hasEvicted) {
+        try {
+          // Persist before punching: a crash must not reopen aria2's stale bits.
+          await File('${file.path}.evicted').writeAsString('1', flush: true);
+          hasEvicted = true;
+        } on FileSystemException catch (error) {
+          if (error.osError != null &&
+              isDiskFullErrno(error.osError!.errorCode)) {
+            _diskFrozen = true;
+            unawaited(onDiskFailure?.call());
+          }
+          return;
+        }
       }
-      hasEvicted = true;
+      for (final rawRange in ranges) {
+        if (_disposed || _migratingToRam || !identical(ram, store)) return;
+        var safeSet = RangeSet.empty().add(rawRange);
+        for (final reader in _readers) {
+          final from = math.max(0, reader.offset - 256 * 1024);
+          final to = reader.offset + 256 * 1024 - 1;
+          safeSet = subtractRange(safeSet, ByteRange(from, to));
+        }
+        for (final range in safeSet.ranges) {
+          if (_disposed || _migratingToRam || !identical(ram, store)) return;
+          // Hide the range before punching so no reader starts on bytes about to
+          // vanish. forget() is queued behind any status poll already running,
+          // so a stale poll cannot bring the range back.
+          await backend!.forget(jobId!, range);
+          await _withExclusiveIo(() async {
+            if (_disposed ||
+                _migratingToRam ||
+                !identical(ram, store) ||
+                (store == null && _diskFrozen)) {
+              return;
+            }
+            for (final reader in _readers) {
+              if (reader.offset >= range.start &&
+                  reader.offset <= range.endInclusive) {
+                return;
+              }
+            }
+            _available = subtractRange(_available, range);
+            _availabilityEpoch++;
+            if (store != null) {
+              store.drop(range.start, range.length);
+            } else {
+              _fs!.punchHole(file.path, range.start, range.length);
+            }
+            hasEvicted = true;
+          });
+        }
+      }
+    } finally {
+      _evicting--;
     }
     if (!_changed.isClosed) _changed.add(null);
   }
@@ -219,14 +439,24 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
   Future<void> _poll() async {
     if (_polling || _disposed || backend == null || jobId == null) return;
     _polling = true;
+    final epoch = _availabilityEpoch;
+    final storeBefore = ram;
     try {
       final status = await backend!.status(jobId!);
+      if (_disposed) return;
       final complete =
           totalBytes != null &&
           totalBytes! > 0 &&
           _available.containsRange(ByteRange(0, totalBytes! - 1));
-      var changed = !complete && !_sameRanges(status.available, _available);
-      if (!complete && status.available.ranges.isNotEmpty) {
+      final allowAvailability =
+          !complete &&
+          status.available.ranges.isNotEmpty &&
+          epoch == _availabilityEpoch &&
+          _evicting == 0 &&
+          !_migratingToRam &&
+          identical(ram, storeBefore);
+      var changed = allowAvailability && !_sameRanges(status.available, _available);
+      if (allowAvailability) {
         _available = status.available;
         _noteDownloaded(_available);
       }
@@ -261,6 +491,9 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
   }
 
   void updateAvailability(RangeSet next) {
+    if (_disposed || _migratingToRam || _evicting > 0 || _failure != null) {
+      return;
+    }
     if (_available == next) return;
     _available = next;
     _noteDownloaded(next);
@@ -272,6 +505,26 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
   /// and also reads the index at the file end would otherwise drag the window
   /// back and forth and starve the newcomer until the range server's timeout.
   final List<_Wait> _waiters = [];
+  bool _movingWindow = false;
+
+  Future<void> _steer(ByteRange demand, {required int generation}) async {
+    final bounded = readWindow != null;
+    if (bounded) _movingWindow = true;
+    try {
+      if (_disposed || generation != _seekGeneration) return;
+      await backend!.changeWindow(jobId!, demand);
+    } catch (error) {
+      if (_disposed || generation != _seekGeneration) return;
+      _failure = error;
+      if (!_changed.isClosed) _changed.add(null);
+    } finally {
+      if (bounded) {
+        _movingWindow = false;
+        // Re-evaluate the newest waiter instead of queuing stale seeks.
+        if (!_changed.isClosed) _changed.add(null);
+      }
+    }
+  }
   int _waitOrder = 0;
 
   /// Where the last seek landed. Until a read arrives near it (or 15 s pass),
@@ -310,8 +563,11 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
 
   /// Makes a waiting reader's bytes arrive: after [readThroughDelay] with nothing arriving, a direct origin
   /// read-through from the first missing byte; after [stallTimeout], a restart; after the last restart, failure.
-  Future<void> _unstick(ByteRange range) async {
-    if (_failure != null) return;
+  Future<void> _unstick(ByteRange range, {required int generation}) async {
+    if (_failure != null || _migratingToRam || (_diskFrozen && ram == null)) {
+      return;
+    }
+    if (generation != _seekGeneration) return;
     final backend = this.backend;
     final id = jobId;
     if (backend == null || id == null) return;
@@ -384,8 +640,12 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
         await backend.readThrough(id, offset);
       }
     } catch (error) {
-      if (_disposed) return;
-      _failure = error;
+      if (_disposed || generation != _seekGeneration) return;
+      if (error is TransportFailure && isPermanentAuthCause(error.cause)) {
+        _failure = error;
+      } else {
+        _failure = error;
+      }
       if (!_changed.isClosed) _changed.add(null);
     }
   }
@@ -418,6 +678,7 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
     int? order,
   }) async {
     _check();
+    if (_failure != null) throw _failure!;
     final knownSize = totalBytes;
     if (knownSize != null && knownSize > 0) {
       if (range.start >= knownSize) return;
@@ -427,6 +688,12 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
     }
     if (_available.containsRange(range)) return;
     final me = _Wait(order ?? ++_waitOrder);
+    if (readWindow != null && _waiters.length >= 8) {
+      final oldest = _waiters.reduce((a, b) => a.order < b.order ? a : b);
+      if (oldest.order >= me.order) throw const SparseSourceSuperseded();
+      _waiters.remove(oldest);
+      _changed.add(null);
+    }
     if (_waiters.isEmpty) {
       _progressMark = _available.firstGapFrom(range.start).start;
       _idle
@@ -443,25 +710,21 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
       while (!_available.containsRange(range)) {
         if (_failure != null) throw _failure!;
         if (_disposed) throw const SparseSourceDisposed();
+        if (!_waiters.contains(me)) throw const SparseSourceSuperseded();
         if (!reconnect && _superseded(range)) {
           _refusedStart = range.start;
           throw const SparseSourceSuperseded();
         }
         final newest = _waiters.reduce((a, b) => b.order > a.order ? b : a);
         final mine = identical(newest, me);
-        if (mine && !steering && backend != null && jobId != null) {
-          unawaited(
-            backend!.changeWindow(jobId!, downloadRange ?? range).catchError((
-              Object error,
-            ) {
-              if (_disposed) return;
-              _failure = error;
-              if (!_changed.isClosed) _changed.add(null);
-            }),
-          );
+        if (!mine) steering = false;
+        final seekGen = _seekGeneration;
+        if (mine && !steering && !_movingWindow && backend != null && jobId != null) {
+          // A player range can run to EOF. Only demand the next chunk.
+          steering = true;
+          unawaited(_steer(readWindow == null ? downloadRange ?? range : range, generation: seekGen));
         }
-        steering = mine;
-        if (mine) await _unstick(range);
+        if (mine) await _unstick(range, generation: seekGen);
         await _changeOrTick();
       }
       timing?.mark('read at ${range.start} waited ${waited.elapsedMilliseconds} ms');
@@ -476,6 +739,12 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
     }
   }
 
+  void _noteLogicalOffset(int next) {
+    if (next > _logicalOffset && next - _logicalOffset <= 4 * 1024 * 1024) {
+      _logicalOffset = next;
+    }
+  }
+
   @override
   Stream<List<int>> read(ByteRange range) async* {
     final order = ++_waitOrder;
@@ -487,48 +756,127 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
       downloadRange: range,
       order: order,
     );
-    final reader = Object();
-    RandomAccessFile? handle;
+    final reader = _ReaderHandle(range.start);
+    _readers.add(reader);
     try {
       var offset = range.start;
       while (offset <= range.endInclusive) {
         final end = (offset + 256 * 1024 - 1).clamp(offset, range.endInclusive);
         final chunk = ByteRange(offset, end);
         await waitFor(chunk, downloadRange: range, order: order);
-        final store = ram;
-        final List<int> bytes;
-        if (store != null) {
-          bytes = store.read(chunk.start, chunk.length);
-          if (bytes.length != chunk.length) {
+        final step = await _withReadIo<_ReadStep>(() async {
+          if (_disposed) throw const SparseSourceDisposed();
+          if (_failure != null) throw _failure!;
+          if (_migratingToRam) {
+            return const _ReadStep(_ReadStepKind.waitMigration, <int>[]);
+          }
+          if (!_available.containsRange(chunk)) {
+            return const _ReadStep(_ReadStepKind.refetch, <int>[]);
+          }
+          final store = ram;
+          if (store != null) {
+            final bytes = store.read(chunk.start, chunk.length);
+            if (bytes.length != chunk.length) {
+              return _ReadStep(_ReadStepKind.ramShort, bytes);
+            }
+            return _ReadStep(_ReadStepKind.ok, bytes);
+          }
+          try {
+            final handle = reader.handle ??= await file.open();
+            await handle.setPosition(chunk.start);
+            final bytes = await handle.read(chunk.length);
+            if (bytes.length != chunk.length) {
+              return _ReadStep(_ReadStepKind.diskShort, bytes);
+            }
+            return _ReadStep(_ReadStepKind.ok, bytes);
+          } on FileSystemException catch (error) {
+            return _ReadStep(_ReadStepKind.diskError, const <int>[], error);
+          }
+        });
+
+        switch (step.kind) {
+          case _ReadStepKind.waitMigration:
+            final gate = _migrationGate;
+            if (gate != null) {
+              await gate.future;
+            } else {
+              await _changeOrTick();
+            }
+            continue;
+          case _ReadStepKind.refetch:
+            continue;
+          case _ReadStepKind.ramShort:
             // The store lost bytes that availability still lists. Waiting again would return at once and
             // read the same short result forever without ever yielding to the event loop (Windows freeze,
             // 2026-11-11): mark the rest gone, so the next wait fetches it anew.
-            final missing = ByteRange(chunk.start + bytes.length, chunk.endInclusive);
-            logger?.warn('RAM store is missing $missing that availability listed; fetching it again');
-            if (backend != null && jobId != null) await backend!.forget(jobId!, missing);
-            _available = subtractRange(_available, missing);
+            final missing = ByteRange(
+              chunk.start + step.bytes.length,
+              chunk.endInclusive,
+            );
+            logger?.warn(
+              'RAM store is missing $missing that availability listed; fetching it again',
+            );
+            await _withExclusiveIo(() async {
+              _available = subtractRange(_available, missing);
+              _availabilityEpoch++;
+            });
+            if (backend != null && jobId != null) {
+              await backend!.forget(jobId!, missing);
+            }
             if (!_changed.isClosed) _changed.add(null);
-            if (bytes.isNotEmpty) {
-              yield bytes;
-              offset += bytes.length;
+            if (step.bytes.isNotEmpty) {
+              yield step.bytes;
+              offset += step.bytes.length;
+              reader.offset = offset;
+              _noteLogicalOffset(offset);
             }
             continue;
-          }
-        } else {
-          handle ??= await file.open();
-          await handle.setPosition(chunk.start);
-          bytes = await handle.read(chunk.length);
-          if (bytes.length != chunk.length) {
-            throw StateError('short partial-file read for $chunk');
-          }
+          case _ReadStepKind.diskShort:
+          case _ReadStepKind.diskError:
+            if (backend == null && onDiskFailure == null) {
+              if (step.error != null) throw step.error!;
+              throw StateError('short partial-file read for $chunk');
+            }
+            final missing = ByteRange(
+              chunk.start + step.bytes.length,
+              chunk.endInclusive,
+            );
+            logger?.warn(
+              'Disk partial read missing $missing; recovering',
+              error: step.error,
+            );
+            await _withExclusiveIo(() async {
+              await reader.closeHandle();
+              if (ram == null) {
+                _available = subtractRange(_available, missing);
+                _availabilityEpoch++;
+              }
+            });
+            if (backend != null && jobId != null) {
+              await backend!.forget(jobId!, missing);
+            }
+            if (!_changed.isClosed) _changed.add(null);
+            if (step.bytes.isNotEmpty) {
+              yield step.bytes;
+              offset += step.bytes.length;
+              reader.offset = offset;
+              _noteLogicalOffset(offset);
+              _governor?.readAt(reader, offset);
+            }
+            if (onDiskFailure != null) await onDiskFailure!();
+            continue;
+          case _ReadStepKind.ok:
+            yield step.bytes;
+            offset = end + 1;
+            reader.offset = offset;
+            _noteLogicalOffset(offset);
+            _governor?.readAt(reader, offset);
         }
-        yield bytes;
-        offset = end + 1;
-        _governor?.readAt(reader, offset);
       }
     } finally {
+      _readers.remove(reader);
       _governor?.readDone(reader);
-      await handle?.close();
+      await reader.closeHandle();
     }
   }
 
@@ -539,6 +887,8 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
     final size = totalBytes;
     if (size == null || size <= 0) return;
     final start = offset.clamp(0, size - 1);
+    final gen = ++_seekGeneration;
+    _logicalOffset = start;
     // A seek into bytes already held needs no new connection: the player's other reads (its read-ahead)
     // stay. Superseding them anyway ended playback early, the reconnect was superseded too (bug_history
     // 2026-11-08 G8b). Only a seek to missing bytes ends the reads it left behind.
@@ -549,7 +899,16 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
       ..start();
     if (!_changed.isClosed) _changed.add(null);
     if (backend == null || jobId == null) return;
-    final end = (start + 64 * 1024 * 1024 - 1).clamp(start, size - 1);
+    readWindow?.seek(start, held: held);
+    final demandBytes = readWindow == null ? 64 * 1024 * 1024 : 256 * 1024;
+    final end = (start + demandBytes - 1).clamp(start, size - 1);
+    if ((ram != null || (criticalPressure?.call() ?? false)) && _governor != null) {
+      // Drain/release abandoned blocks BEFORE admitting a replacement window.
+      await _governor!.seekTo(start);
+      if (_disposed || gen != _seekGeneration) return;
+      await backend!.changeWindow(jobId!, ByteRange(start, end));
+      return;
+    }
     // The window change goes first: the governor's evaluation can sit behind
     // a long status copy, and the seek must not wait for it.
     await Future.wait([
@@ -561,10 +920,19 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
+    _migratingToRam = false;
+    final gate = _migrationGate;
+    _migrationGate = null;
+    if (gate != null && !gate.isCompleted) gate.complete();
     _poller?.cancel();
     await _availabilityEvents?.cancel();
     await _governor?.dispose();
     await _changed.close();
+    await _withExclusiveIo(() async {
+      for (final reader in _readers.toList()) {
+        await reader.closeHandle();
+      }
+    });
   }
 
   void _check() {
@@ -588,4 +956,31 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
 class _Wait {
   _Wait(this.order);
   final int order;
+}
+
+class _ReaderHandle {
+  _ReaderHandle(this.offset);
+  int offset;
+  RandomAccessFile? handle;
+  Future<void>? _closing;
+
+  Future<void> closeHandle() {
+    final current = handle;
+    if (current == null) return _closing ?? Future<void>.value();
+    handle = null;
+    final closing = current.close();
+    _closing = closing.whenComplete(() {
+      if (identical(_closing, closing)) _closing = null;
+    });
+    return _closing!;
+  }
+}
+
+enum _ReadStepKind { ok, refetch, waitMigration, ramShort, diskShort, diskError }
+
+class _ReadStep {
+  const _ReadStep(this.kind, this.bytes, [this.error]);
+  final _ReadStepKind kind;
+  final List<int> bytes;
+  final FileSystemException? error;
 }

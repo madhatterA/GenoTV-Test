@@ -2,7 +2,14 @@ import 'dart:async';
 import 'dart:collection';
 
 import 'package:core/core.dart'
-    show AppLogger, JsonDiskCache, builtInMetaRoute, cataloguePath, rebase;
+    show
+        AppLogger,
+        JsonDiskCache,
+        RequestCancelToken,
+        RequestCancelledException,
+        builtInMetaRoute,
+        cataloguePath,
+        rebase;
 
 import '../content_source_failure.dart';
 import '../provider_http.dart';
@@ -14,6 +21,7 @@ class TmdbClient {
     required this.http,
     Uri? baseUrl,
     this.domain,
+    this.locale,
     this.fetchJson,
     this.disk,
     this.logger,
@@ -24,6 +32,9 @@ class TmdbClient {
   /// The user's Title API domain for TMDB, read on every request (phase 14).
   final Uri? Function()? domain;
 
+  /// Active browse/discover locale (`en-US` when unset).
+  final String Function()? locale;
+
   /// Saved answers that survive a restart (CLIENT_CACHE_PLAN.md C2).
   final JsonDiskCache? disk;
   final AppLogger? logger;
@@ -32,7 +43,7 @@ class TmdbClient {
   final _refreshing = <String>{};
 
   /// Same URL (query and language included) already in flight: one request.
-  final _inFlight = <String, Future<Map<String, dynamic>>>{};
+  final _inFlight = <String, _InFlightRequest>{};
 
   /// Successful responses only, oldest first; errors are never stored.
   final _cache =
@@ -64,35 +75,56 @@ class TmdbClient {
   static String _cleanQuery(String text) =>
       text.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
 
+  static const int typeaheadSearchLimit = 12;
+  static const int fullSearchLimit = 50;
+
   Future<List<TmdbTitle>> searchMulti(String query) => _search(query, 'all');
+
+  Future<List<TmdbTitle>> searchInstant(
+    String query, {
+    String type = 'all',
+    int limit = typeaheadSearchLimit,
+    RequestCancelToken? cancel,
+  }) => _search(query, type, instant: true, limit: limit, cancel: cancel);
 
   Future<List<TmdbTitle>> _search(
     String query,
     String type, {
     bool mapGenres = false,
+    bool instant = false,
+    int? limit,
+    RequestCancelToken? cancel,
   }) async {
+    final effectiveLimit =
+        limit ?? (instant ? typeaheadSearchLimit : fullSearchLimit);
     final json = await _get('/api/search', {
       'q': _cleanQuery(query),
-      'mode': 'full',
+      'mode': instant ? 'instant' : 'full',
       'type': type,
-      'limit': '50',
-    });
+      'limit': '$effectiveLimit',
+    }, cancel: cancel);
     final hits = (json['media'] as List? ?? const []).whereType<Map>();
     final genreIds = {
       if (mapGenres && hits.isNotEmpty)
         for (final genre in await genres(isTv: type == 'tv'))
           genre.name.toLowerCase(): genre.id,
     };
+    final seen = <String>{};
     return [
       for (final row in hits)
         if (row['tmdb_id'] is int &&
-            (row['media_type'] == 'movie' || row['media_type'] == 'tv'))
+            (row['media_type'] == 'movie' || row['media_type'] == 'tv') &&
+            row['title'] is String &&
+            seen.add('${row['media_type']}:${row['tmdb_id']}'))
           TmdbTitle(
             id: row['tmdb_id'] as int,
             isTv: row['media_type'] == 'tv',
             title: row['title'] as String,
             year: row['release_year'] as int?,
             posterPath: row['poster_path'] as String?,
+            imdbId: (row['imdb_id'] as String?)?.isNotEmpty == true
+                ? row['imdb_id'] as String
+                : null,
             genreIds: [
               for (final name
                   in (row['genres'] as List? ?? const []).whereType<String>())
@@ -118,14 +150,24 @@ class TmdbClient {
   };
 
   final _tvCredits = <int, Map<String, dynamic>>{};
-  final _genres = <bool, List<TmdbNamedId>>{};
+  final _genres = <(bool, String), List<TmdbNamedId>>{};
+
+  String _activeLanguage() {
+    final raw = locale?.call().trim();
+    return (raw == null || raw.isEmpty) ? 'en-US' : raw;
+  }
 
   Future<List<TmdbNamedId>> genres({required bool isTv}) async {
-    var list = _genres[isTv];
+    final language = _activeLanguage();
+    var list = _genres[(isTv, language)];
     if (list == null) {
-      final json = await _get('/genre/${isTv ? 'tv' : 'movie'}/list', {});
+      final json = await _get(
+        '/genre/${isTv ? 'tv' : 'movie'}/list',
+        {},
+        language: language,
+      );
       list = List<TmdbNamedId>.unmodifiable(_namedIds(json['genres']));
-      _genres[isTv] = list;
+      _genres[(isTv, language)] = list;
     }
     if (!_isGenoMeta) return list;
     final unsupported = isTv
@@ -191,6 +233,9 @@ class TmdbClient {
     bool trending = false,
     List<int> keywordIds = const [],
     String? keywordName,
+    bool instant = false,
+    int? searchLimit,
+    RequestCancelToken? cancel,
   }) async {
     if (page < 1 || page > 500) throw ArgumentError.value(page, 'page');
     if (!const {
@@ -200,6 +245,9 @@ class TmdbClient {
       'title',
     }.contains(sort)) {
       throw ArgumentError.value(sort, 'sort');
+    }
+    if (personId != null && personId <= 0) {
+      throw ArgumentError.value(personId, 'personId');
     }
     if ((personId != null && searchText != null) ||
         (trending && (personId != null || searchText != null))) {
@@ -214,10 +262,11 @@ class TmdbClient {
         (yearTo == null || (t.year != null && t.year! <= yearTo));
 
     if (isTv && personId != null) {
-      var json = _tvCredits[personId];
+      final strict = _isGenoMeta;
+      var json = strict ? null : _tvCredits[personId];
       if (json == null) {
-        json = await _get('/person/$personId/tv_credits', {});
-        _tvCredits[personId] = json;
+        json = await _personCredits(personId, tv: true);
+        if (!strict) _tvCredits[personId] = json;
       }
       final seen = <int>{};
       final titles = [
@@ -228,7 +277,13 @@ class TmdbClient {
       ].where((t) => seen.add(t.id) && matches(t)).toList();
       titles.sort((a, b) {
         final comparison = switch (sort) {
-          'rating' => b.rating.compareTo(a.rating),
+          'rating' => () {
+            final aRated = a.rating > 0 ? 0 : 1;
+            final bRated = b.rating > 0 ? 0 : 1;
+            if (aRated != bRated) return aRated.compareTo(bRated);
+            final score = b.rating.compareTo(a.rating);
+            return score != 0 ? score : b.voteCount.compareTo(a.voteCount);
+          }(),
           'releaseDate' => (b.releaseDate ?? '').compareTo(a.releaseDate ?? ''),
           'title' => a.title.toLowerCase().compareTo(b.title.toLowerCase()),
           _ => b.popularity.compareTo(a.popularity),
@@ -248,6 +303,9 @@ class TmdbClient {
         searchText,
         kind,
         mapGenres: genreIds.isNotEmpty,
+        instant: instant,
+        limit: searchLimit,
+        cancel: cancel,
       );
       final candidates = results
           .where((t) => matches(t, checkCountry: false))
@@ -266,7 +324,7 @@ class TmdbClient {
       final offset = (page - 1) * 20;
       return TmdbTitlePage(
         items: List.unmodifiable(titles.skip(offset).take(20)),
-        nextPage: offset + 20 < titles.length ? page + 1 : null,
+        nextPage: !instant && offset + 20 < titles.length ? page + 1 : null,
       );
     }
 
@@ -287,6 +345,7 @@ class TmdbClient {
       );
     }
     final date = isTv ? 'first_air_date' : 'primary_release_date';
+    final language = _activeLanguage();
     var current = page;
     while (true) {
       final json = await _get(
@@ -300,13 +359,11 @@ class TmdbClient {
               'with_keywords': keywordIds.join(','),
             if (genoMeta && normalizedKeywordName != null)
               'keyword_name': normalizedKeywordName,
-            if (countryCode != null)
-              isTv ? 'with_origin_country' : 'with_production_country':
-                  countryCode,
+            isTv ? 'with_origin_country' : 'with_production_country':
+                ?countryCode,
             if (yearFrom != null) '$date.gte': '$yearFrom-01-01',
             if (yearTo != null) '$date.lte': '$yearTo-12-31',
-            if (!genoMeta && personId != null)
-              crew ? 'with_crew' : 'with_cast': '$personId',
+            if (personId != null) crew ? 'with_crew' : 'with_cast': '$personId',
             'sort_by': switch (sort) {
               'rating' => 'vote_average.desc',
               'releaseDate' => '$date.desc',
@@ -319,7 +376,17 @@ class TmdbClient {
             if (!genoMeta && sort == 'rating') 'vote_count.gte': '200',
           },
         },
+        language: language,
       );
+      if (genoMeta && personId != null) {
+        final filter = json['person_filter'];
+        if (filter is! Map ||
+            filter['id'] != personId ||
+            filter['role'] != (crew ? 'crew' : 'cast') ||
+            json['results'] is! List) {
+          throw const ContentSourceFailure.unavailable();
+        }
+      }
       final total = (json['total_pages'] as num?)?.toInt() ?? 1;
       final next = current < total && current < 500 ? current + 1 : null;
       final rows = (json['results'] as List? ?? const []).whereType<Map>();
@@ -377,15 +444,42 @@ class TmdbClient {
         .any((country) => country['iso_3166_1'] == countryCode);
   }
 
-  /// A person's movies and shows (cast roles plus directing credits), most
-  /// popular first, each title once. `/person/{id}/combined_credits`.
+  Future<Map<String, dynamic>> _personCredits(
+    int id, {
+    required bool tv,
+  }) async {
+    if (id <= 0) throw ArgumentError.value(id, 'personId');
+    final strict = _isGenoMeta;
+    final json = await _get(
+      '/person/$id/${tv ? 'tv' : 'combined'}_credits',
+      {},
+    );
+    if (strict) {
+      if (json['id'] != id) throw const ContentSourceFailure.unavailable();
+      for (final role in ['cast', 'crew']) {
+        final rows = json[role];
+        if (rows is! List ||
+            rows.any(
+              (row) =>
+                  row is! Map ||
+                  row['id'] is! int ||
+                  (row['id'] as int) <= 0 ||
+                  (row['media_type'] != 'tv' &&
+                      (tv || row['media_type'] != 'movie')),
+            )) {
+          throw const ContentSourceFailure.unavailable();
+        }
+      }
+    }
+    return json;
+  }
 
   /// Counts unique credits for the role used to open the person page.
   Future<({int movies, int tv})> personCreditCounts(
     int personId, {
     bool crew = false,
   }) async {
-    final json = await _get('/person/$personId/combined_credits', {});
+    final json = await _personCredits(personId, tv: false);
     final rows = (json[crew ? 'crew' : 'cast'] as List? ?? const [])
         .whereType<Map>();
     Set<int> ids(String kind) => {
@@ -644,7 +738,11 @@ class TmdbClient {
   /// The plot in Persian (`fa-IR`), for Farsi mode only; everything else
   /// stays `en-US`. Null when TMDB has no Persian plot.
   Future<String?> overviewFa(int id, {required bool isTv}) async {
-    final json = await _get('/${isTv ? 'tv' : 'movie'}/$id', const {}, 'fa-IR');
+    final json = await _get(
+      '/${isTv ? 'tv' : 'movie'}/$id',
+      const {},
+      language: 'fa-IR',
+    );
     final text = json['overview']?.toString().trim();
     return text == null || text.isEmpty ? null : text;
   }
@@ -693,9 +791,15 @@ class TmdbClient {
 
   Future<Map<String, dynamic>> _get(
     String path,
-    Map<String, String> query, [
+    Map<String, String> query, {
     String language = 'en-US',
-  ]) {
+    RequestCancelToken? cancel,
+  }) {
+    if (cancel?.isCancelled == true) {
+      return Future<Map<String, dynamic>>.error(
+        const RequestCancelledException(),
+      );
+    }
     final base = rebase(baseUrl, Uri.parse(baseUrl.origin), domain?.call());
     final search = path == '/api/search';
     final params = {...query, if (!search) 'language': language};
@@ -708,11 +812,19 @@ class TmdbClient {
         '$path?${(values.entries.toList()..sort((a, b) => a.key.compareTo(b.key))).map((e) => '${e.key}=${e.value}').join('&')}';
     final home =
         path == '/discover/movie' && params['with_release_type'] == '4|5';
-    final key = keyFor(
+    final strictPerson =
+        base.path.endsWith(cataloguePath) &&
+        (params.containsKey('with_cast') ||
+            params.containsKey('with_crew') ||
+            (path.startsWith('/person/') && path.endsWith('_credits')));
+    final rawKey = keyFor(
       home
           ? (Map<String, String>.of(params)..remove('release_date.lte'))
           : params,
     );
+    // Coalesce simultaneous Known For and grid loads, but never replay
+    // person results from another host or a previous credit snapshot.
+    final key = strictPerson ? 'person-v1:${base.origin}:$rawKey' : rawKey;
     final legacyKeys = <String>[];
     if (home) {
       for (var day = 0; day <= 7; day++) {
@@ -727,13 +839,60 @@ class TmdbClient {
       if (_now().difference(hit.at) < hit.ttl) return Future.value(hit.json);
       _cache.remove(key);
     }
-    final ages = disk == null ? null : _ages(path, query);
-    return _inFlight[key] ??= _load(uri, key, path, ages, legacyKeys)
-        .whenComplete(() {
-          _inFlight.remove(
+    final ages = disk == null || strictPerson ? null : _ages(path, query);
+    var entry = _inFlight[key];
+    if (entry == null) {
+      final upstreamCancel = cancel == null ? null : RequestCancelToken();
+      late final _InFlightRequest created;
+      final future =
+          _load(
+            uri,
             key,
-          ); // block body: a returned future would be awaited
-        });
+            path,
+            ages,
+            legacyKeys,
+            cancel: upstreamCancel,
+          ).whenComplete(() {
+            if (identical(_inFlight[key], created)) {
+              _inFlight.remove(key);
+            }
+          });
+      created = _InFlightRequest(future, upstreamCancel);
+      _inFlight[key] = created;
+      entry = created;
+    }
+    if (cancel == null) {
+      entry.waiters++;
+      return entry.future;
+    }
+    final activeEntry = entry;
+    activeEntry.waiters++;
+    var released = false;
+    void release() {
+      if (released) return;
+      released = true;
+      activeEntry.waiters--;
+      if (activeEntry.waiters <= 0) {
+        if (identical(_inFlight[key], activeEntry)) {
+          _inFlight.remove(key);
+        }
+        activeEntry.cancel?.cancel();
+      }
+    }
+
+    final unregister = cancel.onCancel(release);
+    return Future.any<Map<String, dynamic>>([
+      activeEntry.future,
+      cancel.whenCancelled.then<Map<String, dynamic>>(
+        (_) => throw const RequestCancelledException(),
+      ),
+    ]).whenComplete(() {
+      unregister();
+      if (!released) {
+        released = true;
+        activeEntry.waiters--;
+      }
+    });
   }
 
   /// Order after memory: disk fresh, disk stale (refreshed behind), network;
@@ -743,9 +902,10 @@ class TmdbClient {
     String key,
     String path,
     ({Duration fresh, Duration keep})? ages,
-    List<String> legacyKeys,
-  ) async {
-    if (ages == null) return _fetch(uri, key, path);
+    List<String> legacyKeys, {
+    RequestCancelToken? cancel,
+  }) async {
+    if (ages == null) return _fetch(uri, key, path, cancel: cancel);
     var saved = await disk!.read(key);
     for (final oldKey in legacyKeys) {
       if (saved != null) break;
@@ -786,7 +946,9 @@ class TmdbClient {
       }
     }
     try {
-      return await _fetchAndSave(uri, key, path);
+      return await _fetchAndSave(uri, key, path, cancel: cancel);
+    } on RequestCancelledException {
+      rethrow;
     } on Object catch (error, stack) {
       if (json is Map && _now().difference(saved!.savedAt) <= ages.keep) {
         logger?.warn(
@@ -803,9 +965,10 @@ class TmdbClient {
   Future<Map<String, dynamic>> _fetchAndSave(
     Uri uri,
     String key,
-    String path,
-  ) async {
-    final result = await _fetch(uri, key, path);
+    String path, {
+    RequestCancelToken? cancel,
+  }) async {
+    final result = await _fetch(uri, key, path, cancel: cancel);
     await disk!.write(key, result);
     return result;
   }
@@ -820,19 +983,51 @@ class TmdbClient {
     if (_cache.length > _maxCached) _cache.remove(_cache.keys.first);
   }
 
-  Future<Map<String, dynamic>> _fetch(Uri uri, String key, String path) async {
+  Future<Map<String, dynamic>> _fetch(
+    Uri uri,
+    String key,
+    String path, {
+    RequestCancelToken? cancel,
+  }) async {
+    if (cancel?.isCancelled == true) {
+      throw const RequestCancelledException();
+    }
     if (_active >= _maxConcurrent) {
       final turn = Completer<void>();
       _waiting.add(turn);
-      await turn.future; // the finishing request hands its slot over
+      final unregister = cancel?.onCancel(() {
+        if (!turn.isCompleted && _waiting.remove(turn)) {
+          turn.completeError(const RequestCancelledException());
+        }
+      });
+      try {
+        await turn.future; // the finishing request hands its slot over
+      } finally {
+        unregister?.call();
+      }
+      if (cancel?.isCancelled == true) {
+        if (_waiting.isNotEmpty) {
+          _waiting.removeFirst().complete();
+        } else {
+          _active--;
+        }
+        throw const RequestCancelledException();
+      }
     } else {
       _active++;
     }
     try {
-      final json = await (fetchJson?.call(uri) ?? http.getJson(uri));
+      final json =
+          await (fetchJson?.call(uri) ??
+              (cancel == null
+                  ? http.getJson(uri)
+                  : http.getJsonWithCancel(uri, cancel: cancel)));
+      if (cancel?.isCancelled == true) {
+        throw const RequestCancelledException();
+      }
       if (json is! Map) throw const ContentSourceFailure.invalidResponse();
       final result = json.map((k, v) => MapEntry('$k', v));
-      _remember(key, path, result);
+      if (!key.startsWith('person-v1:')) _remember(key, path, result);
       return result;
     } finally {
       if (_waiting.isNotEmpty) {
@@ -842,4 +1037,12 @@ class TmdbClient {
       }
     }
   }
+}
+
+final class _InFlightRequest {
+  _InFlightRequest(this.future, this.cancel);
+
+  final Future<Map<String, dynamic>> future;
+  final RequestCancelToken? cancel;
+  int waiters = 0;
 }

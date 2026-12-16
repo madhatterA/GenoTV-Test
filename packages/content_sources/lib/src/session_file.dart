@@ -19,6 +19,7 @@ Future<void> migrateHomeSessions(Directory target, {String? home}) async {
   await target.create(recursive: true);
   for (final name in [
     'moviejavan',
+    'film2media',
     '30nama',
     'digimoviez',
     'tmdb',

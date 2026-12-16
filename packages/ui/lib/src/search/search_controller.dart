@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:contracts/contracts.dart';
+import 'package:core/core.dart'
+    show RequestCancelToken, RequestCancelledException;
 import 'package:flutter/foundation.dart';
 
 import '../navigation/input_timing.dart';
@@ -60,6 +62,14 @@ class LibrarySearchController extends ChangeNotifier {
 
   Timer? _debounceTimer;
   int _token = 0;
+  RequestCancelToken? _activeCancel;
+  bool _activeSearchIsFull = false;
+  String? _pendingNormalized;
+  String? _inFlightNormalized;
+  bool _inFlightWasFull = false;
+  String? _lastCompletedNormalized;
+  bool _lastCompletedWasFull = false;
+  bool _upgradingToFull = false;
 
   String _query = '';
   LibrarySearchStatus _status = LibrarySearchStatus.prompt;
@@ -69,6 +79,11 @@ class LibrarySearchController extends ChangeNotifier {
 
   String get query => _query;
   LibrarySearchStatus get status => _status;
+  bool get isBusy =>
+      _status == LibrarySearchStatus.loading || _upgradingToFull;
+  bool get activeSearchIsFull => _activeSearchIsFull;
+  RequestCancelToken? get activeCancelToken => _activeCancel;
+  bool get lastSearchWasFull => _lastCompletedWasFull;
   List<SearchResultGroup> get groups =>
       List<SearchResultGroup>.unmodifiable(_groups);
   Object? get error => _error;
@@ -79,11 +94,23 @@ class LibrarySearchController extends ChangeNotifier {
   List<MediaItem> get flatResults =>
       _groups.expand((group) => group.items).toList(growable: false);
 
+  void _cancelActiveRequest() {
+    _activeCancel?.cancel();
+    _activeCancel = null;
+    _inFlightNormalized = null;
+    _inFlightWasFull = false;
+    _upgradingToFull = false;
+  }
+
   void updateQuery(String value) {
     _query = value;
-    _debounceTimer?.cancel();
     final normalized = _normalize(value);
     if (normalized.length < 2) {
+      _debounceTimer?.cancel();
+      _pendingNormalized = null;
+      _cancelActiveRequest();
+      _lastCompletedNormalized = null;
+      _lastCompletedWasFull = false;
       _token++; // invalidate any in-flight request
       _groups = const <SearchResultGroup>[];
       _error = null;
@@ -93,27 +120,83 @@ class LibrarySearchController extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    if (_status != LibrarySearchStatus.error) {
+      if (_debounceTimer?.isActive == true && _pendingNormalized == normalized) {
+        return;
+      }
+      if (_inFlightNormalized == normalized) {
+        return;
+      }
+      if (_lastCompletedNormalized == normalized &&
+          (_status == LibrarySearchStatus.results ||
+              _status == LibrarySearchStatus.noResults)) {
+        return;
+      }
+    }
+    _debounceTimer?.cancel();
+    _cancelActiveRequest();
+    _pendingNormalized = normalized;
+    _lastCompletedNormalized = null;
+    _lastCompletedWasFull = false;
     _status = LibrarySearchStatus.loading;
     _error = null;
     InputTiming.flowBegin('search'); // the last key press
     notifyListeners();
     final requestToken = ++_token;
     _debounceTimer = Timer(_debounceDuration, () {
-      unawaited(_run(normalized, requestToken));
+      _pendingNormalized = null;
+      unawaited(_run(normalized, requestToken, full: false));
     });
+  }
+
+  /// Runs an explicit full search immediately without debounce, upgrading
+  /// typeahead results when the user submits.
+  void submit() {
+    _debounceTimer?.cancel();
+    _pendingNormalized = null;
+    final normalized = _normalize(_query);
+    if (normalized.length < 2) return;
+    if (_status == LibrarySearchStatus.error) {
+      retry();
+      return;
+    }
+    if (_inFlightNormalized == normalized && _inFlightWasFull) return;
+    if (_lastCompletedNormalized == normalized &&
+        _lastCompletedWasFull &&
+        (_status == LibrarySearchStatus.results ||
+            _status == LibrarySearchStatus.noResults)) {
+      return;
+    }
+    final keepVisible =
+        _lastCompletedNormalized == normalized &&
+        _status == LibrarySearchStatus.results;
+    _cancelActiveRequest();
+    _upgradingToFull = keepVisible;
+    if (!keepVisible) {
+      _status = LibrarySearchStatus.loading;
+    }
+    _error = null;
+    InputTiming.flowBegin('search');
+    notifyListeners();
+    unawaited(_run(normalized, ++_token, full: true));
   }
 
   /// Activates a recent term: populates [query] and runs immediately with
   /// no debounce (`phase-03` step 5).
   void activateRecent(String term) {
     _debounceTimer?.cancel();
+    _pendingNormalized = null;
+    _cancelActiveRequest();
     _query = term;
     final normalized = _normalize(term);
     if (normalized.length < 2) return;
+    _lastCompletedNormalized = null;
+    _lastCompletedWasFull = false;
     _status = LibrarySearchStatus.loading;
     _error = null;
+    InputTiming.flowBegin('search');
     notifyListeners();
-    unawaited(_run(normalized, ++_token));
+    unawaited(_run(normalized, ++_token, full: true));
   }
 
   /// Re-issues the current query with a fresh token.
@@ -121,19 +204,49 @@ class LibrarySearchController extends ChangeNotifier {
     final normalized = _normalize(_query);
     if (normalized.length < 2) return;
     _debounceTimer?.cancel();
+    _pendingNormalized = null;
+    _cancelActiveRequest();
+    _lastCompletedNormalized = null;
+    _lastCompletedWasFull = false;
     _status = LibrarySearchStatus.loading;
     _error = null;
+    InputTiming.flowBegin('search');
     notifyListeners();
-    unawaited(_run(normalized, ++_token));
+    unawaited(_run(normalized, ++_token, full: true));
   }
 
-  Future<void> _run(String normalized, int requestToken) async {
+  Future<void> _run(
+    String normalized,
+    int requestToken, {
+    required bool full,
+  }) async {
+    final cancelToken = RequestCancelToken();
+    _activeCancel = cancelToken;
+    _activeSearchIsFull = full;
+    _inFlightNormalized = normalized;
+    _inFlightWasFull = full;
     try {
       final results = await search(normalized);
-      if (!_isCurrent(requestToken, normalized)) return;
+      if (cancelToken.isCancelled || !_isCurrent(requestToken, normalized)) {
+        return;
+      }
+      _inFlightNormalized = null;
+      _inFlightWasFull = false;
+      _upgradingToFull = false;
+      _lastCompletedNormalized = normalized;
+      _lastCompletedWasFull = full;
       _applyResults(normalized, results);
+    } on RequestCancelledException {
+      return;
     } catch (error) {
-      if (!_isCurrent(requestToken, normalized)) return;
+      if (cancelToken.isCancelled || !_isCurrent(requestToken, normalized)) {
+        return;
+      }
+      _inFlightNormalized = null;
+      _inFlightWasFull = false;
+      _upgradingToFull = false;
+      _lastCompletedNormalized = null;
+      _lastCompletedWasFull = false;
       _error = error;
       _status = LibrarySearchStatus.error;
       notifyListeners();
@@ -185,6 +298,7 @@ class LibrarySearchController extends ChangeNotifier {
   @override
   void dispose() {
     _debounceTimer?.cancel();
+    _cancelActiveRequest();
     super.dispose();
   }
 }

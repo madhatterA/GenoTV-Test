@@ -9,6 +9,11 @@ ABI="${ANDROID_ABI:-arm64-v8a}"
 case "$ABI" in arm64-v8a|armeabi-v7a|x86_64) ;; *) echo "Unsupported Android ABI: $ABI" >&2; exit 2 ;; esac
 API="${ANDROID_PLATFORM:-24}"
 NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-$HOME/Library/Android/sdk/ndk/28.2.13676358}}"
+case "$(uname -s)" in
+  Darwin) host=darwin-x86_64 ;;
+  Linux) host=linux-x86_64 ;;
+  *) echo 'Unsupported Android build host' >&2; exit 2 ;;
+esac
 BOOST_INCLUDE="${BOOST_INCLUDE_DIR:-${TRANSPORT_ANDROID_CACHE:-/tmp/transport-android-native-$(id -u)}/boost_1_92_0}"
 OUT="${TRANSPORT_ANDROID_OUT:-$ROOT/packages/transport/android/src/main/jniLibs/$ABI}"
 WORK="${TRANSPORT_ANDROID_CACHE:-/tmp/transport-android-native-$(id -u)}"
@@ -21,10 +26,11 @@ if [[ ! -f "$BOOST_INCLUDE/boost/version.hpp" ]]; then
   BOOST_INCLUDE="$WORK/boost_1_92_0"
 fi
 
-test -x "$NDK/toolchains/llvm/prebuilt/darwin-x86_64/bin/clang++" || {
+bin="$NDK/toolchains/llvm/prebuilt/$host/bin"
+test -x "$bin/clang++" || {
   echo "Android NDK clang++ not found under $NDK" >&2; exit 2;
 }
-LLVM_READ_ELF="$NDK/toolchains/llvm/prebuilt/darwin-x86_64/bin/llvm-readelf"
+LLVM_READ_ELF="$bin/llvm-readelf"
 test -x "$LLVM_READ_ELF" || { echo "Android NDK llvm-readelf not found under $NDK" >&2; exit 2; }
 
 [[ -d "$WORK/libtorrent/.git" ]] || git clone --depth 1 --branch v2.1.1 https://github.com/arvidn/libtorrent.git "$WORK/libtorrent" >/dev/null

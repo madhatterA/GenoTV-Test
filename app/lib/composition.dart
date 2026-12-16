@@ -35,6 +35,7 @@ import 'android_log_sink.dart';
 import 'transport_options.dart';
 import 'playback_insight.dart';
 import 'playback_session.dart';
+import 'engine_cache_lease.dart';
 import 'frame_stall_log.dart';
 import 'tv_input_log.dart';
 import 'ui_bindings.dart';
@@ -59,6 +60,10 @@ List<PlayProviderEntry> onlyProviders(
 }
 
 final class AppComposition {
+  // Shadow comparisons must never exhaust the real reservation pool.
+  static final _playbackLedger = PlaybackLedger();
+  static final playbackGrants = PlaybackLedger();
+
   AppComposition._({
     required this.logger,
     required this.logDirectory,
@@ -90,7 +95,10 @@ final class AppComposition {
     required this.torrents,
     required this.closeDatabase,
     this.crashLog,
-  });
+  }) {
+    playbackGrants.addPressureListener(_prefetch.onMemoryPressure);
+    _memoryObserver;
+  }
 
   final AppLogger logger;
 
@@ -142,6 +150,12 @@ final class AppComposition {
           id: 'moviejavan',
           name: 'MovieJavan',
           provider: _byProtocol(_matched(movieJavanStreams, catalogue: true)),
+          checkLinks: 3,
+        ),
+        PlayProviderEntry(
+          id: 'film2media',
+          name: 'Film2Media',
+          provider: _byProtocol(film2mediaStreams),
         ),
         PlayProviderEntry(
           id: 'thirtynama',
@@ -158,7 +172,7 @@ final class AppComposition {
           name: 'CCloud',
           reachable: _reachable('ccloud'),
           provider: _byProtocol(_matched(cCloud, catalogue: true)),
-          checkLinks: 1, // CCloud's servers answer one connection at a time
+          checkLinks: 1,
         ),
         PlayProviderEntry(
           id: 'playtorrio_direct',
@@ -249,6 +263,15 @@ final class AppComposition {
   StreamSubscription<List<CastDevice>>? _idleCastDiscovery;
   (Object, StackTrace)? _castDiscoveryFailure;
   late final Future<void> _displayReady = _followDisplays();
+  late final Film2MediaAccount film2media = Film2MediaAccount(
+    http: providerHttp,
+    domain: () => domains.provider('film2media'),
+  );
+
+  late final Film2MediaProvider film2mediaStreams = Film2MediaProvider(
+    account: film2media,
+  );
+
   late final MovieJavanAccount movieJavan = MovieJavanAccount(
     http: providerHttp,
     logger: logger,
@@ -371,12 +394,13 @@ final class AppComposition {
       },
     );
     final paths = AppPaths(logger: logger);
-    // The four folder lookups are independent: ask them together.
-    final (support, logs, cacheDir, mediaCache) = await (
+    // The five folder lookups are independent: ask them together.
+    final (support, logs, cacheDir, mediaCache, torrentState) = await (
       paths.support,
       paths.logs,
       paths.cache,
       paths.mediaCache,
+      paths.torrentState,
     ).wait;
     final platformChannel = MethodPlatformChannel();
     final mirror = Platform.operatingSystem == 'tvos'
@@ -498,6 +522,9 @@ final class AppComposition {
     StreamSourceImpl createStreamSource() => StreamSourceImpl(
       logger: logger,
       cacheDir: mediaCache,
+      resumeDir: torrentState,
+      playbackGrants: playbackGrants,
+      residentBytes: PlaybackMemory.currentResidentBytes,
       state: transportState,
     );
     // Route results: provider calls walk it, the checker (below) keeps it current.
@@ -963,9 +990,18 @@ final class AppComposition {
     create: (policy) => createPlaybackControllerForLogger(
       logger,
       hdrPolicy: policy,
-      directCacheBytes: _directCacheBytes(logger),
+      cacheOwner: () => EngineCacheLease(playbackGrants, totalRam: _machineRam(logger)),
     ),
     logger: logger,
+    ledger: playbackGrants,
+  );
+
+  late final PlaybackMemory _memoryObserver = PlaybackMemory(
+    onPressureLevel: (level) {
+      playbackGrants.reportPressure(level);
+      _playbackLedger.reportPressure(level);
+    },
+    onLifecycle: (_) {},
   );
 
   PlaybackController createPlaybackController() =>
@@ -1025,6 +1061,7 @@ final class AppComposition {
       passthroughEnabled: true,
     );
     return PlaybackSession(
+      playbackLedger: _playbackLedger,
       media: media,
       source: source,
       streamSource: streamSource,
@@ -1087,63 +1124,65 @@ final class AppComposition {
     );
   }
 
-  Widget _app(
-    List<AppDestination> extraDestinations,
-    String logoAsset,
-  ) => MaterialApp(
-    onGenerateTitle: (context) => AppStrings.of(context).app_title,
-    debugShowCheckedModeBanner: false,
-    navigatorObservers: <NavigatorObserver>[InputTimingObserver()],
-    locale: localeForLanguage(settings.language),
-    supportedLocales: AppStrings.supportedLocales,
-    localizationsDelegates: AppStrings.localizationsDelegates,
-    builder: (_, child) => TouchLog(
-      child: keepLayoutLtr(
-        // Windows draws video in a native window seen through a colour-keyed hole in the
-        // Flutter view, so anything translucent over the video would blend with the key
-        // colour: overlays there use their solid player-chrome colours.
-        // Android (Skia GL on Mali) BackdropFilter blur grew GPU memory to 1.2-1.9 GB and the system killed the app on a 4 GB phone (loop r05-r08); solid panels instead.
-        _tvScaled(
-          UiAccessibility(
-            reduceTransparency: Platform.isWindows || Platform.isAndroid,
-            child: BackdropGroup(
-              child: AdaptiveBehavior(
-                capabilities: isTv
-                    ? ui.PlatformCapabilities.directionalPad(
-                        remoteTouches: siriRemote?.touches,
-                      )
-                    : const ui.PlatformCapabilities(),
-                child: FavouritesScope(
-                  repository: favouritesRepository,
-                  // One-time hints: "seen" flags live in the settings store under
-                  // `hint.<id>`, not in the Settings screen.
-                  child: PlayScope(
-                    play: (context, item) =>
-                        unawaited(_openPlayFlow(context, item)),
-                    child: HintsScope(
-                      seen: (id) => settingsStore.read('hint.$id') == 'true',
-                      markSeen: (id) => unawaited(
-                        settingsStore
-                            .write('hint.$id', 'true')
-                            .catchError(
-                              (Object error, StackTrace stack) => logger.error(
-                                'saving hint flag failed',
-                                error: error,
-                                stack: stack,
-                              ),
+  Widget _app(List<AppDestination> extraDestinations, String logoAsset) =>
+      MaterialApp(
+        onGenerateTitle: (context) => AppStrings.of(context).app_title,
+        debugShowCheckedModeBanner: false,
+        navigatorObservers: <NavigatorObserver>[InputTimingObserver()],
+        locale: localeForLanguage(settings.language),
+        supportedLocales: AppStrings.supportedLocales,
+        localizationsDelegates: AppStrings.localizationsDelegates,
+        builder: (_, child) => TouchLog(
+          child: keepLayoutLtr(
+            // Windows draws video in a native window seen through a colour-keyed hole in the
+            // Flutter view, so anything translucent over the video would blend with the key
+            // colour: overlays there use their solid player-chrome colours.
+            // Android (Skia GL on Mali) BackdropFilter blur grew GPU memory to 1.2-1.9 GB and the system killed the app on a 4 GB phone (loop r05-r08); solid panels instead.
+            _tvScaled(
+              UiAccessibility(
+                reduceTransparency: Platform.isWindows || Platform.isAndroid,
+                child: BackdropGroup(
+                  child: AdaptiveBehavior(
+                    capabilities: isTv
+                        ? ui.PlatformCapabilities.directionalPad(
+                            remoteTouches: siriRemote?.touches,
+                          )
+                        : const ui.PlatformCapabilities(),
+                    child: FavouritesScope(
+                      repository: favouritesRepository,
+                      // One-time hints: "seen" flags live in the settings store under
+                      // `hint.<id>`, not in the Settings screen.
+                      child: PlayScope(
+                        play: (context, item) =>
+                            unawaited(_openPlayFlow(context, item)),
+                        child: HintsScope(
+                          seen: (id) =>
+                              settingsStore.read('hint.$id') == 'true',
+                          markSeen: (id) => unawaited(
+                            settingsStore
+                                .write('hint.$id', 'true')
+                                .catchError(
+                                  (Object error, StackTrace stack) =>
+                                      logger.error(
+                                        'saving hint flag failed',
+                                        error: error,
+                                        stack: stack,
+                                      ),
+                                ),
+                          ),
+                          child: PlayerPrefsScope(
+                            volume: () =>
+                                double.tryParse(
+                                  settingsStore.read('player.volume') ?? '',
+                                ) ??
+                                1,
+                            saveVolume: _saveVolume,
+                            fullscreen: _fullscreenOn,
+                            setFullscreen: _setFullscreen,
+                            child: _withBrightness(
+                              NavigatorBackShortcuts(child: child!),
                             ),
-                      ),
-                      child: PlayerPrefsScope(
-                        volume: () =>
-                            double.tryParse(
-                              settingsStore.read('player.volume') ?? '',
-                            ) ??
-                            1,
-                        saveVolume: _saveVolume,
-                        fullscreen: _fullscreenOn,
-                        setFullscreen: _setFullscreen,
-                        child: _withBrightness(
-                          NavigatorBackShortcuts(child: child!),
+                          ),
                         ),
                       ),
                     ),
@@ -1153,111 +1192,110 @@ final class AppComposition {
             ),
           ),
         ),
-      ),
-    ),
-    theme: AppTheme.dark(tv: isTv),
-    themeMode: ThemeMode.dark,
-    home: AppShell(
-      logoAsset: logoAsset,
-      appVersion: genotvAppVersion,
-      activeId: 'home',
-      exitOnRootBack: isAppleTv,
-      destinations: <AppDestination>[
-        ...tmdbDestinations(
-          catalogue: tmdbCatalogue,
-          favourites: favouritesRepository,
-          progress: progressRepository,
-          libraryChanged: libraryChanges,
-          onItemTap: _openDetail,
-          logger: logger,
-        ),
-        AppDestination(
-          id: 'play-link',
-          label: lookupAppStrings(const Locale('en')).common_playLink,
-          labelOf: (s) => s.common_playLink,
-          icon: PhosphorIconsRegular.link,
-          activeIcon: PhosphorIconsFill.link,
-          builder: (context) => PlayLinkPage(
-            recents: recentLinks,
-            onPlay: (link) => _playLink(context, link),
-            pickTorrent: _canPickFiles
-                ? () => pickTorrentFile(
-                    label: AppStrings.of(context).play_torrent,
-                  )
-                : null,
-          ),
-        ),
-        AppDestination(
-          id: 'downloads',
-          label: lookupAppStrings(const Locale('en')).common_downloads,
-          labelOf: (s) => s.common_downloads,
-          icon: PhosphorIconsRegular.downloadSimple,
-          activeIcon: PhosphorIconsFill.downloadSimple,
-          builder: (context) => DownloadsPage(
-            load: () => loadDownloads(
-              library: streamLibrary,
-              streamSource: streamSource,
+        theme: AppTheme.dark(tv: isTv),
+        themeMode: ThemeMode.dark,
+        home: AppShell(
+          logoAsset: logoAsset,
+          appVersion: genotvAppVersion,
+          activeId: 'home',
+          exitOnRootBack: isAppleTv,
+          destinations: <AppDestination>[
+            ...tmdbDestinations(
+              catalogue: tmdbCatalogue,
+              favourites: favouritesRepository,
+              progress: progressRepository,
+              libraryChanged: libraryChanges,
+              onItemTap: _openDetail,
               logger: logger,
             ),
-            onPlay: (item) => unawaited(_playDownload(context, item)),
-            onDelete: (item) => deleteDownload(
-              item: item,
-              library: streamLibrary,
-              streamSource: streamSource,
-              playingMessage: AppStrings.of(context).downloads_playingNow,
-            ),
-            onDeleteAll: () => deleteAllDownloads(
-              library: streamLibrary,
-              streamSource: streamSource,
-              playingMessage: AppStrings.of(context).downloads_playingNow,
-            ),
-            onKeep: (item) => _keepStored(context, item),
-            onStop: (item) => streamSource.stopKeeping(item.sourceKey),
-          ),
-        ),
-        AppDestination(
-          id: 'settings',
-          label: lookupAppStrings(const Locale('en')).common_settings,
-          labelOf: (s) => s.common_settings,
-          icon: PhosphorIconsRegular.gear,
-          activeIcon: PhosphorIconsFill.gear,
-          builder: (_) => SettingsDestination(
-            settings: settings,
-            probe: capabilities.probe,
-            audioDevices: audio.devices,
-            displayScreens:
-                Platform.isIOS || Platform.isWindows || Platform.isMacOS
-                ? displayScreens
-                : null,
-            clearCache: streamSource.clearCache,
-            cacheUsedBytes: streamSource.cacheUsedBytes,
-            savedSizes: _savedSizes,
-            clearSaved: _clearSaved,
-            providersPage: (_) => _providersPage(),
-            titleApiPage: (_) => titleApiPage(domains),
-            networkRoutesPage: (_) => _networkRoutesPage(),
-            insight: insight,
-            logger: logger,
-            logDirectory: logDirectory,
-            readLogTail: () =>
-                LogStore(Directory(logDirectory)).tail(lines: 500),
-            onExportLogs: (info) async => logPlaceName(
-              await saveLogs(
-                LogStore(Directory(logDirectory)),
-                info,
-                version: genotvAppVersion,
+            AppDestination(
+              id: 'play-link',
+              label: lookupAppStrings(const Locale('en')).common_playLink,
+              labelOf: (s) => s.common_playLink,
+              icon: PhosphorIconsRegular.link,
+              activeIcon: PhosphorIconsFill.link,
+              builder: (context) => PlayLinkPage(
+                recents: recentLinks,
+                onPlay: (link) => _playLink(context, link),
+                pickTorrent: _canPickFiles
+                    ? () => pickTorrentFile(
+                        label: AppStrings.of(context).play_torrent,
+                      )
+                    : null,
               ),
             ),
-            appVersion: genotvAppVersion,
-            onClearLogs: () => LogStore(Directory(logDirectory)).clear(),
-            logSizeBytes: () => LogStore(Directory(logDirectory)).totalBytes(),
-            crashLog: crashLog,
-          ),
+            AppDestination(
+              id: 'downloads',
+              label: lookupAppStrings(const Locale('en')).common_downloads,
+              labelOf: (s) => s.common_downloads,
+              icon: PhosphorIconsRegular.downloadSimple,
+              activeIcon: PhosphorIconsFill.downloadSimple,
+              builder: (context) => DownloadsPage(
+                load: () => loadDownloads(
+                  library: streamLibrary,
+                  streamSource: streamSource,
+                  logger: logger,
+                ),
+                onPlay: (item) => unawaited(_playDownload(context, item)),
+                onDelete: (item) => deleteDownload(
+                  item: item,
+                  library: streamLibrary,
+                  streamSource: streamSource,
+                  playingMessage: AppStrings.of(context).downloads_playingNow,
+                ),
+                onDeleteAll: () => deleteAllDownloads(
+                  library: streamLibrary,
+                  streamSource: streamSource,
+                  playingMessage: AppStrings.of(context).downloads_playingNow,
+                ),
+                onKeep: (item) => _keepStored(context, item),
+                onStop: (item) => streamSource.stopKeeping(item.sourceKey),
+              ),
+            ),
+            AppDestination(
+              id: 'settings',
+              label: lookupAppStrings(const Locale('en')).common_settings,
+              labelOf: (s) => s.common_settings,
+              icon: PhosphorIconsRegular.gear,
+              activeIcon: PhosphorIconsFill.gear,
+              builder: (_) => SettingsDestination(
+                settings: settings,
+                probe: capabilities.probe,
+                audioDevices: audio.devices,
+                displayScreens:
+                    Platform.isIOS || Platform.isWindows || Platform.isMacOS
+                    ? displayScreens
+                    : null,
+                clearCache: streamSource.clearCache,
+                cacheUsedBytes: streamSource.cacheUsedBytes,
+                savedSizes: _savedSizes,
+                clearSaved: _clearSaved,
+                providersPage: (_) => _providersPage(),
+                titleApiPage: (_) => titleApiPage(domains),
+                networkRoutesPage: (_) => _networkRoutesPage(),
+                insight: insight,
+                logger: logger,
+                logDirectory: logDirectory,
+                readLogTail: () =>
+                    LogStore(Directory(logDirectory)).tail(lines: 500),
+                onExportLogs: (info) async => logPlaceName(
+                  await saveLogs(
+                    LogStore(Directory(logDirectory)),
+                    info,
+                    version: genotvAppVersion,
+                  ),
+                ),
+                appVersion: genotvAppVersion,
+                onClearLogs: () => LogStore(Directory(logDirectory)).clear(),
+                logSizeBytes: () =>
+                    LogStore(Directory(logDirectory)).totalBytes(),
+                crashLog: crashLog,
+              ),
+            ),
+            ...extraDestinations,
+          ],
         ),
-        ...extraDestinations,
-      ],
-    ),
-  );
+      );
 
   Widget _networkRoutesPage() => NetworkRoutesScreen(
     changes: _routeChanges,
@@ -1276,6 +1314,7 @@ final class AppComposition {
     thirtyNama: thirtyNama,
     digiMoviez: digiMoviez,
     movieJavan: movieJavan,
+    film2media: film2media,
     subtitles: subtitleAccounts,
     cCloud: cCloud,
     cCloudTitles: cCloudTitles,
@@ -1286,7 +1325,10 @@ final class AppComposition {
 
   /// The open movie page's prefetch, or the settled episode of a series page
   /// (one at a time: a newer one replaces it, closing that page stops it).
-  late final PrefetchSlot _prefetch = PrefetchSlot(() => playProviders);
+  late final PrefetchSlot _prefetch = PrefetchSlot(
+    () => playProviders,
+    shouldSuppress: () => playbackGrants.underPressure,
+  );
 
   void _movieOpened(MediaItem movie) => _prefetch.open(movie);
 
@@ -1324,7 +1366,6 @@ final class AppComposition {
       await _openPlayer(
         context,
         PlayerRoute(found.media, found.spec, providerName: entry.name),
-        onStarted: () => _rememberProvider(entry.id),
         onChangeSource: () {},
       );
     } on Object catch (error, stack) {
@@ -1439,22 +1480,6 @@ final class AppComposition {
     return null;
   }
 
-  static const _lastProviderKey = 'play.lastProvider';
-
-  /// Remembers the provider whose stream just started playing, so the next
-  /// play flow opens on it.
-  void _rememberProvider(String id) => unawaited(
-    settingsStore
-        .write(_lastProviderKey, id)
-        .catchError(
-          (Object error, StackTrace stack) => logger.error(
-            'saving last provider failed',
-            error: error,
-            stack: stack,
-          ),
-        ),
-  );
-
   /// Remembers a chosen stream for the Downloads page (its bytes are listed while they are on disk).
   void _recordStream(
     MediaItem media,
@@ -1510,7 +1535,6 @@ final class AppComposition {
         forgetSaved: _sourceCache?.forget,
         savedHealth: _sourceCache?.readHealth,
         saveHealth: _sourceCache?.writeHealth,
-        initialProviderId: settingsStore.read(_lastProviderKey),
         logger: logger,
         onLogin: () =>
             Navigator.of(flowContext)
@@ -1531,7 +1555,6 @@ final class AppComposition {
                 entry,
                 record: _recordStream,
               ),
-              onStarted: () => _rememberProvider(entry.id),
               // The player closes itself; the list it came from is already beneath it.
               onChangeSource: () {},
             ),
@@ -1582,7 +1605,6 @@ final class AppComposition {
     BuildContext context,
     PlayerRoute route, {
     Future<NextEpisode?> Function(MediaItem, SourceSpec)? nextSource,
-    VoidCallback? onStarted,
     VoidCallback? onChangeSource,
   }) async {
     await _idleReady;
@@ -1601,7 +1623,6 @@ final class AppComposition {
         // playback starts (cast setup reads strings then).
         builder: (routeContext) => ComposedPlayerRoute(
           route: route,
-          onStarted: onStarted,
           onChangeSource: onChangeSource,
           createSession: (media, source) => createPlaybackSession(
             media: media,
@@ -1630,6 +1651,8 @@ final class AppComposition {
 
   Future<void> dispose() async {
     _disposed = true;
+    playbackGrants.removePressureListener(_prefetch.onMemoryPressure);
+    _memoryObserver.dispose();
     routeChecker.dispose();
     _routeChanges.dispose();
     await _audioDeviceKeepAlive.dispose();
@@ -1659,16 +1682,14 @@ PlaybackController createPlaybackControllerForLogger(
   AppLogger logger, {
   HdrPolicy hdrPolicy = HdrPolicy.auto,
   int directCacheBytes = defaultDirectCacheBytes,
+  EngineCacheOwner Function()? cacheOwner,
 }) => createPlaybackController(
   logger: logger,
   hdrPolicy: hdrPolicy,
   directCacheBytes: directCacheBytes,
+  cacheOwner: cacheOwner,
 );
 
-int? _ramBudgetOfMachine;
-
-/// The transport's RAM budget (10% of this machine's RAM, 64-512 MiB), also
-/// the size of mpv's cache for a direct remote file.
 /// True for a machine with 2 GiB of memory or less. A failed read counts as
 /// not small and is logged.
 bool _smallRam(AppLogger logger) {
@@ -1700,17 +1721,11 @@ int _limitedByFreeSpace(int tableBytes, Directory dir, AppLogger logger) {
   }
 }
 
-int _directCacheBytes(AppLogger logger) {
+int? _machineRam(AppLogger logger) {
   try {
-    return _ramBudgetOfMachine ??= ramBudgetBytes(FsNative().totalRamBytes());
+    return FsNative().totalRamBytes();
   } on Object catch (error, stack) {
-    // The probe lives in the native transport library; without it the
-    // playback default is used and the failure is on record.
-    logger.warn(
-      'RAM budget unavailable, using the default mpv cache',
-      error: error,
-      stack: stack,
-    );
-    return defaultDirectCacheBytes;
+    logger.warn('Playback memory measurement unavailable', error: error, stack: stack);
+    return null;
   }
 }

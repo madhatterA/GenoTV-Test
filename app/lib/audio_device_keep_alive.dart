@@ -4,6 +4,7 @@ import 'package:contracts/contracts.dart';
 import 'package:core/core.dart';
 import 'package:flutter/widgets.dart';
 import 'package:playback/playback.dart' show HdrPolicy;
+import 'package:transport/transport.dart' show PlaybackLedger;
 
 /// Keeps one paused engine (and its audio output) between player routes.
 /// Kodi macOS 1.13: awake for one idle minute; zero while the app is unfocused.
@@ -15,8 +16,10 @@ final class AudioDeviceKeepAlive with WidgetsBindingObserver {
     required this.create,
     required this.hdrPolicy,
     required this.logger,
+    this.ledger,
   }) {
     WidgetsBinding.instance.addObserver(this);
+    ledger?.addPressureListener(_onLedgerPressure);
     _changes = settings.changes.listen((_) {
       if (!enabled || _retainedPolicy != hdrPolicy()) {
         unawaited(
@@ -36,6 +39,7 @@ final class AudioDeviceKeepAlive with WidgetsBindingObserver {
   final PlaybackController Function(HdrPolicy) create;
   final HdrPolicy Function() hdrPolicy;
   final AppLogger logger;
+  final PlaybackLedger? ledger;
   final _policies = <PlaybackController, HdrPolicy>{};
   final _reused = Set<PlaybackController>.identity();
   late final StreamSubscription<SettingDef> _changes;
@@ -54,6 +58,21 @@ final class AudioDeviceKeepAlive with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed) _expire();
+  }
+
+  @override
+  void didHaveMemoryPressure() => _expire();
+
+  void _onLedgerPressure(MemoryPressureLevel level) {
+    if (level != MemoryPressureLevel.normal) _expire();
+  }
+
+  /// Releases any retained idle paused engine immediately on memory pressure.
+  Future<void> onMemoryPressure([
+    MemoryPressureLevel level = MemoryPressureLevel.warning,
+  ]) {
+    if (level == MemoryPressureLevel.normal) return Future<void>.value();
+    return _discard();
   }
 
   void _expire() => unawaited(
@@ -95,6 +114,7 @@ final class AudioDeviceKeepAlive with WidgetsBindingObserver {
     if (!_disposed &&
         enabled &&
         _focused &&
+        !(ledger?.underPressure ?? false) &&
         _policies[controller] == hdrPolicy()) {
       if (controller.currentState.duration == Duration.zero) {
         // Its file never finished loading: its network read may be stuck. Never reuse it.
@@ -111,10 +131,11 @@ final class AudioDeviceKeepAlive with WidgetsBindingObserver {
         return;
       }
       await _discard();
-      // A setting can change while pause/disposal is awaiting the engine.
+      // A setting or pressure signal can change while pause/disposal awaits.
       if (!_disposed &&
           enabled &&
           _focused &&
+          !(ledger?.underPressure ?? false) &&
           _policies[controller] == hdrPolicy()) {
         _idle = Timer(idleLimit, _expire);
         _retained = controller;
@@ -141,6 +162,7 @@ final class AudioDeviceKeepAlive with WidgetsBindingObserver {
   Future<void> dispose() async {
     _disposed = true;
     _idle?.cancel();
+    ledger?.removePressureListener(_onLedgerPressure);
     WidgetsBinding.instance.removeObserver(this);
     await _changes.cancel();
     await _discard();

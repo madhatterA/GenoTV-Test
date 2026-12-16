@@ -72,9 +72,10 @@ class RouteTable {
   bool reachable(String target) {
     final first = routesFor(target).firstOrNull;
     return first == null ||
-        const {RouteResult.working, RouteResult.untested}.contains(
-          stateOf(target, first).result,
-        );
+        const {
+          RouteResult.working,
+          RouteResult.untested,
+        }.contains(stateOf(target, first).result);
   }
 
   /// A check's verdict. Anything but working counts as a failure in a row.
@@ -101,11 +102,11 @@ class RouteTable {
   bool markFailed(String target, String route) {
     final ms = stateOf(target, route).ms;
     record(target, route, RouteResult.noAnswer, ms: ms);
-    final twice = failuresInRow(target, route) >= 2;
-    if (twice) {
+    final failures = failuresInRow(target, route);
+    if (failures == 2) {
       logger?.warn('routes: $target via $route failed twice in a row');
     }
-    return twice;
+    return failures >= 2;
   }
 
   /// Live use: a request over [route] worked.

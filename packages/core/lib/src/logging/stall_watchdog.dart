@@ -16,6 +16,7 @@ void markNative(String call) => _watchdog?.send(call);
 Future<void> startStallWatchdog(
   String logPath, {
   Duration limit = const Duration(seconds: 2),
+  int maxBytes = 10 * 1024 * 1024,
 }) async {
   if (_watchdog != null) return;
   final ready = ReceivePort();
@@ -23,6 +24,7 @@ Future<void> startStallWatchdog(
     ready.sendPort,
     logPath,
     limit.inMilliseconds,
+    maxBytes,
   ), debugName: 'stall-watchdog');
   final port = await ready.first as SendPort;
   _watchdog = port;
@@ -32,19 +34,32 @@ Future<void> startStallWatchdog(
   );
 }
 
-void _watch((SendPort, String, int) args) {
-  final (reply, logPath, limitMs) = args;
+void _watch((SendPort, String, int, int) args) {
+  final (reply, logPath, limitMs, maxBytes) = args;
   final inbox = ReceivePort();
   reply.send(inbox.sendPort);
-  final out = File(logPath).openSync(mode: FileMode.append);
+  RandomAccessFile? out;
+  try {
+    out = File(logPath).openSync(mode: FileMode.append);
+  } on Object {
+    out = null;
+  }
   void write(String message) {
-    // Windows' append mode positions at the end only once, at open; the app's logger keeps growing the file.
-    out
-      ..setPositionSync(out.lengthSync())
-      ..writeStringSync(
-        '${DateTime.now().toIso8601String()} WARN stall: $message\n',
-      )
-      ..flushSync();
+    final handle = out;
+    if (handle == null || maxBytes <= 0) return;
+    try {
+      // Windows' append mode positions at the end only once, at open; the app's logger keeps growing the file.
+      final len = handle.lengthSync();
+      if (len >= maxBytes) return;
+      final line = '${DateTime.now().toIso8601String()} WARN stall: $message\n';
+      if (len + line.length > maxBytes) return;
+      handle
+        ..setPositionSync(len)
+        ..writeStringSync(line)
+        ..flushSync();
+    } on Object {
+      // Log write failure in the watchdog must never crash the isolate or playback.
+    }
   }
 
   var lastBeat = DateTime.now();

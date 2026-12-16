@@ -9,6 +9,10 @@ import 'package:core/core.dart';
 import 'package:flutter/widgets.dart';
 
 import 'cache/cache_budget.dart';
+import 'cache/http_playback_budget.dart';
+import 'cache/http_read_window.dart';
+import 'cache/playback_budget.dart';
+import 'cache/torrent_playback_budget.dart';
 import 'cache/cache_governor.dart' show RamLimits;
 import 'cache/disk_speed.dart';
 import 'cache/storage_policy.dart';
@@ -44,6 +48,11 @@ const Duration _seedDuration = Duration(minutes: 30);
 const Duration _seedRatioCheck = Duration(seconds: 10);
 
 typedef RangeServerFactory = Future<RangeServer> Function(AppLogger logger);
+typedef HttpBackendFactory = Aria2Backend Function({
+  AppLogger? logger,
+  void Function()? onDiskFull,
+  bool boundedTransfers,
+});
 typedef TorrentSessionAdapterFactory = Future<TorrentSessionAdapter> Function(
   String savePath,
 );
@@ -104,12 +113,14 @@ class _StoragePlan {
     this.limit, [
     this.ramBudget = 0,
     this.inMemory = false,
+    this.diskWindow,
   ]);
   final StorageMode mode;
   final int limit;
 
   /// The stream is held in memory only (Streaming mode and not complete on disk).
   final bool inMemory;
+  final int? diskWindow;
 
   /// Memory a streaming session may use (see [ramBudgetBytes]).
   final int ramBudget;
@@ -120,10 +131,16 @@ class StreamSourceImpl implements StreamSource {
     required AppLogger logger,
     required this.cacheDir,
     this._state,
+    this.resumeDir,
+    this.protectedKeys,
+    this.startupScanLimit = 64,
     TorrentSessionAdapterFactory? torrentSessionFactory,
     RangeServerFactory? rangeServerFactory,
+    @visibleForTesting HttpBackendFactory? httpBackendFactory,
     this.stallTimeout = const Duration(seconds: 8),
     this.measureDiskSpeed = true,
+    this.playbackGrants,
+    this.residentBytes,
     this.exactCacheLimit = false,
     this.fs,
     this.udpBlockedGrace = const Duration(seconds: 15),
@@ -133,17 +150,30 @@ class StreamSourceImpl implements StreamSource {
            torrentSessionFactory ?? _nativeTorrentSessionFactory,
        _rangeServerFactory =
            rangeServerFactory ??
-           ((logger) => RangeServer.start(logger: logger)) {
-    _startupExpiry = _budgetObject().expire().catchError((
-      Object error,
-      StackTrace stack,
-    ) {
-      _logger.error('Cache expiry failed', error: error, stack: stack);
-    });
+           ((logger) => RangeServer.start(logger: logger)),
+       _httpBackendFactory = httpBackendFactory ?? _defaultHttpBackendFactory {
+    _startupExpiry = _budgetObject()
+        .reconcileOrphans(maxEntries: startupScanLimit)
+        .then<void>((_) {})
+        .catchError((Object error, StackTrace stack) {
+          _logger.error('Cache expiry failed', error: error, stack: stack);
+        });
+    playbackGrants?.addPressureListener(_onMemoryPressure);
   }
 
   final AppLogger _logger;
   final Directory cacheDir;
+
+  /// Optional durable folder for `.resume` and `.pack` metadata, kept separate
+  /// from disposable media cache in [cacheDir].
+  final Directory? resumeDir;
+
+  /// Optional callback returning kept/downloaded source keys to spare from
+  /// cache eviction and startup reconciliation.
+  final Set<String> Function()? protectedKeys;
+
+  /// Upper bound on directory entries inspected per startup reconciliation scan.
+  final int startupScanLimit;
 
   /// How long the TCP paths get once UDP is known to be dead (tests shorten it).
   final Duration udpBlockedGrace;
@@ -157,6 +187,8 @@ class StreamSourceImpl implements StreamSource {
   /// Whether the first open measures the cache volume's write speed in the
   /// background (tests that count files in the cache directory turn it off).
   final bool measureDiskSpeed;
+  final PlaybackLedger? playbackGrants;
+  final int Function()? residentBytes;
 
   /// Tests of the cache window mechanics: `cacheLimitBytes` is the exact
   /// limit (always window mode, no free-space budget, no limit updates).
@@ -169,6 +201,17 @@ class StreamSourceImpl implements StreamSource {
   final TransportStateRepository? _state;
   final TorrentSessionAdapterFactory _torrentSessionFactory;
   final RangeServerFactory _rangeServerFactory;
+  final HttpBackendFactory _httpBackendFactory;
+
+  static Aria2Backend _defaultHttpBackendFactory({
+    AppLogger? logger,
+    void Function()? onDiskFull,
+    bool boundedTransfers = false,
+  }) => createHttpBackend(
+    logger: logger,
+    onDiskFull: onDiskFull,
+    boundedTransfers: boundedTransfers,
+  );
   final Map<SourceSpec, Future<_SharedOpen>> _opens =
       <SourceSpec, Future<_SharedOpen>>{};
   // Cache files of the streams that are open right now; clearCache keeps them.
@@ -176,22 +219,51 @@ class StreamSourceImpl implements StreamSource {
   CacheBudget? _budget;
   StorageMonitor? _monitor;
   DiskSpeedProbe? _speedProbe;
+  int? _observedDiskSpeed;
   Future<void>? _speedMeasure;
   late final Future<void> _startupExpiry;
   RangeServer? _server;
-  HlsProxy? _hlsProxy;
+  Future<HlsProxy>? _hlsProxy;
   Aria2Backend? _httpBackend;
 
   /// Tests: the HTTP backend once a stream has opened.
   @visibleForTesting
   Aria2Backend? get httpBackend => _httpBackend;
   final Map<String, Future<void> Function()> _seeding = {};
+  final Set<Future<void> Function(MemoryPressureLevel)> _pressureCallbacks = {};
+
+  void _onMemoryPressure(MemoryPressureLevel level) {
+    if (_disposed) return;
+    unawaited(
+      _budgetObject().evictInactive().then<void>((_) {}).catchError((
+        Object error,
+        StackTrace stack,
+      ) {
+        _logger.warn('Pressure cache eviction failed', error: error, stack: stack);
+      }),
+    );
+    for (final cb in _pressureCallbacks.toList()) {
+      unawaited(
+        cb(level).catchError((Object error, StackTrace stack) {
+          _logger.warn('Pressure stream handler failed', error: error, stack: stack);
+        }),
+      );
+    }
+  }
   TransportOptions? _latestOptions;
   TorrentSessionAdapter? _torrentSession;
+  final _ramTorrents = <String>{};
   // Open torrents by source key: their resume data is saved when the app is
   // paused (Android TV kills paused apps) as well as when playback ends.
   final Map<String, TorrentHandleAdapter> _liveTorrents = {};
   _PauseObserver? _pauseObserver;
+  DateTime? _diskFreezeUntil;
+  bool get _diskCommitmentsFrozen =>
+      _diskFreezeUntil != null && DateTime.now().isBefore(_diskFreezeUntil!);
+  void _freezeDiskCommitments() {
+    _diskFreezeUntil = DateTime.now().add(const Duration(minutes: 10));
+  }
+
   bool _disposed = false;
 
   @override
@@ -268,13 +340,81 @@ class StreamSourceImpl implements StreamSource {
       );
     }
     if (spec.kind == SourceKind.hlsUrl) {
-      final proxy = _hlsProxy ??= await HlsProxy.start(logger: _logger);
-      return _SharedOpen(
-        HlsProxyHandle(proxy, proxy.register(spec, options)),
-        onClose: () => _remove(spec),
-      );
+      final ledger = playbackGrants;
+      final lease = ledger?.open(PlaybackWriter.transport);
+      try {
+        int? ram;
+        if (lease != null && ledger != null) {
+          final sample = PlaybackCapacity(
+            sampledAt: ledger.now,
+            volume: 'media',
+            totalRam: _measure(() => _budgetObject().fs.totalRamBytes()),
+            rss: residentBytes?.call(),
+            portableFallback: true,
+            pressure: ledger.underPressure,
+          );
+          ram = lease.reserve(
+            sample,
+            ram: sample.ramAllowance(ledger.promisedRam) * 3 ~/ 4,
+            minimumRam: HlsProxy.minimumRam,
+          ).ram;
+          if (ram < HlsProxy.minimumRam) {
+            throw const TransportFailure.engineUnavailable(
+              cause: 'Insufficient memory for the HLS stream',
+            );
+          }
+        }
+        final proxy = await (_hlsProxy ??= _startHlsProxy());
+        final uri = proxy.register(spec, options, ram: ram, release: lease?.close);
+        return _SharedOpen(
+          HlsProxyHandle(proxy, uri),
+          onClose: () => _remove(spec),
+        );
+      } catch (_) {
+        lease?.close();
+        rethrow;
+      }
     }
     if (spec.kind != SourceKind.httpUrl) return _openTorrent(spec, options);
+    final ledger = playbackGrants;
+    if (ledger == null) return _openHttp(spec, options, null);
+    final reservation = HttpPlaybackBudget(
+      ledger,
+      totalRam: _measure(() => _budgetObject().fs.totalRamBytes()),
+      resident: residentBytes,
+    );
+    try {
+      reservation.beforeProbe();
+      return await _openHttp(spec, options, reservation);
+    } catch (_) {
+      reservation.close();
+      rethrow;
+    }
+  }
+
+  Future<HlsProxy> _startHlsProxy() async {
+    try {
+      return await HlsProxy.start(logger: _logger);
+    } catch (_) {
+      _hlsProxy = null;
+      rethrow;
+    }
+  }
+
+  int? _measure(int Function() read) {
+    try {
+      return read();
+    } on FsNativeException {
+      _logger.warn('Playback capacity probe unavailable. Using a bounded RAM fallback.');
+      return null;
+    }
+  }
+
+  Future<_SharedOpen> _openHttp(
+    SourceSpec spec,
+    TransportOptions options,
+    HttpPlaybackBudget? reservation,
+  ) async {
     await cacheDir.create(recursive: true);
     // First, so expiry applies before this item's own entry is looked up.
     final budget = await _cacheBudget(options);
@@ -289,9 +429,25 @@ class StreamSourceImpl implements StreamSource {
         stack: stack,
       );
     }
+    final previousPath = previous?.filePath;
+    if (previousPath != null &&
+        previousPath.startsWith('${cacheDir.path}/') &&
+        await _cachedHttpIsHtml(previousPath)) {
+      _logger.warn('Discarding a cached HTML response for an HTTP stream');
+      await _discardPartial(spec, previousPath);
+      previous = null;
+    }
     // A complete copy on disk is served without asking the origin. A partial one with a stored size starts at
     // once and is checked against the origin in the background: the blocking probe is a full round trip.
     final complete = await _completeOnDisk(previous);
+    if (reservation != null && complete && previousPath != null &&
+        previousPath.startsWith('${cacheDir.path}/')) {
+      // A verified, complete file needs neither a writer nor a new cache.
+      final file = await LocalFileHandle.open(File(previousPath).uri);
+      _openFiles[spec] = previousPath;
+      reservation.close();
+      return _SharedOpen(file, onClose: () => _remove(spec));
+    }
     final storedPath = previous?.filePath;
     final trusted =
         !complete &&
@@ -341,13 +497,12 @@ class StreamSourceImpl implements StreamSource {
       }
     }
     final stored = previous?.filePath;
-    final plan = await _plan(
-      budget,
-      options,
-      kind: 'http',
-      size: probe.totalBytes ?? spec.expectedBytes,
-      complete: complete,
-    );
+    final plan = reservation == null
+        ? await _plan(
+            budget, options, kind: 'http',
+            size: probe.totalBytes ?? spec.expectedBytes, complete: complete,
+          )
+        : await _httpPlan(budget, options, reservation, probe.totalBytes);
     // No disk budget: the stream lives in memory and nothing of it touches the disk. The path
     // below is then only the name aria2 is given; no file of that name is ever created.
     final inRam = plan.inMemory;
@@ -370,21 +525,46 @@ class StreamSourceImpl implements StreamSource {
       await budget.makeRoom(force: true);
     }
     var onDisk = !inRam;
+    var storageAttached = false;
+    var setupComplete = false;
+    var setupFailed = false;
+    var closing = false;
+    var diskFullPending = false;
+    var migrationAttempted = false;
+    var migratedToRam = false;
+    Future<void>? activeMigration;
+    final migrationAbort = RequestCancelToken();
     late final HttpSparseSource source;
     late final String jobId;
-    final backend = _httpBackend ??= createHttpBackend(
-      logger: _logger,
-      onDiskFull: () =>
-          unawaited(_diskFull('aria2 error code $aria2DiskFullCode')),
-    );
+    final backend = _httpBackend ??= identical(
+            _httpBackendFactory,
+            _defaultHttpBackendFactory,
+          )
+        ? createHttpBackend(
+            logger: _logger,
+            boundedTransfers: playbackGrants != null,
+            stopSpeculativeReads: playbackGrants == null
+                ? null
+                : () => playbackGrants!.stopSpeculativeReads,
+            onDiskFull: () =>
+                unawaited(_diskFull('aria2 error code $aria2DiskFullCode')),
+          )
+        : _httpBackendFactory(
+            logger: _logger,
+            boundedTransfers: playbackGrants != null,
+            onDiskFull: () =>
+                unawaited(_diskFull('aria2 error code $aria2DiskFullCode')),
+          );
     if (!inRam && await File('$path.evicted').exists()) {
       await _discardPartial(spec, path);
     }
     if (!inRam) _openFiles[spec] = path;
     final total = probe.totalBytes;
     final openUsed = await budget.openUsed;
-    final int initialAhead;
-    if (inRam) {
+    int initialAhead;
+    if (plan.diskWindow case final window?) {
+      initialAhead = httpWindowAhead(window, total);
+    } else if (inRam) {
       final ring = plan.ramBudget;
       initialAhead = total != null && total <= ring
           ? total
@@ -398,33 +578,92 @@ class StreamSourceImpl implements StreamSource {
                     openUsed)
                 .clamp(0, budget.limit);
     }
-    var movedToRam = false;
-    // A write hit a full disk while the stream played from disk: it carries on in memory from the
-    // play head and its disk copy is deleted.
-    Future<void> moveToRam() async {
-      if (movedToRam) return;
-      movedToRam = true;
-      try {
-        final ring = plan.ramBudget;
-        final store = await backend.moveToRam(jobId, ring);
-        _logger.info(
-          'Storage: disk full -> HTTP stream moved to memory, '
-          'ring=${(ring / (1024 * 1024)).round()}MB',
-        );
-        if (onDisk) _detachStorage(plan);
-        onDisk = false;
-        _openFiles.remove(spec);
-        await source.moveToRam(
-          store,
-          RamLimits(limit: ring, backWindow: ring ~/ 5),
-        );
-      } on Object catch (error, stack) {
-        movedToRam = false;
-        _logger.error(
-          'Storage: moving the HTTP stream to memory failed',
-          error: error,
-          stack: stack,
-        );
+    final readWindow = reservation == null ? null : HttpReadWindow(
+      elapsed: () => reservation.ledger.now,
+      pressure: () => reservation.ledger.underPressure,
+    );
+    if (readWindow != null && initialAhead != total) {
+      initialAhead = readWindow.ahead(0, initialAhead, disk: !inRam);
+    }
+
+    // A write hit a full disk while the stream opened or played from disk:
+    // queue early signals until setup completes, freeze new disk commitments,
+    // verify continuity and RAM grant before deleting anything, and serialize
+    // at most one recovery attempt with close().
+    Future<void> runMigration() {
+      if (activeMigration != null) return activeMigration!;
+      if (migrationAttempted || closing || setupFailed || !onDisk) {
+        return Future<void>.value();
+      }
+      migrationAttempted = true;
+      final op = () async {
+        if (closing || setupFailed || !onDisk) return;
+        try {
+          final ring = reservation != null
+              ? reservation.migrate(total: total)
+              : plan.ramBudget;
+          if (ring <= 0) {
+            throw const TransportFailure.engineUnavailable(
+              cause: 'Insufficient memory for HTTP disk-to-RAM migration',
+            );
+          }
+          final resumeOffset = source.migrationOffset;
+          final store = await backend.moveToRam(
+            jobId,
+            ring,
+            resumeFrom: resumeOffset,
+            onContinuityProven: source.prepareRamMigration,
+            abort: migrationAbort,
+          );
+          if (closing) return;
+          _logger.info(
+            'Storage: disk full -> HTTP stream moved to memory, '
+            'ring=${(ring / (1024 * 1024)).round()}MB',
+          );
+          if (storageAttached) {
+            _detachStorage(plan);
+            storageAttached = false;
+          }
+          onDisk = false;
+          migratedToRam = true;
+          _openFiles.remove(spec);
+          await source.moveToRam(
+            store,
+            RamLimits(limit: ring, backWindow: ring ~/ 5),
+            resumeFrom: resumeOffset,
+          );
+        } on Object catch (error, stack) {
+          source.abortRamMigration();
+          if (!closing) {
+            final failure = error is TransportFailure
+                ? error
+                : TransportFailure.engineUnavailable(
+                    cause: error,
+                    stack: stack,
+                  );
+            source.fail(failure, clearAvailable: true);
+            await _discardPartialState(spec, path);
+          }
+          _logger.error(
+            'Storage: moving the HTTP stream to memory failed',
+            error: error,
+            stack: stack,
+          );
+        }
+      }();
+      activeMigration = op;
+      return op;
+    }
+
+    void handleDiskFullSignal() {
+      _freezeDiskCommitments();
+      _openFiles.remove(spec);
+      if (inRam || migratedToRam || migrationAttempted || closing || setupFailed) {
+        return;
+      }
+      diskFullPending = true;
+      if (setupComplete) {
+        unawaited(runMigration());
       }
     }
 
@@ -439,20 +678,33 @@ class StreamSourceImpl implements StreamSource {
             : null,
         timing: timing,
         ramRingBytes: inRam ? plan.ramBudget : null,
-        onDiskFull: inRam ? null : () => unawaited(moveToRam()),
+        onDiskFull: inRam ? null : handleDiskFullSignal,
         head: probe.head,
+        validator: probe.validator,
       );
     } catch (_) {
+      setupFailed = true;
       _openFiles.remove(spec);
       rethrow;
     }
-    if (!inRam) {
+    if (!inRam && !diskFullPending) {
       // Windows zero-fills everything before a far write into a non-sparse file (seconds for 2 GB): make
       // the partial sparse before the read-through's first far write. Elsewhere this is a no-op.
       try {
         final partial = File(path);
         if (!await partial.exists()) await partial.create();
         budget.fs.setSparse(path);
+      } on FileSystemException catch (error, stack) {
+        if (error.osError != null && isDiskFullErrno(error.osError!.errorCode)) {
+          handleDiskFullSignal();
+          unawaited(_diskFull('sparse partial setup'));
+        } else {
+          _logger.warn(
+            'Storage: could not mark $path sparse; far writes may be slow',
+            error: error,
+            stack: stack,
+          );
+        }
       } on Object catch (error, stack) {
         _logger.warn(
           'Storage: could not mark $path sparse; far writes may be slow',
@@ -462,7 +714,7 @@ class StreamSourceImpl implements StreamSource {
       }
     }
     try {
-      if (!inRam) {
+      if (!inRam && !diskFullPending) {
         await _save(
           spec,
           path: path,
@@ -481,23 +733,41 @@ class StreamSourceImpl implements StreamSource {
         logger: _logger,
         timing: timing,
         ram: backend.ramStore(jobId),
+        readWindow: readWindow,
         stallTimeout: stallTimeout,
+        pressure: playbackGrants == null ? null : () => playbackGrants!.underPressure,
+        criticalPressure: playbackGrants == null
+            ? null
+            : () => playbackGrants!.stopSpeculativeReads,
+        onDiskFailure: inRam
+            ? null
+            : () async {
+                handleDiskFullSignal();
+              },
       );
     } catch (_) {
+      setupFailed = true;
       _openFiles.remove(spec);
       await backend.remove(jobId);
       rethrow;
     }
+    Future<void> handleSourcePressure(MemoryPressureLevel level) =>
+        source.onMemoryPressure(level);
+    _pressureCallbacks.add(handleSourcePressure);
     source.enableCacheLimit(
       budget: budget,
       fs: budget.fs,
       logger: _logger,
+      diskWindow: plan.diskWindow,
       ramLimits: inRam
           ? RamLimits(limit: plan.ramBudget, backWindow: plan.ramBudget ~/ 5)
           : null,
       onClosing: inRam
           ? null
           : (stop) async {
+              if (migratedToRam || migrationAttempted || diskFullPending) {
+                return;
+              }
               final size = source.totalBytes;
               if (size != null && size > 0) {
                 await budget.writePack(
@@ -531,7 +801,10 @@ class StreamSourceImpl implements StreamSource {
     final Uri playbackUri;
     try {
       server = _server ??= await RangeServer.start(logger: _logger);
-      if (!inRam) _attachStorage(plan, limit);
+      if (!inRam && !diskFullPending) {
+        _attachStorage(plan, limit);
+        storageAttached = true;
+      }
       playbackUri = server.register(
         source,
         timing: timing,
@@ -540,11 +813,20 @@ class StreamSourceImpl implements StreamSource {
             : spec.uri.pathSegments.last,
       );
     } catch (_) {
-      if (onDisk) _detachStorage(plan);
+      setupFailed = true;
+      if (storageAttached) {
+        _detachStorage(plan);
+        storageAttached = false;
+      }
+      _pressureCallbacks.remove(handleSourcePressure);
       _openFiles.remove(spec);
       await source.dispose();
       await backend.remove(jobId);
       rethrow;
+    }
+    setupComplete = true;
+    if (diskFullPending && !closing) {
+      unawaited(runMigration());
     }
     return _SharedOpen(
       _RemoteHandle(
@@ -552,11 +834,27 @@ class StreamSourceImpl implements StreamSource {
         source,
         onSeek: source.seekHint,
         onDispose: () async {
-          if (onDisk) _detachStorage(plan);
+          closing = true;
+          _pressureCallbacks.remove(handleSourcePressure);
+          migrationAbort.cancel();
+          try {
+            await activeMigration;
+          } on Object {
+            // runMigration logs and surfaces any failure on source.
+          }
+          if (storageAttached) {
+            _detachStorage(plan);
+            storageAttached = false;
+          }
+          onDisk = false;
           server.unregister(playbackUri);
-          await source.dispose();
-          await backend.remove(jobId);
-          if (!inRam && !movedToRam) {
+          try {
+            await source.dispose();
+          } finally {
+            await backend.remove(jobId);
+            reservation?.close();
+          }
+          if (!inRam && !migratedToRam && !migrationAttempted && !diskFullPending) {
             await _save(
               spec,
               path: path,
@@ -579,7 +877,10 @@ class StreamSourceImpl implements StreamSource {
   ) async {
     final link = torrentFileLink(magnet);
     if (link == null) return null;
-    final bytes = await fetchTorrentFile(link, options, _logger);
+    final bytes = await fetchTorrentFile(
+      link, options, _logger,
+      maxBytes: playbackGrants == null ? null : TorrentPlaybackBudget.metadata ~/ 2,
+    );
     if (bytes == null) return null;
     final want = magnetInfoHash(magnet);
     if (native != null && want != null) {
@@ -599,19 +900,61 @@ class StreamSourceImpl implements StreamSource {
     return bytes;
   }
 
+  Future<Uint8List> _torrentBytes(File file, bool bounded) async {
+    if (!bounded) return file.readAsBytes();
+    const limit = TorrentPlaybackBudget.metadata ~/ 2;
+    final bytes = BytesBuilder(copy: false);
+    await for (final chunk in file.openRead(0, limit + 1)) {
+      bytes.add(chunk);
+    }
+    if (bytes.length > limit) {
+      throw const TransportFailure.engineUnavailable(
+        cause: 'Torrent metadata exceeds the 2 MiB limit',
+      );
+    }
+    return bytes.takeBytes();
+  }
+
   Future<_SharedOpen> _openTorrent(
     SourceSpec spec,
     TransportOptions options,
   ) async {
+    final ledger = playbackGrants;
+    if (ledger == null) return _startTorrent(spec, options, null, null);
+    final reservation = TorrentPlaybackBudget(ledger);
+    try {
+      final ring = reservation.reserve(
+        totalRam: _measure(() => _budgetObject().fs.totalRamBytes()),
+        resident: residentBytes?.call(),
+      );
+      return await _startTorrent(spec, options, reservation, ring);
+    } catch (_) {
+      reservation.close();
+      rethrow;
+    }
+  }
+
+  Future<_SharedOpen> _startTorrent(
+    SourceSpec spec,
+    TransportOptions options,
+    TorrentPlaybackBudget? reservation,
+    int? provisionalRing,
+  ) async {
     await cacheDir.create(recursive: true);
     // Before the torrent exists, so limiting starts the moment its metadata
     // arrives instead of after a burst of download.
-    final budget = await _cacheBudget(options);
-    // The size is unknown until the metadata arrives; the default bitrate
-    // picks the window or memory.
-    final plan = await _plan(budget, options, kind: 'torrent');
+    final budget = reservation == null ? await _cacheBudget(options) : _budgetObject();
+    // Only the native RAM store enforces a hard ceiling on partial writes.
+    final plan = reservation == null
+        ? await _plan(budget, options, kind: 'torrent')
+        : _StoragePlan(StorageMode.streaming, 0, provisionalRing!, true);
     final session = _torrentSession ??= await _startTorrentSession();
     final native = session is _NativeTorrentSessionAdapter ? session : null;
+    if (reservation != null && native == null) {
+      throw const TransportFailure.engineUnavailable(
+        cause: 'Torrent playback requires bounded native memory storage',
+      );
+    }
     // Streaming mode: the torrent lives in memory, nothing goes to the disk.
     final inMemory = plan.mode == StorageMode.streaming && native != null;
     if (!inMemory) {
@@ -631,11 +974,11 @@ class StreamSourceImpl implements StreamSource {
     }
     Uint8List? resume;
     try {
-      resume = await _state?.torrentResumeData(key);
+      if (reservation == null) resume = await _state?.torrentResumeData(key);
       if (resume != null && resume.isEmpty) resume = null;
       // The repository write is debounced and may not survive a kill; the
       // sidecar file lets a fully cached magnet reopen with no network.
-      resume ??= await _readResumeFile(key);
+      if (reservation == null) resume ??= await _readResumeFile(key);
     } catch (error, stack) {
       throw TransportFailure.engineUnavailable(
         cause: 'torrent resume repository failed: $error',
@@ -650,11 +993,12 @@ class StreamSourceImpl implements StreamSource {
     }
     late final TorrentHandleAdapter torrent;
     String? ramKey;
+    var registered = false;
     try {
       final fileBytes = resume != null
           ? null
           : spec.kind != SourceKind.torrentMagnet
-          ? await File(spec.uri.toFilePath()).readAsBytes()
+          ? await _torrentBytes(File(spec.uri.toFilePath()), reservation != null)
           : await _providerTorrentFile(spec.uri, options, native);
       if (native != null) {
         // The key the native store is registered under (before the add).
@@ -667,7 +1011,15 @@ class StreamSourceImpl implements StreamSource {
                 Uint8List.fromList(utf8.encode(spec.uri.toString())),
                 magnet: true,
               );
-        if (inMemory) lt.ramRegister(ramKey, plan.ramBudget);
+        if (inMemory) {
+          if (reservation != null && !_ramTorrents.add(ramKey)) {
+            throw const TransportFailure.engineUnavailable(
+              cause: 'Another stream is using this torrent. Close it and retry.',
+            );
+          }
+          registered = true;
+          lt.ramRegister(ramKey, plan.ramBudget);
+        }
       }
       torrent = resume != null
           ? await session.loadResume(
@@ -689,11 +1041,18 @@ class StreamSourceImpl implements StreamSource {
               payloadPaused: true,
             );
     } catch (error, stack) {
-      if (inMemory && ramKey != null) native._session.native.ramRelease(ramKey);
+      if (registered && ramKey != null) {
+        _ramTorrents.remove(ramKey);
+        native?._session.native.ramRelease(ramKey);
+      }
+      if (error is TransportFailure) rethrow;
       throw TransportFailure.torrentNoMetadata(cause: error, stack: stack);
     }
     void releaseRam() {
-      if (ramKey != null) native?._session.native.ramRelease(ramKey);
+      if (ramKey != null) {
+        _ramTorrents.remove(ramKey);
+        native?._session.native.ramRelease(ramKey);
+      }
     }
 
     if (torrent is _NativeTorrentHandleAdapter) {
@@ -763,6 +1122,8 @@ class StreamSourceImpl implements StreamSource {
                     'failures, last: $lastTrackerFailure',
         );
       }
+      final ring = reservation?.ringFor(torrent.pieceLength) ??
+          torrentRingBytes(plan.ramBudget, torrent.pieceLength);
       final files = torrent.files;
       final selected = const MediaFileSelector().select(
         TorrentMetadata(files: files, pieceLength: torrent.pieceLength),
@@ -773,21 +1134,21 @@ class StreamSourceImpl implements StreamSource {
       );
       final fileIndex = files.indexOf(selected);
       final filePath = '${cacheDir.path}/${selected.path}';
-      await _save(
-        spec,
-        path: filePath,
-        total: selected.length,
-        validator: null,
-      );
-      _openFiles[spec] = filePath;
+      if (reservation == null) {
+        await _save(
+          spec,
+          path: filePath,
+          total: selected.length,
+          validator: null,
+        );
+        _openFiles[spec] = filePath;
+      }
       final mapper = PieceMapper(
         pieceLength: torrent.pieceLength,
         fileOffsetInTorrent: selected.offset,
         fileLength: selected.length,
       );
       source = torrent.createSource(fileIndex: fileIndex, mapper: mapper);
-      // The memory a torrent keeps: the budget, but eight whole pieces at least.
-      final ring = torrentRingBytes(plan.ramBudget, torrent.pieceLength);
       var onDisk = !inMemory;
       if (source is _NativeTorrentSourceAdapter) {
         if (inMemory) {
@@ -829,6 +1190,12 @@ class StreamSourceImpl implements StreamSource {
                     fileOffset: selected.offset,
                   ),
                 ),
+          pressure: playbackGrants == null
+              ? null
+              : () => playbackGrants!.underPressure,
+          criticalPressure: playbackGrants == null
+              ? null
+              : () => playbackGrants!.stopSpeculativeReads,
         );
       } else {
         torrent.prioritizeFiles(<int>[
@@ -845,6 +1212,15 @@ class StreamSourceImpl implements StreamSource {
       final registeredUri = server!.register(source, filename: selected.path);
       playbackUri = registeredUri;
       if (!inMemory) _attachStorage(plan, plan.limit);
+      Future<void> handleTorrentPressure(MemoryPressureLevel level) async {
+        if (source is _NativeTorrentSourceAdapter) {
+          source.onMemoryPressure(level);
+        }
+      }
+
+      if (source is _NativeTorrentSourceAdapter) {
+        _pressureCallbacks.add(handleTorrentPressure);
+      }
       final handle = _SharedOpen(
         _RemoteHandle(
           registeredUri,
@@ -853,9 +1229,23 @@ class StreamSourceImpl implements StreamSource {
           statusProvider: () => source!.currentStatus,
           onDispose: () async {
             _logger.info('torrent stream released: playback session ended');
+            _pressureCallbacks.remove(handleTorrentPressure);
             if (onDisk) _detachStorage(plan);
             server!.unregister(registeredUri);
             _liveTorrents.remove(key);
+            if (reservation != null) {
+              try {
+                await source!.dispose();
+              } finally {
+                try {
+                  await torrent.close();
+                } finally {
+                  releaseRam();
+                  reservation.close();
+                }
+              }
+              return;
+            }
             try {
               final resumeBytes = torrent.saveResume();
               await _writeResumeFile(key, resumeBytes);
@@ -889,7 +1279,7 @@ class StreamSourceImpl implements StreamSource {
         ),
         onClose: () => _remove(spec),
       );
-      _liveTorrents[key] = torrent;
+      if (reservation == null) _liveTorrents[key] = torrent;
       transferred = true;
       return handle;
     } finally {
@@ -999,17 +1389,27 @@ class StreamSourceImpl implements StreamSource {
   int _resumeWrites = 0;
 
   File _resumeFile(String key) =>
-      File('${cacheDir.path}/${resumeFileName(key)}');
+      File('${(resumeDir ?? cacheDir).path}/${resumeFileName(key)}');
 
   Future<Uint8List?> _readResumeFile(String key) async {
     final file = _resumeFile(key);
-    if (!await file.exists()) return null;
-    final bytes = await file.readAsBytes();
-    return bytes.isEmpty ? null : bytes;
+    if (await file.exists()) {
+      final bytes = await file.readAsBytes();
+      return bytes.isEmpty ? null : bytes;
+    }
+    if (resumeDir != null) {
+      final legacy = File('${cacheDir.path}/${resumeFileName(key)}');
+      if (await legacy.exists()) {
+        final bytes = await legacy.readAsBytes();
+        return bytes.isEmpty ? null : bytes;
+      }
+    }
+    return null;
   }
 
   /// Written to a temp name and renamed, so a kill never leaves half a file.
   Future<void> _writeResumeFile(String key, Uint8List bytes) async {
+    await _resumeFile(key).parent.create(recursive: true);
     final tmp = File('${_resumeFile(key).path}.${_resumeWrites++}.tmp');
     await tmp.writeAsBytes(bytes, flush: true);
     await tmp.rename(_resumeFile(key).path);
@@ -1052,6 +1452,7 @@ class StreamSourceImpl implements StreamSource {
   @override
   Future<int> clearCache() async {
     if (_disposed) throw StateError('stream source is disposed');
+    await _startupExpiry;
     for (final stop in List.of(_seeding.values)) {
       await stop();
     }
@@ -1135,6 +1536,19 @@ class StreamSourceImpl implements StreamSource {
     }
   }
 
+  Future<bool> _cachedHttpIsHtml(String path) async {
+    try {
+      final file = await File(path).open();
+      try {
+        return isHtmlMediaResponse(await file.read(512));
+      } finally {
+        await file.close();
+      }
+    } on FileSystemException {
+      return false;
+    }
+  }
+
   /// The record's file holds every byte of the item (aria2 coverage file).
   Future<bool> _completeOnDisk(DownloadRecord? record) async {
     final path = record?.filePath;
@@ -1186,10 +1600,25 @@ class StreamSourceImpl implements StreamSource {
     await _state?.delete(deriveSourceKey(spec));
   }
 
+  Future<void> _discardPartialState(SourceSpec spec, String path) async {
+    final control = File('$path.aria2');
+    try {
+      if (await control.exists()) await control.delete();
+    } on PathNotFoundException {
+      // Already absent.
+    }
+    await _state?.delete(deriveSourceKey(spec));
+  }
+
   CacheBudget _budgetObject() {
     try {
       return _budget ??= CacheBudget(
         dir: cacheDir,
+        metadataDir: resumeDir,
+        protectedKeys: () => {
+          ..._keepers.keys,
+          ...?protectedKeys?.call(),
+        },
         fs: fs ?? FsNative(),
         logger: _logger,
         state: _state,
@@ -1218,15 +1647,13 @@ class StreamSourceImpl implements StreamSource {
     return names;
   }
 
-  /// The cache budget with closed streams trimmed by age. The limit itself is
-  /// decided per stream by [_plan].
+  /// The cache budget with startup orphan reconciliation completed.
   Future<CacheBudget> _cacheBudget(TransportOptions options) async {
     final budget = _budgetObject();
     await cacheDir.create(recursive: true);
     await _startupExpiry;
-    await budget.expire();
     _latestOptions = options;
-    if (measureDiskSpeed) {
+    if (measureDiskSpeed && (playbackGrants == null || options.cacheLimitBytes != 0)) {
       _speedMeasure ??= _measureSpeed(budget);
     }
     return budget;
@@ -1236,7 +1663,7 @@ class StreamSourceImpl implements StreamSource {
   Future<void> _measureSpeed(CacheBudget budget) async {
     try {
       final free = budget.fs.freeBytes(cacheDir.path);
-      await _speed.ensure(free: free);
+      _observedDiskSpeed = await _speed.ensure(free: free);
     } on Object catch (error, stack) {
       _logger.warn(
         'Storage: disk speed probe failed',
@@ -1268,6 +1695,41 @@ class StreamSourceImpl implements StreamSource {
     }
   }
 
+  Future<_StoragePlan> _httpPlan(
+    CacheBudget budget,
+    TransportOptions options,
+    HttpPlaybackBudget reservation,
+    int? size,
+  ) async {
+    if (_diskCommitmentsFrozen) {
+      final ring = reservation.migrate(total: size);
+      _logger.info('HTTP grant disk frozen -> using RAM ring=$ring');
+      return _StoragePlan(StorageMode.streaming, 0, ring, true);
+    }
+    final cap = options.cacheLimitBytes;
+    final free = cap == 0 ? null : _measure(() => budget.fs.freeBytes(cacheDir.path));
+    int? own;
+    int? speed;
+    if (free != null && free > reserveBytes) {
+      try {
+        speed = _observedDiskSpeed ?? await _speed.stored();
+        _observedDiskSpeed = speed;
+        if (speed != null) own = await budget.usedBytes();
+      } on Object catch (error, stack) {
+        _logger.warn('Cannot verify disk capacity. Using RAM.', error: error, stack: stack);
+      }
+    }
+    final grant = reservation.plan(total: size, free: free, retained: own, speed: speed, cap: cap);
+    final ring = HttpPlaybackBudget.nativeRing(grant);
+    final window = grant.disk;
+    _logger.info('HTTP grant generation=${grant.generation} reason=${grant.reason} '
+        'ring=$ring inFlight=${HttpPlaybackBudget.flight} disk=$window');
+    if (window == 0) return _StoragePlan(StorageMode.streaming, 0, ring, true);
+    final limit = storageBudget(free: free!, ownUsed: own!, userCapBytes: cap);
+    final mode = size != null && size <= window ? StorageMode.fullFile : StorageMode.window;
+    return _StoragePlan(mode, math.max(limit, window), ring, false, window);
+  }
+
   /// Storage mode and cache limit for a stream that is opening (D2, D3).
   Future<_StoragePlan> _plan(
     CacheBudget budget,
@@ -1286,11 +1748,12 @@ class StreamSourceImpl implements StreamSource {
     final ramBudget = _ramBudget(budget);
     final disk = storageBudget(free: free, ownUsed: own, userCapBytes: cap);
     final speed = await _speed.stored();
+    _observedDiskSpeed = speed;
     final mode = chooseMode(
       disk: disk,
       size: size,
       diskBytesPerSecond: speed,
-      minimal: cap == 0,
+      minimal: cap == 0 || _diskCommitmentsFrozen,
     );
     final limit = mode == StorageMode.streaming ? streamingFloorBytes : disk;
     String gb(num? bytes) =>
@@ -1334,7 +1797,39 @@ class StreamSourceImpl implements StreamSource {
 
   /// A write hit a full disk (torrent file error / aria2 code 9): floor
   /// limit, free what is closed, evict behind the play heads.
-  Future<void> _diskFull(String source) => _storage().diskFull(source);
+  Future<void> _diskFull(String source) {
+    _freezeDiskCommitments();
+    return _storage().diskFull(source);
+  }
+
+  /// Small, path-free probe. No directory walks or files opened for telemetry.
+  Map<String, int?> playbackStorage(SourceSpec spec) {
+    final native = _budget?.fs ?? fs;
+    final path = _openFiles[spec];
+    int? measure(int Function(FsNative) read) {
+      if (native == null) return null;
+      try {
+        return read(native);
+      } on FsNativeException {
+        return null;
+      }
+    }
+
+    final allocated = path == null ? null : measure((f) => f.allocatedBytes(path));
+    return {
+      'totalRam': measure((f) => f.totalRamBytes()),
+      'retained': _budget?.recentUsage,
+      'writeSafe': _observedDiskSpeed == null || allocated == null || allocated <= 0
+          ? null
+          : (_observedDiskSpeed! >= diskSpeedFactor * defaultBytesPerSecond ? 1 : 0),
+      'activeSources': _opens.length,
+      'diskFiles': _openFiles.length,
+      'limit': _budget?.limit,
+      'free': measure((f) => f.freeBytes(cacheDir.path)),
+      'tempFree': measure((f) => f.freeBytes(Directory.systemTemp.path)),
+      'allocated': allocated,
+    };
+  }
 
   /// Bytes the media cache holds now (Settings shows it next to the cap).
   Future<int> cacheUsedBytes() => _budgetObject().usedBytes();
@@ -1342,6 +1837,9 @@ class StreamSourceImpl implements StreamSource {
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
+    playbackGrants?.removePressureListener(_onMemoryPressure);
+    _pressureCallbacks.clear();
+    await _startupExpiry;
     for (final stop in List.of(_seeding.values)) {
       await stop();
     }
@@ -1362,13 +1860,13 @@ class StreamSourceImpl implements StreamSource {
     await _speedMeasure;
     await _server?.close();
     _server = null;
-    await _hlsProxy?.close();
+    await (await _hlsProxy)?.close();
     _hlsProxy = null;
     await _httpBackend?.stop();
     _httpBackend = null;
     _pauseObserver?.unregister();
     _pauseObserver = null;
-    await _saveDhtState();
+    if (playbackGrants == null || _latestOptions?.cacheLimitBytes != 0) await _saveDhtState();
     await _torrentSession?.dispose();
     _torrentSession = null;
   }
@@ -1390,7 +1888,7 @@ class StreamSourceImpl implements StreamSource {
         );
       }
     }
-    await _saveDhtState();
+    if (playbackGrants == null || _latestOptions?.cacheLimitBytes != 0) await _saveDhtState();
   }
 
   Future<void> _saveDhtState() async {
@@ -1586,6 +2084,8 @@ final class _NativeTorrentSourceAdapter
     Future<void> Function()? onDiskFull,
     Future<void> Function()? onMovedToRam,
     Future<void> Function(int stop)? onClosing,
+    bool Function()? pressure,
+    bool Function()? criticalPressure,
   }) => _source.enableCacheLimit(
     budget: budget,
     logger: logger,
@@ -1595,7 +2095,12 @@ final class _NativeTorrentSourceAdapter
     onDiskFull: onDiskFull,
     onMovedToRam: onMovedToRam,
     onClosing: onClosing,
+    pressure: pressure,
+    criticalPressure: criticalPressure,
   );
+
+  void onMemoryPressure(MemoryPressureLevel level) =>
+      _source.onMemoryPressure(level);
 
   /// The torrent lives in memory (from the start, or after a full disk).
   bool get inRam => _source.inRam;

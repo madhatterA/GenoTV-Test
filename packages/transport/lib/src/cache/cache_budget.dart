@@ -67,8 +67,20 @@ class CacheBudget {
     required this.state,
     required this.openNames,
     required this.openKeys,
+    this.metadataDir,
+    this.protectedKeys,
     this.clearPieces = clearResumePieces,
   });
+
+  /// Separate durable folder for `.resume` / `.pack` metadata when supplied;
+  /// falls back to [dir] only when callers omit it.
+  final Directory? metadataDir;
+
+  /// Keys belonging to kept/user downloads that cache eviction & orphan scans
+  /// must never delete.
+  final Set<String> Function()? protectedKeys;
+
+  Directory get _metaDir => metadataDir ?? dir;
 
   /// Edits torrent resume bytes (native; replaced in tests).
   final Uint8List Function(Uint8List resume, List<int> pieces) clearPieces;
@@ -84,6 +96,19 @@ class CacheBudget {
   final List<CacheClient> _clients = <CacheClient>[];
   int limit = 2 * _gib;
   int _roomAtUsed = 0;
+  int? _observedUsed;
+  final _observedAge = Stopwatch();
+
+  /// Piggyback on normal cache scans. Stale data must never fund a new write.
+  int? get recentUsage => _observedAge.elapsed <= const Duration(seconds: 10) ? _observedUsed : null;
+
+  int _recordUsage(int bytes) {
+    _observedUsed = bytes;
+    _observedAge
+      ..reset()
+      ..start();
+    return bytes;
+  }
 
   /// Granularity of eviction for a stream, within [maxBytes].
   int batchFor(int maxBytes) => (limit ~/ 32).clamp(1024 * 1024, maxBytes);
@@ -142,9 +167,9 @@ class CacheBudget {
   }
 
   /// Bytes the cache holds now: open streams plus closed entries.
-  Future<int> usedBytes() async =>
-      (await closedEntries()).fold<int>(0, (sum, e) => sum + e.bytes) +
-      await openUsed;
+  Future<int> usedBytes() async => _recordUsage(
+    (await closedEntries()).fold<int>(0, (sum, e) => sum + e.bytes) + await openUsed,
+  );
 
   /// Tells every open stream the limit changed.
   void reevaluateAll() {
@@ -158,17 +183,26 @@ class CacheBudget {
     if (!await dir.exists()) return const <CacheEntry>[];
     final open = openNames();
     final keys = openKeys();
+    final keptDownloads = protectedKeys?.call() ?? const <String>{};
     final records = state == null
         ? const <DownloadRecord>[]
         : [
             for (final r in await state!.all())
-              if (!keys.contains(r.sourceKey)) r,
+              if (!keys.contains(r.sourceKey) &&
+                  !keptDownloads.contains(r.sourceKey))
+                r,
           ];
     final byName = <String, List<DownloadRecord>>{};
     for (final r in records) {
       final top = r.filePath == null ? null : _top(r.filePath!);
       if (top != null) (byName[top] ??= <DownloadRecord>[]).add(r);
     }
+    final protectedTops = <String>{
+      if (state != null && keptDownloads.isNotEmpty)
+        for (final r in await state!.all())
+          if (keptDownloads.contains(r.sourceKey) && r.filePath != null)
+            ?_top(r.filePath!),
+    };
     final entries = <CacheEntry>[];
     await for (final entity in dir.list(followLinks: false)) {
       final name = entity.uri.pathSegments.lastWhere((s) => s.isNotEmpty);
@@ -178,7 +212,11 @@ class CacheBudget {
           name.endsWith('.partial.aria2') ||
           name.endsWith('.partial.evicted') ||
           name.startsWith('aria2-window-');
-      if (!ours || open.contains(name) || open.contains('$name.aria2')) {
+      if (!ours ||
+          open.contains(name) ||
+          open.contains('$name.aria2') ||
+          protectedTops.contains(name) ||
+          protectedTops.any((top) => name == '$top.aria2' || name == '$top.evicted')) {
         continue;
       }
       // A seek window's folder exists a moment before its job lists it as
@@ -247,9 +285,11 @@ class CacheBudget {
   /// Drops the persisted state of a stream whose files are gone.
   Future<void> forgetRecord(DownloadRecord record) async {
     await _deleteIfPresent(
-      File('${dir.path}/${resumeFileName(record.sourceKey)}'),
+      File('${_metaDir.path}/${resumeFileName(record.sourceKey)}'),
     );
-    await _deleteIfPresent(File('${dir.path}/${packFileName(record.sourceKey)}'));
+    await _deleteIfPresent(
+      File('${_metaDir.path}/${packFileName(record.sourceKey)}'),
+    );
     final repo = state;
     if (repo == null) return;
     // The repository has no torrent-resume delete; empty bytes mean "none".
@@ -257,6 +297,109 @@ class CacheBudget {
       await repo.putTorrentResumeData(record.sourceKey, Uint8List(0));
     }
     await repo.delete(record.sourceKey);
+  }
+
+  /// Evicts all inactive (closed, non-protected) disposable cache entries on
+  /// memory pressure without touching open streams or kept downloads.
+  Future<int> evictInactive() async {
+    var freed = 0;
+    for (final entry in await closedEntries()) {
+      freed += await remove(entry);
+    }
+    return freed;
+  }
+
+  /// Bounded startup scan: reconciles only app-owned orphan cache entries under
+  /// [maxEntries] scanned per startup, sparing protected downloads, local
+  /// library files, account state, and separate resume metadata.
+  Future<({int scanned, int removed, int freedBytes})> reconcileOrphans({
+    int maxEntries = 64,
+    DateTime? now,
+  }) async {
+    if (maxEntries <= 0 || !await dir.exists()) {
+      return (scanned: 0, removed: 0, freedBytes: 0);
+    }
+    final open = openNames();
+    final keys = openKeys();
+    final protected = protectedKeys?.call() ?? const <String>{};
+    final records = state == null
+        ? const <DownloadRecord>[]
+        : await state!.all();
+    final byName = <String, List<DownloadRecord>>{};
+    final protectedTops = <String>{};
+    for (final r in records) {
+      final top = r.filePath == null ? null : _top(r.filePath!);
+      if (top == null) continue;
+      if (protected.contains(r.sourceKey) || keys.contains(r.sourceKey)) {
+        protectedTops.add(top);
+      } else {
+        (byName[top] ??= <DownloadRecord>[]).add(r);
+      }
+    }
+    final cutoff = (now ?? DateTime.now().toUtc()).subtract(cacheRetention);
+    var scanned = 0;
+    var removed = 0;
+    var freed = 0;
+    await for (final entity in dir.list(followLinks: false)) {
+      if (scanned >= maxEntries) break;
+      scanned++;
+      final name = entity.uri.pathSegments.lastWhere((s) => s.isNotEmpty);
+      final mine = byName[name] ?? const <DownloadRecord>[];
+      final appCache =
+          mine.isNotEmpty ||
+          name.endsWith('.partial') ||
+          name.endsWith('.partial.aria2') ||
+          name.endsWith('.partial.evicted') ||
+          name.startsWith('aria2-window-');
+      if (!appCache ||
+          open.contains(name) ||
+          open.contains('$name.aria2') ||
+          protectedTops.contains(name) ||
+          protectedTops.any((t) => name == '$t.aria2' || name == '$t.evicted')) {
+        continue;
+      }
+      if (name.startsWith('aria2-window-') && keys.isNotEmpty) continue;
+      final partial = name.endsWith('.partial.aria2')
+          ? name.substring(0, name.length - '.aria2'.length)
+          : name.endsWith('.partial.evicted')
+          ? name.substring(0, name.length - '.evicted'.length)
+          : null;
+      if (partial != null && await File('${dir.path}/$partial').exists()) {
+        continue;
+      }
+      var shouldRemove = false;
+      DateTime lastUsed;
+      try {
+        lastUsed = mine.isEmpty
+            ? (await entity.stat()).modified.toUtc()
+            : mine
+                  .map((r) => r.lastUsedAt)
+                  .reduce((a, b) => a.isAfter(b) ? a : b);
+      } on PathNotFoundException {
+        continue;
+      }
+      if (name.startsWith('aria2-window-') || partial != null) {
+        // Staging windows and dangling sidecars left after a crash are always orphans.
+        shouldRemove = true;
+      } else if (lastUsed.isBefore(cutoff)) {
+        shouldRemove = true;
+      }
+      if (!shouldRemove) continue;
+      try {
+        var bytes = await _bytes(entity);
+        if (name.endsWith('.partial')) {
+          for (final side in ['$name.aria2', '$name.evicted']) {
+            final sideFile = File('${dir.path}/$side');
+            if (await sideFile.exists()) bytes += await _allocated(sideFile.path);
+          }
+        }
+        freed += await remove(CacheEntry(entity, mine, lastUsed, bytes));
+        removed++;
+      } on PathNotFoundException {
+        continue;
+      }
+    }
+    return (scanned: scanned, removed: removed, freedBytes: freed);
   }
 
   /// Deletes what a closed stream stored under [sourceKey] (its entry through [remove], plus its record when
@@ -297,7 +440,7 @@ class CacheBudget {
     }
   }
 
-  File _packFile(String key) => File('${dir.path}/${packFileName(key)}');
+  File _packFile(String key) => File('${_metaDir.path}/${packFileName(key)}');
 
   /// The pack record of [key], or null.
   Future<PackInfo?> readPack(String key) async {
@@ -311,7 +454,7 @@ class CacheBudget {
 
   /// Records where playback of a closing stream stopped.
   Future<void> writePack(PackInfo pack) async {
-    await dir.create(recursive: true);
+    await _metaDir.create(recursive: true);
     final file = _packFile(pack.key);
     final tmp = File('${file.path}.tmp');
     await tmp.writeAsString(pack.toJson(), flush: true);
@@ -329,7 +472,8 @@ class CacheBudget {
     }
     _roomAtUsed = used;
     final entries = await closedEntries();
-    var excess = entries.fold<int>(0, (sum, e) => sum + e.bytes) + used - limit;
+    final held = _recordUsage(entries.fold<int>(0, (sum, e) => sum + e.bytes) + used);
+    var excess = held - limit;
     if (excess <= 0) return;
     final orphans = <CacheEntry>[];
     final finished = <CacheEntry>[];
@@ -454,7 +598,7 @@ class CacheBudget {
       return false;
     }
     Uint8List? resume = await state?.torrentResumeData(record.sourceKey);
-    final sidecar = File('${dir.path}/${resumeFileName(record.sourceKey)}');
+    final sidecar = File('${_metaDir.path}/${resumeFileName(record.sourceKey)}');
     if (resume == null || resume.isEmpty) {
       resume = await sidecar.exists() ? await sidecar.readAsBytes() : null;
     }
@@ -474,6 +618,7 @@ class CacheBudget {
     if (drop.isEmpty) return true;
     final trimmed = clearPieces(resume, drop);
     await state?.putTorrentResumeData(record.sourceKey, trimmed);
+    await _metaDir.create(recursive: true);
     final tmp = File('${sidecar.path}.pack.tmp');
     await tmp.writeAsBytes(trimmed, flush: true);
     await tmp.rename(sidecar.path);

@@ -22,9 +22,7 @@ class MovieJavanProvider implements SourceProvider {
     File? sessionFile,
     Uri? host,
     this.domain,
-  }) : sessionFile =
-           sessionFile ??
-           defaultSessionFile('moviejavan'),
+  }) : sessionFile = sessionFile ?? defaultSessionFile('moviejavan'),
        _api = (host ?? Uri.parse('http://cdntmp.dnstmp10.q5eapp.ir')).replace(
          path: '/playstore/api',
        );
@@ -293,10 +291,26 @@ class MovieJavanProvider implements SourceProvider {
     },
   );
 
-  List<SourceSpec> _movieSources(Map<String, dynamic> detail) => [
-    for (final raw in _list(detail['videos']))
-      ?_spec(_map(raw)['file_url'], _map(raw)['label'], _map(raw)['file_size']),
-  ];
+  List<SourceSpec> _movieSources(Map<String, dynamic> detail) {
+    final specs = <SourceSpec>[
+      for (final raw in _list(detail['videos']))
+        ?_spec(
+          _map(raw)['file_url'],
+          _map(raw)['label'],
+          _map(raw)['file_size'],
+        ),
+      if (detail['enable_download']?.toString() == '1')
+        for (final raw in _list(detail['download_links']))
+          ?_spec(
+            _map(raw)['download_url'],
+            _map(raw)['label'],
+            _map(raw)['file_size'],
+            resolution: _map(raw)['resolution'],
+          ),
+    ];
+    final seen = <Uri>{};
+    return specs.where((spec) => seen.add(spec.uri)).toList();
+  }
 
   List<SourceSpec> _episodeSources(
     MediaItem item,
@@ -326,9 +340,15 @@ class MovieJavanProvider implements SourceProvider {
   }
 
   /// Teasers have no quality in their label and are skipped.
-  SourceSpec? _spec(Object? url, Object? label, Object? sizeMb) {
+  SourceSpec? _spec(
+    Object? url,
+    Object? label,
+    Object? sizeMb, {
+    Object? resolution,
+  }) {
     final uri = Uri.tryParse(url?.toString() ?? '');
-    final quality = parseQuality(label?.toString());
+    final quality =
+        parseQuality(label?.toString()) ?? parseQuality(resolution?.toString());
     if (uri == null || !uri.scheme.startsWith('http') || quality == null) {
       return null;
     }

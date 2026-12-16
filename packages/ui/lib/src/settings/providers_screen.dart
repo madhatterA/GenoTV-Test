@@ -33,6 +33,9 @@ enum UiProviderLogin {
   /// Username and password.
   credentials,
 
+  /// Username, password, and a user-entered CAPTCHA.
+  captcha,
+
   /// A single personal API key.
   apiKey,
 
@@ -81,6 +84,7 @@ class UiQrLogin {
     required this.url,
     this.expiresIn = const Duration(minutes: 5),
     this.pollEvery = const Duration(seconds: 3),
+    this.onCancel,
   });
 
   final String code;
@@ -89,6 +93,7 @@ class UiQrLogin {
   /// How long the code is polled before it counts as expired (the viewer can ask for a new one).
   final Duration expiresIn;
   final Duration pollEvery;
+  final VoidCallback? onCancel;
 }
 
 /// Settings → Providers: every provider, free ones first with a Free tag;
@@ -97,6 +102,8 @@ class ProvidersScreen extends StatefulWidget {
   const ProvidersScreen({
     required this.load,
     required this.onCredentials,
+    this.onStartCaptcha,
+    this.onSubmitCaptcha,
     required this.onStartQr,
     required this.onPollQr,
     required this.onLogout,
@@ -116,6 +123,14 @@ class ProvidersScreen extends StatefulWidget {
   /// Returns an error message, or null when signed in.
   final Future<String?> Function(String id, String user, String password)
   onCredentials;
+  final Future<Uint8List> Function(String id)? onStartCaptcha;
+  final Future<String?> Function(
+    String id,
+    String user,
+    String password,
+    String captcha,
+  )?
+  onSubmitCaptcha;
   final Future<UiQrLogin> Function(String id) onStartQr;
 
   /// True once the code was approved and the session saved.
@@ -140,27 +155,52 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
     _accounts = widget.load();
   });
 
+  /// Effective login flow for an account; enforces QR-only sign-in for DigiMoviez.
+  static UiProviderLogin _effectiveLogin(UiProviderAccount account) =>
+      account.id == 'digimoviez' && account.login == UiProviderLogin.credentials
+      ? UiProviderLogin.qr
+      : account.login;
+
   Future<void> _login(UiProviderAccount account) async {
-    final done = account.login == UiProviderLogin.qr
-        ? await showAppDialog<bool>(
-            context: context,
-            builder: (_) => _QrDialog(
-              name: account.name,
-              start: () => widget.onStartQr(account.id),
-              poll: (login) => widget.onPollQr(account.id, login),
-              onCopy: widget.copyLink ?? (text) => Clipboard.setData(ClipboardData(text: text)),
-              onOpen: widget.buyAsQr ? null : widget.onBuy,
-            ),
-          )
-        : await showAppDialog<bool>(
-            context: context,
-            builder: (_) => _CredentialsDialog(
-              name: account.name,
-              keyOnly: account.login == UiProviderLogin.apiKey,
-              submit: (user, password) =>
-                  widget.onCredentials(account.id, user, password),
-            ),
-          );
+    final bool? done;
+    final login = _effectiveLogin(account);
+    if (login == UiProviderLogin.qr) {
+      done = await showAppDialog<bool>(
+        context: context,
+        builder: (_) => _QrDialog(
+          name: account.name,
+          start: () => widget.onStartQr(account.id),
+          poll: (qr) => widget.onPollQr(account.id, qr),
+          onCopy:
+              widget.copyLink ??
+              (text) => Clipboard.setData(ClipboardData(text: text)),
+          onOpen: widget.buyAsQr ? null : widget.onBuy,
+        ),
+      );
+    } else if (login == UiProviderLogin.captcha) {
+      final start = widget.onStartCaptcha;
+      final submit = widget.onSubmitCaptcha;
+      if (start == null || submit == null) return;
+      done = await showAppDialog<bool>(
+        context: context,
+        builder: (_) => _Film2MediaLoginDialog(
+          name: account.name,
+          start: () => start(account.id),
+          submit: (user, password, captcha) =>
+              submit(account.id, user, password, captcha),
+        ),
+      );
+    } else {
+      done = await showAppDialog<bool>(
+        context: context,
+        builder: (_) => _CredentialsDialog(
+          name: account.name,
+          keyOnly: login == UiProviderLogin.apiKey,
+          submit: (user, password) =>
+              widget.onCredentials(account.id, user, password),
+        ),
+      );
+    }
     if (done == true && mounted) _reload();
   }
 
@@ -302,7 +342,8 @@ class _ProviderCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final tokens = RivuletTokens.of(context);
     final styles = tokens.typeStyles;
-    final status = switch (account.login) {
+    final login = _ProvidersScreenState._effectiveLogin(account);
+    final status = switch (login) {
       UiProviderLogin.none => AppStrings.of(context).providers_noAccount,
       UiProviderLogin.unavailable => AppStrings.of(
         context,
@@ -365,9 +406,16 @@ class _ProviderCard extends StatelessWidget {
               spacing: RivuletSpacing.s8,
               runSpacing: RivuletSpacing.s8,
               children: <Widget>[
-                if (account.login == UiProviderLogin.credentials ||
-                    account.login == UiProviderLogin.apiKey ||
-                    account.login == UiProviderLogin.qr)
+                if (login == UiProviderLogin.apiKey)
+                  AppChip(
+                    key: ValueKey<String>('provider-login-${account.id}'),
+                    icon: PhosphorIconsRegular.key,
+                    label: AppStrings.of(context).providers_changeApiKey,
+                    onActivate: onLogin,
+                  )
+                else if (login == UiProviderLogin.credentials ||
+                    login == UiProviderLogin.captcha ||
+                    login == UiProviderLogin.qr)
                   account.loggedIn
                       ? AppChip(
                           key: ValueKey<String>(
@@ -379,10 +427,10 @@ class _ProviderCard extends StatelessWidget {
                         )
                       : AppChip(
                           key: ValueKey<String>('provider-login-${account.id}'),
-                          icon: account.login == UiProviderLogin.qr
+                          icon: login == UiProviderLogin.qr
                               ? PhosphorIconsRegular.qrCode
                               : PhosphorIconsRegular.signIn,
-                          label: account.login == UiProviderLogin.qr
+                          label: login == UiProviderLogin.qr
                               ? AppStrings.of(context).providers_signInQr
                               : AppStrings.of(context).providers_signIn,
                           onActivate: onLogin,
@@ -530,6 +578,176 @@ class _CredentialsDialogState extends State<_CredentialsDialog> {
   }
 }
 
+class _Film2MediaLoginDialog extends StatefulWidget {
+  const _Film2MediaLoginDialog({
+    required this.name,
+    required this.start,
+    required this.submit,
+  });
+
+  final String name;
+  final Future<Uint8List> Function() start;
+  final Future<String?> Function(String user, String password, String captcha)
+  submit;
+
+  @override
+  State<_Film2MediaLoginDialog> createState() => _Film2MediaLoginDialogState();
+}
+
+class _Film2MediaLoginDialogState extends State<_Film2MediaLoginDialog> {
+  final _user = TextEditingController();
+  final _password = TextEditingController();
+  final _captcha = TextEditingController();
+  Uint8List? _image;
+  String? _error;
+  bool _loadingImage = false;
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _refresh();
+  }
+
+  @override
+  void dispose() {
+    _user.dispose();
+    _password.dispose();
+    _captcha.dispose();
+    super.dispose();
+  }
+
+  Future<void> _refresh({String? previousError}) async {
+    if (!mounted || _loadingImage) return;
+    setState(() {
+      _loadingImage = true;
+      _image = null;
+      _error = previousError;
+      _captcha.clear();
+    });
+    try {
+      final image = await widget.start();
+      if (mounted) setState(() => _image = image);
+    } on Object {
+      if (mounted) {
+        setState(() => _error = 'Could not load CAPTCHA. Try again.');
+      }
+    } finally {
+      if (mounted) setState(() => _loadingImage = false);
+    }
+  }
+
+  Future<void> _submit() async {
+    if (_busy || _loadingImage || _image == null) return;
+    if (_user.text.trim().isEmpty ||
+        _password.text.isEmpty ||
+        _captcha.text.trim().isEmpty) {
+      setState(() => _error = 'Enter your username, password, and CAPTCHA.');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    String? error;
+    try {
+      error = await widget.submit(
+        _user.text.trim(),
+        _password.text,
+        _captcha.text.trim(),
+      );
+    } on Object {
+      error = 'Sign-in failed. Refresh the CAPTCHA and try again.';
+    }
+    if (!mounted) return;
+    if (error == null) {
+      Navigator.pop(context, true);
+    } else {
+      setState(() {
+        _busy = false;
+      });
+      await _refresh(previousError: error);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final strings = AppStrings.of(context);
+    final styles = RivuletTokens.of(context).typeStyles;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        AppText(strings.providers_signInTo(widget.name), style: styles.title),
+        const SizedBox(height: RivuletSpacing.s16),
+        AppTextField(
+          key: const ValueKey<String>('film2media-user'),
+          controller: _user,
+          hint: strings.providers_username,
+          icon: PhosphorIconsRegular.user,
+          autofocus: true,
+        ),
+        const SizedBox(height: RivuletSpacing.s12),
+        AppTextField(
+          key: const ValueKey<String>('film2media-password'),
+          controller: _password,
+          hint: strings.providers_password,
+          icon: PhosphorIconsRegular.lock,
+          obscureText: true,
+        ),
+        const SizedBox(height: RivuletSpacing.s16),
+        AppText(strings.providers_captcha, style: styles.label),
+        const SizedBox(height: RivuletSpacing.s8),
+        SizedBox(
+          height: 72,
+          child: Center(
+            child: _loadingImage
+                ? const OrbLoader.small()
+                : _image == null
+                ? AppText(_error ?? '')
+                : Image.memory(_image!, fit: BoxFit.contain),
+          ),
+        ),
+        Align(
+          alignment: Alignment.centerRight,
+          child: AppButton.secondary(
+            label: strings.providers_refreshCaptcha,
+            onActivate: _loadingImage || _busy ? null : _refresh,
+          ),
+        ),
+        AppTextField(
+          key: const ValueKey<String>('film2media-captcha'),
+          controller: _captcha,
+          hint: strings.providers_captcha,
+          icon: PhosphorIconsRegular.shieldCheck,
+          errorText: _error,
+          onSubmitted: (_) => _submit(),
+        ),
+        const SizedBox(height: RivuletSpacing.s16),
+        Wrap(
+          alignment: WrapAlignment.end,
+          spacing: RivuletSpacing.s8,
+          children: [
+            AppButton.secondary(
+              label: strings.common_cancel,
+              onActivate: () => Navigator.pop(context, false),
+            ),
+            AppButton.primary(
+              key: const ValueKey<String>('film2media-submit'),
+              label: _busy
+                  ? strings.providers_signingIn
+                  : strings.providers_signIn,
+              onActivate: _busy || _loadingImage || _image == null
+                  ? null
+                  : _submit,
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
 class _QrDialog extends StatefulWidget {
   const _QrDialog({
     required this.name,
@@ -556,6 +774,7 @@ class _QrDialogState extends State<_QrDialog> with WidgetsBindingObserver {
   String? _error;
   Timer? _timer;
   bool _polling = false;
+  bool _dismissed = false;
   DateTime? _deadline;
   int _failures = 0;
 
@@ -578,6 +797,7 @@ class _QrDialogState extends State<_QrDialog> with WidgetsBindingObserver {
 
   Future<void> _begin() async {
     _timer?.cancel();
+    _login?.onCancel?.call();
     setState(() {
       _login = null;
       _error = null;
@@ -585,7 +805,10 @@ class _QrDialogState extends State<_QrDialog> with WidgetsBindingObserver {
     _failures = 0;
     try {
       final login = await widget.start();
-      if (!mounted) return;
+      if (!mounted || _dismissed) {
+        login.onCancel?.call();
+        return;
+      }
       setState(() => _login = login);
       _deadline = DateTime.now().add(login.expiresIn);
       _timer = Timer.periodic(login.pollEvery, (_) => unawaited(_pollOnce()));
@@ -597,7 +820,14 @@ class _QrDialogState extends State<_QrDialog> with WidgetsBindingObserver {
   Future<void> _pollOnce() async {
     final login = _login;
     final deadline = _deadline;
-    if (_polling || !mounted || login == null || deadline == null || _error != null) return;
+    if (_polling ||
+        !mounted ||
+        login == null ||
+        deadline == null ||
+        _error != null ||
+        _dismissed) {
+      return;
+    }
     if (DateTime.now().isAfter(deadline)) {
       _timer?.cancel();
       setState(() => _error = AppStrings.of(context).providers_codeExpired);
@@ -606,14 +836,17 @@ class _QrDialogState extends State<_QrDialog> with WidgetsBindingObserver {
     _polling = true;
     try {
       final done = await widget.poll(login);
+      if (_dismissed || !identical(login, _login)) return;
       _failures = 0;
       if (done && mounted) {
         _timer?.cancel();
         Navigator.pop(context, true);
       }
     } on Object catch (error) {
+      if (_dismissed || !identical(login, _login)) return;
       // A clear sign-in failure from the provider is final; only transient errors are retried.
-      final definitive = error is ProviderFailure && error.code == 'provider.auth_required';
+      final definitive =
+          error is ProviderFailure && error.code == 'provider.auth_required';
       if (definitive || ++_failures >= _maxFailures) {
         _timer?.cancel();
         if (mounted) setState(() => _error = _errorText(error));
@@ -627,15 +860,29 @@ class _QrDialogState extends State<_QrDialog> with WidgetsBindingObserver {
   static String _errorText(Object error) =>
       error is ProviderFailure ? error.message : '$error';
 
+  void _dismiss({bool approved = false}) {
+    if (_dismissed) return;
+    _dismissed = true;
+    _timer?.cancel();
+    if (!approved) _login?.onCancel?.call();
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _timer?.cancel();
+    _dismiss();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => PopScope<bool>(
+    onPopInvokedWithResult: (popped, result) {
+      if (popped) _dismiss(approved: result == true);
+    },
+    child: _content(context),
+  );
+
+  Widget _content(BuildContext context) {
     final tokens = RivuletTokens.of(context);
     final styles = tokens.typeStyles;
     final login = _login;
@@ -685,7 +932,11 @@ class _QrDialogState extends State<_QrDialog> with WidgetsBindingObserver {
                   final strings = AppStrings.of(context);
                   await widget.onCopy(login.url.toString());
                   if (context.mounted) {
-                    showAppToast(context, PhosphorIconsRegular.copy, strings.providers_linkCopied);
+                    showAppToast(
+                      context,
+                      PhosphorIconsRegular.copy,
+                      strings.providers_linkCopied,
+                    );
                   }
                 },
               ),

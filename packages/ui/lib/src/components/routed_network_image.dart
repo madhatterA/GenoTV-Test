@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data' show BytesBuilder;
 import 'dart:ui' as ui;
 
 import 'package:core/core.dart';
@@ -58,7 +59,9 @@ class RoutedNetworkImage extends ImageProvider<RoutedNetworkImage> {
     Object? last;
     for (final route in orderedRoutes(routes, imgTarget, imageRoutes)) {
       final uri = imageRouteUri(route, path);
+      final watch = Stopwatch()..start();
       HttpClientRequest? request;
+      StreamIterator<List<int>>? body;
       var abandoned = false;
       Future<List<int>> fetch() async {
         final opened = await client.getUrl(uri);
@@ -68,26 +71,62 @@ class RoutedNetworkImage extends ImageProvider<RoutedNetworkImage> {
           throw TimeoutException('image route timed out');
         }
         final response = await opened.close();
-        if (response.statusCode != 200 ||
+        if (abandoned ||
+            response.statusCode != 200 ||
             response.headers.contentType?.primaryType != 'image') {
-          await response.drain<void>();
-          throw HttpException('Invalid image response', uri: uri);
+          await response.listen(null).cancel();
+          throw const HttpException('Invalid image response');
         }
-        final bytes = await consolidateHttpClientResponseBytes(response);
-        if (bytes.isEmpty)
-          throw HttpException('Empty image response', uri: uri);
-        return bytes;
+        // abort() only affects the request before headers arrive. Cancel
+        // the response subscription too so a stalled body frees its slot.
+        final chunks = StreamIterator<List<int>>(response);
+        body = chunks;
+        final bytes = BytesBuilder(copy: false);
+        while (await chunks.moveNext()) {
+          bytes.add(chunks.current);
+        }
+        if (bytes.isEmpty) {
+          throw const HttpException('Empty image response');
+        }
+        return bytes.takeBytes();
       }
 
       final pending = fetch();
       try {
-        final bytes = await pending.timeout(imageRouteAttemptTimeout);
-        routes.confirm(imgTarget, route);
+        final bytes = await pending.timeout(
+          fetchTimeout < imageRouteAttemptTimeout
+              ? fetchTimeout
+              : imageRouteAttemptTimeout,
+        );
+        routes.confirm(imgTarget, route, ms: watch.elapsedMilliseconds);
         return bytes;
       } on Object catch (error) {
         abandoned = true;
         request?.abort();
         pending.ignore();
+        final reading = body;
+        if (reading != null) {
+          unawaited(
+            reading.cancel().catchError((Object error) {
+              _log?.debug(
+                'Artwork body cancellation failed',
+                data: error.runtimeType.toString(),
+              );
+            }),
+          );
+        }
+        _log?.debug(
+          'Artwork route failed',
+          data: {
+            'ms': watch.elapsedMilliseconds,
+            'type': error.runtimeType.toString(),
+            'phase': reading != null
+                ? 'body'
+                : request == null
+                ? 'connection'
+                : 'headers',
+          },
+        );
         if (table != null || _routeFailed == null) {
           routes.markFailed(imgTarget, route);
         } else {
@@ -311,8 +350,9 @@ class RoutedNetworkImage extends ImageProvider<RoutedNetworkImage> {
     }
     InputTiming.posterDone(requested.elapsedMilliseconds, bytes: bytes.length);
     final data = Uint8List.fromList(bytes);
+    final codec = await decode(await ui.ImmutableBuffer.fromUint8List(data));
     unawaited(_writeDisk(url, data));
-    return decode(await ui.ImmutableBuffer.fromUint8List(data));
+    return codec;
   }
 
   @override

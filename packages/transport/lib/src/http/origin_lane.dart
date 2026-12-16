@@ -45,6 +45,24 @@ bool isConnectionClosed(Object error) =>
           caseSensitive: false,
         ).hasMatch(error.message + (error.osError?.message ?? '')));
 
+/// True when an HTTP status code represents a permanent authorization/access failure.
+bool isPermanentAuthStatus(int status) =>
+    status == HttpStatus.unauthorized || status == HttpStatus.forbidden;
+
+/// True when an error/message represents a permanent HTTP 401/403 authorization failure.
+bool isPermanentAuthCause(Object? cause) {
+  if (cause == null) return false;
+  final text = cause.toString().toLowerCase();
+  return text.contains('returned 401') ||
+      text.contains('returned 403') ||
+      text.contains('http error 401') ||
+      text.contains('http error 403') ||
+      text.contains('status 401') ||
+      text.contains('status 403') ||
+      text.contains('401 unauthorized') ||
+      text.contains('403 forbidden');
+}
+
 /// Order in which waiting reads are served (lower first): the bytes the player waits for right now, the
 /// open sequence, read-ahead after the play head, the far tail prefetch.
 abstract final class LanePriority {
@@ -124,6 +142,17 @@ class _Read {
   late final StreamController<List<int>> out;
   final Completer<OriginAnswer> answer = Completer<OriginAnswer>();
   bool cancelled = false;
+  void Function()? interrupt;
+
+  // Explicit watchdog cancellation differs from a routine seek, which
+  // drains the current piece to keep the healthy connection reusable.
+  void abort() {
+    cancelled = true;
+    _wake();
+    interrupt?.call();
+    if (!out.isClosed) unawaited(out.close());
+  }
+
   int redirects = 0;
   Completer<void>? _resumed;
 
@@ -236,6 +265,7 @@ final class OriginLane {
   /// Reads bytes [start]..[endInclusive] of [uri] as a stream of chunks, in pieces of the lane's choosing.
   /// [priority] is asked again before each piece with the next byte to fetch. Cancel the subscription to
   /// drop the read: a ranged piece already on the wire is finished (and discarded), not aborted.
+  /// Explicit [abort] interrupts the active socket on a watchdog restart or teardown.
   /// [single] ends the read after its first piece, whatever the server returned (the probe).
   static Stream<List<int>> read(
     Uri uri, {
@@ -250,6 +280,7 @@ final class OriginLane {
     bool single = false,
     AppLogger? logger,
     void Function(OriginAnswer)? onAnswer,
+    RequestCancelToken? abort,
   }) {
     final target = _resolved[uri.toString()] ?? uri;
     final read = _Read(
@@ -265,10 +296,15 @@ final class OriginLane {
       what: what,
       single: single,
     );
-    if (onAnswer != null)
+    if (onAnswer != null) {
       read.answer.future.then(onAnswer, onError: (Object _) {});
+    }
     // An unlistened answer future must not report its failure as unhandled.
     read.answer.future.ignore();
+    if (abort != null) {
+      final unregister = abort.onCancel(read.abort);
+      unawaited(read.out.done.then((_) => unregister()));
+    }
     forServer(target, options, logger)._enqueue(read);
     return read.out.stream;
   }
@@ -339,7 +375,13 @@ final class OriginLane {
         _inFlight = 1;
         var handedOver = false;
         try {
-          handedOver = await _piece(read);
+          final interrupt = _reset;
+          read.interrupt = interrupt;
+          try {
+            handedOver = await _piece(read);
+          } finally {
+            if (identical(read.interrupt, interrupt)) read.interrupt = null;
+          }
         } catch (error, stack) {
           _inFlight = 0;
           if (!read.answer.isCompleted) read.answer.completeError(error, stack);
@@ -402,7 +444,9 @@ final class OriginLane {
           cause: 'origin did not answer within ${_seconds(read.answerTimeout)}',
         );
       } catch (error, stack) {
-        if (attempt == 1 && isConnectionClosed(error)) continue;
+        if (!read.cancelled && attempt == 1 && isConnectionClosed(error)) {
+          continue;
+        }
         throw TransportFailure.httpUnreachable(
           cause: isConnectionClosed(error)
               ? 'the server closed the connection ($error)'
@@ -513,7 +557,9 @@ final class OriginLane {
   /// Passes one whole response (status 200, or 206 when a range was asked) on to [read], to its end.
   Future<bool> _whole(_Read read, HttpClientResponse response) async {
     final status = response.statusCode;
-    final wanted = read.range == null ? HttpStatus.ok : HttpStatus.partialContent;
+    final wanted = read.range == null
+        ? HttpStatus.ok
+        : HttpStatus.partialContent;
     if (status != wanted) {
       await response.drain<void>();
       throw TransportFailure.httpUnreachable(
@@ -544,7 +590,9 @@ final class OriginLane {
         if (read.cancelled) {
           // Dropped (a seek): with a lot still to come, leave the loop; cancelling the response closes this
           // connection and the next read opens a new one (under a second) instead of downloading unwanted bytes.
-          final left = response.contentLength < 0 ? 0 : response.contentLength - received;
+          final left = response.contentLength < 0
+              ? 0
+              : response.contentLength - received;
           if (left > abortRemainder) return false;
           continue;
         }
@@ -578,8 +626,9 @@ final class OriginLane {
     if (cap <= 0) return;
     final now = _clock.elapsedMicroseconds;
     _paceFree = math.max(_paceFree, now) + bytes * 1000000 ~/ cap;
-    if (_paceFree > now)
+    if (_paceFree > now) {
       await Future<void>.delayed(Duration(microseconds: _paceFree - now));
+    }
   }
 
   static String _seconds(Duration d) => d.inMilliseconds % 1000 == 0

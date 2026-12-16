@@ -317,7 +317,7 @@ class AppStringsEn extends AppStrings {
   String get sort_popularity => 'Popularity';
 
   @override
-  String get sort_rating => 'Rating';
+  String get sort_rating => 'TMDB rating';
 
   @override
   String get sort_releaseDate => 'Release date';
@@ -1599,6 +1599,9 @@ class AppStringsEn extends AppStrings {
   String get providers_signIn => 'Sign in';
 
   @override
+  String get providers_changeApiKey => 'Change API Key';
+
+  @override
   String get providers_login => 'Log in';
 
   @override
@@ -1618,6 +1621,12 @@ class AppStringsEn extends AppStrings {
 
   @override
   String get providers_password => 'Password';
+
+  @override
+  String get providers_captcha => 'CAPTCHA';
+
+  @override
+  String get providers_refreshCaptcha => 'Refresh CAPTCHA';
 
   @override
   String get providers_signingIn => 'Signing in…';

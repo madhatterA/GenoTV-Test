@@ -5,6 +5,8 @@ import 'package:contracts/contracts.dart';
 import 'package:core/core.dart';
 
 import 'cache_budget.dart';
+import 'http_playback_budget.dart';
+import 'http_read_window.dart';
 import 'range_ops.dart';
 
 /// Limits of a stream that lives in memory: no disk budget applies, the
@@ -33,15 +35,23 @@ class CacheGovernor implements CacheClient {
     required this.limitAhead,
     required this._logger,
     RamLimits? ram,
+    this.diskWindow,
+    this.httpWindow,
     this.onClosing,
+    this.pressure,
+    this.criticalPressure,
   }) : _ram = ram {
     // A stream in memory is not part of the disk budget.
     if (ram == null) budget.register(this);
   }
 
   final CacheBudget budget;
+  final int? diskWindow;
+  final HttpReadWindow? httpWindow;
   final int? Function() totalBytes;
   final RangeSet Function() available;
+  final bool Function()? pressure;
+  final bool Function()? criticalPressure;
 
   /// Everything that may hold disk bytes, when that is more than [available]
   /// (a torrent also writes pieces it has not completed). Defaults to
@@ -79,16 +89,22 @@ class CacheGovernor implements CacheClient {
     measuredUsed = used;
     evictBatchBytes = evictBatch;
     _snapshot = null;
+    _rerun = false;
+    _anchor = _head;
+    _anchorSustained = false;
   }
 
-  int get _limit => _ram?.limit ?? budget.limit;
-  int get _backWindow => _ram?.backWindow ?? budget.backWindow;
+  int get _limit => _ram?.limit ?? math.min(budget.limit, diskWindow ?? budget.limit);
+  int get _backWindow => _ram?.backWindow ?? _limit ~/ 4;
 
   /// Bytes the stream may download ahead of the play head (a file that fits
   /// the limit is fetched whole).
   Future<int> aheadFor(int? total) async {
     final ram = _ram;
-    if (ram == null) return budget.aheadFor(this, total: total);
+    if (ram == null) {
+      final shared = await budget.aheadFor(this, total: total);
+      return diskWindow == null ? shared : math.min(shared, httpWindowAhead(_limit, total));
+    }
     if (total != null && total <= ram.limit) return total;
     return math.max(0, ram.limit - ram.backWindow - evictBatchBytes);
   }
@@ -151,7 +167,10 @@ class CacheGovernor implements CacheClient {
   void readAt(Object reader, int position) {
     final start = _readers[reader]?.start ?? position;
     _readers[reader] = (start: start, pos: position);
-    if (position - start >= _primaryAfter) _head = position;
+    if (position - start >= _primaryAfter) {
+      _head = position;
+      httpWindow?.read(position);
+    }
     // Sustained reading (not an index probe at the file end) is real playback.
     if (position - start >= _readerAhead) {
       _anchor = position;
@@ -165,6 +184,12 @@ class CacheGovernor implements CacheClient {
   /// Playback moved to [offset] (control-plane seek).
   Future<void> seekTo(int offset) async {
     _head = offset;
+    if (httpWindow != null && inRam) {
+      // The old anchor must not pin an abandoned seek window. Readers
+      // still using that position keep their own pins.
+      _anchor = offset;
+      _anchorSustained = false;
+    }
     _schedule();
     await _inflight;
   }
@@ -207,21 +232,43 @@ class CacheGovernor implements CacheClient {
     }
   }
 
+  RangeSet _chunks(RangeSet ranges, {required bool expand}) {
+    final chunk = evictBatchBytes;
+    final extra = chunk - 1;
+    var result = RangeSet.empty();
+    for (final range in ranges.ranges) {
+      final start = (range.start + (expand ? 0 : extra)) ~/ chunk * chunk;
+      final end = (range.endInclusive + 1 + (expand ? extra : 0)) ~/ chunk * chunk;
+      if (end > start) result = result.add(ByteRange(start, end - 1));
+    }
+    return result;
+  }
+
   Future<void> _evaluate() async {
     final total = totalBytes();
     if (total == null || total <= 0) return;
     _sinceEvaluation.reset();
-    final snapshot = _snapshot = (occupied ?? available)();
-    final ahead = await aheadFor(total);
+    final underPressure = pressure?.call() ?? false;
+    final critical = criticalPressure?.call() ?? false;
+    final effectivePressure = underPressure || critical;
+    final held = _snapshot = (occupied ?? available)();
+    final wholeChunks = inRam && httpWindow != null;
+    final snapshot = wholeChunks ? _chunks(held, expand: true) : held;
+    final capacity = critical ? 0 : await aheadFor(total);
     final head = _head;
-    if (ahead >= total) {
+    final ahead = critical
+        ? 0
+        : capacity >= total
+        ? capacity
+        : httpWindow?.ahead(head, capacity, disk: !inRam) ?? capacity;
+    if (!effectivePressure && ahead >= total) {
       // The whole file fits: download it all, evict nothing.
       _snapshot = null;
       if (_ram == null) await budget.makeRoom();
       await limitAhead(head, ahead);
       return;
     }
-    if (!_warnedOverCap) {
+    if (ahead < total && !_warnedOverCap) {
       _warnedOverCap = true;
       _logger.warn(
         'Playing item ($total bytes) is larger than the cache limit '
@@ -233,13 +280,39 @@ class CacheGovernor implements CacheClient {
       (head + math.max(1, ahead) - 1).clamp(0, total - 1).toInt(),
     );
     final projectedUsed =
-        (_ram == null ? await budget.openUsed - await usedBytes : 0) +
+        (_ram == null && diskWindow == null ? await budget.openUsed - await usedBytes : 0) +
         rangesLength(snapshot.add(futureWindow));
-    final keepStart = math.max(0, head - _backWindow);
+    // Always trim rewind before forward bytes when memory pressure is active.
+    final history = effectivePressure
+        ? 0
+        : httpWindow?.history(
+            math.max(0, _limit - evictBatchBytes),
+            _backWindow,
+            ahead,
+          );
+    final keepStart = math.max(0, head - (history ?? _backWindow));
     var outside = subtractRange(
       snapshot,
-      ByteRange(keepStart, math.max(keepStart, head + ahead - 1)),
+      ahead > 0
+          ? ByteRange(keepStart, math.max(keepStart, head + ahead - 1))
+          : ByteRange(
+              keepStart,
+              (head + _limit - 1).clamp(keepStart, total - 1),
+            ),
     );
+    if (effectivePressure) {
+      // Explicitly reclaim rewind bytes behind [head] before considering forward bytes.
+      final behindEnd = head - 1;
+      if (behindEnd >= 0) {
+        final rewindOnly = subtractRange(
+          snapshot,
+          ByteRange(head, total - 1),
+        );
+        for (final range in rewindOnly.ranges) {
+          outside = outside.add(range);
+        }
+      }
+    }
     for (final reader in _readers.values) {
       outside = subtractRange(
         outside,
@@ -258,12 +331,17 @@ class CacheGovernor implements CacheClient {
     );
     // The ends of the file hold the container index: never evicted, or every index read refetches it.
     // (A tiny limit pins proportionally less, so the pins can never exceed it.)
-    final pinned = math.min(_pinned, _limit ~/ 8);
-    outside = subtractRange(outside, ByteRange(0, math.min(pinned, total) - 1));
-    outside = subtractRange(
-      outside,
-      ByteRange(math.max(0, total - pinned), total - 1),
-    );
+    final pinned = critical ? 0 : math.min(_pinned, _limit ~/ 8);
+    if (pinned > 0) {
+      outside = subtractRange(outside, ByteRange(0, math.min(pinned, total) - 1));
+      outside = subtractRange(
+        outside,
+        ByteRange(math.max(0, total - pinned), total - 1),
+      );
+    }
+    // The native drop primitive only frees complete chunks. Never forget
+    // part of a protected chunk or lose track of a sparse boundary chunk.
+    if (wholeChunks) outside = _chunks(outside, expand: false);
     _snapshot = null;
     final measure = allocatedIn;
     var outsideBytes = rangesLength(outside);
@@ -274,14 +352,16 @@ class CacheGovernor implements CacheClient {
       }
     }
     if (_ram == null) await budget.makeRoom();
-    if (outsideBytes >= evictBatchBytes &&
-        projectedUsed >= _limit - evictBatchBytes) {
+    final minBatch = effectivePressure ? math.min(evictBatchBytes, 1024 * 1024) : evictBatchBytes;
+    if (outsideBytes >= minBatch &&
+        (effectivePressure || projectedUsed >= _limit - evictBatchBytes)) {
       _logger.info(
         'Cache limit: evicting $outsideBytes bytes '
         'outside the window at $_head',
       );
       await evict(outside.ranges.toList());
     }
+    // Drain/evict old blocks above before setting/admitting the new ahead limit.
     await limitAhead(head, ahead);
   }
 
@@ -291,7 +371,7 @@ class CacheGovernor implements CacheClient {
     await _inflight;
     try {
       // The pack sidecar must exist before the trim below looks at this entry.
-      await onClosing?.call(stopPosition);
+      if (_ram == null) await onClosing?.call(stopPosition);
     } on Object catch (error, stack) {
       _logger.error('Resume pack bookkeeping failed', error: error, stack: stack);
     }

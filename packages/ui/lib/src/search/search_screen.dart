@@ -35,15 +35,20 @@ class SearchScreen extends StatefulWidget {
     this.genresByKind = const {},
     this.countries = const [],
     this.controller,
+    this.debounce = defaultTypeaheadDebounce,
     this.onItemTap,
     super.key,
   }) : assert(search != null || source != null);
+
+  static const Duration defaultTypeaheadDebounce =
+      RivuletMotion.typeaheadDebounce;
 
   final LibrarySearchFunction? search;
   final TitlePageSource? source;
   final Map<TitleKind, List<TitleFilterOption<int>>> genresByKind;
   final List<TitleFilterOption<String>> countries;
   final LibrarySearchController? controller;
+  final Duration debounce;
   final ValueChanged<MediaItem>? onItemTap;
 
   @override
@@ -53,7 +58,10 @@ class SearchScreen extends StatefulWidget {
 class _SearchScreenState extends State<SearchScreen> {
   late final LibrarySearchController _controller =
       widget.controller ??
-      LibrarySearchController(search: widget.search ?? _searchPage);
+      LibrarySearchController(
+        search: widget.search ?? _searchPage,
+        debounce: widget.debounce,
+      );
   late final TextEditingController _textController = TextEditingController(
     text: _controller.query,
   );
@@ -66,26 +74,40 @@ class _SearchScreenState extends State<SearchScreen> {
   // narrows them to one kind (a filter over the same results, not a search).
   late TitleKind? _kind = widget.source == null ? TitleKind.movie : null;
   final Map<TitleKind, (TitleQuery, TitlePage)> _firstPages = {};
+  int _fullRevision = 0;
 
   bool get _grouped => widget.source != null && _kind == null;
 
   Future<List<MediaItem>> _searchPage(String text) async {
     final typed = _controller.query;
+    final normalized = typed.trim().toLowerCase();
+    final isFull = _controller.activeSearchIsFull;
+    final cancel = _controller.activeCancelToken;
     final queries = [
       for (final kind in TitleKind.values)
-        TitleQuery(kind: kind, base: TitleBase.search, searchText: typed),
+        TitleQuery(
+          kind: kind,
+          base: TitleBase.search,
+          searchText: typed,
+          typeahead: !isFull,
+          cancelToken: cancel,
+        ),
     ];
     final pages = await Future.wait([
       for (final query in queries) widget.source!(query, 1),
     ]);
     // A slower, older search must not replace what a newer one stored.
-    if (typed == _controller.query) {
+    if (cancel?.isCancelled != true &&
+        normalized == _controller.query.trim().toLowerCase()) {
       _firstPages
         ..clear()
         ..addEntries([
           for (var i = 0; i < queries.length; i++)
             MapEntry(queries[i].kind, (queries[i], pages[i])),
         ]);
+      if (isFull && !_grouped) {
+        _fullRevision++;
+      }
     }
     return [for (final page in pages) ...page.items];
   }
@@ -122,6 +144,7 @@ class _SearchScreenState extends State<SearchScreen> {
 
   Widget _grid() => PagedTitleGrid(
     key: const ValueKey('search-results'),
+    revision: _fullRevision,
     source: _pageSource,
     initialQuery: TitleQuery(
       kind: _kind ?? TitleKind.movie,
@@ -254,9 +277,7 @@ class _SearchScreenState extends State<SearchScreen> {
                             focusNode: _fieldNode,
                             autofocus: !(formFactor == FormFactor.tv &&
                                 _controller.recents.isNotEmpty),
-                            busy:
-                                _controller.status ==
-                                LibrarySearchStatus.loading,
+                            busy: _controller.isBusy,
                             icon: PhosphorIconsRegular.magnifyingGlass,
                             hint: AppStrings.of(context).search_hint,
                             onChanged: _controller.updateQuery,
@@ -264,7 +285,17 @@ class _SearchScreenState extends State<SearchScreen> {
                               if (_controller.status ==
                                   LibrarySearchStatus.error) {
                                 _controller.retry();
-                              } else if (_controller.status ==
+                                return;
+                              }
+                              final normalized = _textController.text
+                                  .trim()
+                                  .toLowerCase();
+                              if (normalized.length >= 2 &&
+                                  !_controller.lastSearchWasFull) {
+                                _controller.submit();
+                                return;
+                              }
+                              if (_controller.status ==
                                       LibrarySearchStatus.results &&
                                   !_grouped) {
                                 _firstResultNode.requestFocus();

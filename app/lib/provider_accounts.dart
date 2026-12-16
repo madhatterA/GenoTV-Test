@@ -74,6 +74,7 @@ Widget providersPage({
   required ThirtyNamaProvider thirtyNama,
   required DigiMoviezProvider digiMoviez,
   required MovieJavanAccount movieJavan,
+  required Film2MediaAccount film2media,
   required SubtitleAccounts subtitles,
   required CCloudProvider cCloud,
   required CCloudProvider cCloudTitles,
@@ -82,7 +83,16 @@ Widget providersPage({
   Future<void>? restored,
 }) => ProvidersScreen(
   buyAsQr: Platform.operatingSystem == 'tvos',
-  onDomain: (id, raw) => saveDomain(() => domains.setProvider(id, raw)),
+  onDomain: (id, raw) => saveDomain(() async {
+    if (id == 'film2media') {
+      final origin = raw == null || raw.trim().isEmpty
+          ? null
+          : Film2MediaAccount.validateOrigin(Uri.parse(raw)).toString();
+      await domains.setProvider(id, origin);
+    } else {
+      await domains.setProvider(id, raw);
+    }
+  }),
   load: () async {
     await restored;
     return <UiProviderAccount>[
@@ -121,6 +131,13 @@ Widget providersPage({
         buyUrl: providerBuyUrls['digimoviez'],
         loggedIn: await digiMoviez.signedIn,
         domain: _domainOf(domains, 'digimoviez', 'https://digimoviez.com'),
+      ),
+      UiProviderAccount(
+        id: 'film2media',
+        name: 'Film2Media',
+        login: UiProviderLogin.captcha,
+        loggedIn: await film2media.signedIn,
+        domain: _domainOf(domains, 'film2media', 'https://www.honaryab.top'),
       ),
       UiProviderAccount(
         id: 'moviejavan',
@@ -164,6 +181,26 @@ Widget providersPage({
         ),
     ];
   },
+  onStartCaptcha: (id) async {
+    try {
+      return (await film2media.beginLogin()).image;
+    } on ContentSourceFailure catch (error) {
+      logger.warn('$id CAPTCHA setup failed: ${error.code}: ${error.message}');
+      rethrow;
+    } on Object catch (error) {
+      logger.warn('$id CAPTCHA setup failed: ${error.runtimeType}');
+      rethrow;
+    }
+  },
+  onSubmitCaptcha: (id, user, password, captcha) async {
+    final error = await film2media.signIn(
+      username: user,
+      password: password,
+      captcha: captcha,
+    );
+    if (error != null) logger.warn('$id sign-in rejected: $error');
+    return error;
+  },
   onCredentials: (id, user, password) async {
     try {
       if (id == SubtitleAccounts.openSubtitles) {
@@ -185,34 +222,54 @@ Widget providersPage({
     }
   },
   onStartQr: (id) async {
-    if (id == 'digimoviez') {
-      final login = await digiMoviez.startQrLogin();
-      return UiQrLogin(
-        code: login.code,
-        url: login.url,
-        expiresIn: const Duration(minutes: 2),
-        pollEvery: const Duration(seconds: 2),
-      );
+    switch (id) {
+      case 'digimoviez':
+        final login = await digiMoviez.startQrLogin();
+        return UiQrLogin(
+          code: login.code,
+          url: login.url,
+          expiresIn: const Duration(minutes: 2),
+          pollEvery: const Duration(seconds: 2),
+          onCancel: () => digiMoviez.cancelQrLogin(login.code),
+        );
+      case 'thirtynama':
+        final login = await thirtyNama.startQrLogin();
+        return UiQrLogin(
+          code: login.code,
+          url: login.url,
+          onCancel: () => thirtyNama.cancelQrLogin(login.code),
+        );
+      default:
+        throw UnsupportedError('Provider $id does not support QR sign-in.');
     }
-    final login = await thirtyNama.startQrLogin();
-    return UiQrLogin(code: login.code, url: login.url);
   },
   onPollQr: (id, login) async {
     try {
-      final done = await (id == 'digimoviez'
-          ? digiMoviez.pollQrLogin(login.code)
-          : thirtyNama.pollQrLogin(login.code));
+      final done = switch (id) {
+        'digimoviez' => await digiMoviez.pollQrLogin(login.code),
+        'thirtynama' => await thirtyNama.pollQrLogin(login.code),
+        _ => throw UnsupportedError(
+          'Provider $id does not support QR sign-in.',
+        ),
+      };
       // Never the code or the token: only whether the sign-in went through.
       logger.debug('$id QR poll: success=$done');
       return done;
-    } on Object catch (error, stack) {
-      logger.warn('$id QR poll failed', error: error, stack: stack);
+    } on Object catch (error) {
+      logger.warn(
+        '$id QR poll failed',
+        error: error is ContentSourceFailure
+            ? error.code
+            : error.runtimeType.toString(),
+      );
       rethrow;
     }
   },
   onLogout: (id) => switch (id) {
+    'film2media' => film2media.signOut(),
     'thirtynama' => thirtyNama.signOut(),
     'moviejavan' => movieJavan.signOut(),
+    'digimoviez' => digiMoviez.signOut(),
     SubtitleAccounts.ccloud => () async {
       await subtitles.signOut(id);
       cCloud.updateApiKey(null);
@@ -221,7 +278,7 @@ Widget providersPage({
     SubtitleAccounts.subdl ||
     SubtitleAccounts.subsource ||
     SubtitleAccounts.openSubtitles => subtitles.signOut(id),
-    _ => digiMoviez.signOut(),
+    _ => Future<void>.value(),
   },
   onBuy: (url) => openBuyUrl(url, logger),
 );

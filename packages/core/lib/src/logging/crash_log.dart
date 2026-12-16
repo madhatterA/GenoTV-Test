@@ -41,8 +41,12 @@ class CrashLog {
       '${directory.path}${Platform.pathSeparator}native.pending';
 
   void capture(String origin, Object error, StackTrace stack) {
-    _logger.error('$origin uncaught error', error: error, stack: stack);
-    _marker.writeAsStringSync('crash\n', flush: true);
+    try {
+      _logger.error('$origin uncaught error', error: error, stack: stack);
+      _marker.writeAsStringSync('crash\n', flush: true);
+    } on FileSystemException catch (e) {
+      stderr.writeln('crash log write failed: $e');
+    }
   }
 
   void _write(LogRecord record) {

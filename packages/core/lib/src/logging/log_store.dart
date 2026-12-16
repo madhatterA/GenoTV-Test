@@ -13,18 +13,38 @@ class LogStore {
 
   /// Log files, oldest first (by modification time, then name).
   List<File> files() {
-    if (!directory.existsSync()) return const <File>[];
-    final list = <(File, DateTime)>[
-      for (final e in directory.listSync().whereType<File>())
-        if (isLog(e.uri.pathSegments.last)) (e, e.lastModifiedSync()),
-    ]..sort((a, b) {
+    try {
+      if (!directory.existsSync()) return const <File>[];
+      final list = <(File, DateTime)>[];
+      for (final e in directory.listSync().whereType<File>()) {
+        if (!isLog(e.uri.pathSegments.last)) continue;
+        try {
+          list.add((e, e.lastModifiedSync()));
+        } on FileSystemException {
+          // A rotated/trimmed file may disappear concurrently.
+        }
+      }
+      list.sort((a, b) {
         final byTime = a.$2.compareTo(b.$2);
         return byTime != 0 ? byTime : a.$1.path.compareTo(b.$1.path);
       });
-    return [for (final e in list) e.$1];
+      return [for (final e in list) e.$1];
+    } on FileSystemException {
+      return const <File>[];
+    }
   }
 
-  int totalBytes() => files().fold(0, (sum, f) => sum + f.lengthSync());
+  int totalBytes() {
+    var sum = 0;
+    for (final f in files()) {
+      try {
+        sum += f.lengthSync();
+      } on FileSystemException {
+        // Ignore vanishing files.
+      }
+    }
+    return sum;
+  }
 
   /// The last [lines] lines across the files, oldest line first.
   Future<List<String>> tail({int lines = 500}) async {
@@ -44,23 +64,39 @@ class LogStore {
   Future<int> trim() async {
     var removed = 0;
     final all = files();
-    var total = all.fold<int>(0, (sum, f) => sum + f.lengthSync());
+    int sizeOf(File file) {
+      try {
+        return file.lengthSync();
+      } on FileSystemException {
+        return 0;
+      }
+    }
+
+    var total = all.fold<int>(0, (sum, f) => sum + sizeOf(f));
     for (var i = 0; i < all.length - 1 && total > maxTotalBytes; i++) {
-      final size = all[i].lengthSync();
-      await all[i].delete();
-      total -= size;
-      removed += size;
+      final size = sizeOf(all[i]);
+      try {
+        await all[i].delete();
+        total -= size;
+        removed += size;
+      } on FileSystemException {
+        // Skip unreadable/locked files without aborting trim or playback.
+      }
     }
     if (total > maxTotalBytes && all.isNotEmpty) {
       final newest = all.last;
-      final bytes = await newest.readAsBytes();
-      var start = bytes.length - maxTotalBytes;
-      if (start > 0) {
-        // Start at the next line so no half line is left at the top.
-        final nl = bytes.indexOf(10, start);
-        start = nl == -1 ? start : nl + 1;
-        await newest.writeAsBytes(bytes.sublist(start), flush: true);
-        removed += start;
+      try {
+        final bytes = await newest.readAsBytes();
+        var start = bytes.length - maxTotalBytes;
+        if (start > 0) {
+          // Start at the next line so no half line is left at the top.
+          final nl = bytes.indexOf(10, start);
+          start = nl == -1 ? start : nl + 1;
+          await newest.writeAsBytes(bytes.sublist(start), flush: true);
+          removed += start;
+        }
+      } on FileSystemException {
+        // Disk errors during diagnostic trimming must never propagate.
       }
     }
     return removed;
@@ -69,7 +105,11 @@ class LogStore {
   /// Deletes every log file.
   Future<void> clear() async {
     for (final f in files()) {
-      await f.delete();
+      try {
+        await f.delete();
+      } on FileSystemException {
+        // Skip vanished/locked files.
+      }
     }
   }
 }

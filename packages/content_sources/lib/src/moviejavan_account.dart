@@ -16,9 +16,7 @@ class MovieJavanAccount {
     required this.logger,
     File? sessionFile,
     Uri? apiRoot,
-  }) : sessionFile =
-           sessionFile ??
-           defaultSessionFile('moviejavan'),
+  }) : sessionFile = sessionFile ?? defaultSessionFile('moviejavan'),
        apiRoot =
            apiRoot ??
            Uri.parse(
@@ -29,6 +27,12 @@ class MovieJavanAccount {
   final AppLogger logger;
   final File sessionFile;
   final Uri apiRoot;
+
+  static const Map<String, String> _headers = {
+    'API-KEY': '1661e8b60126d9f9',
+    'Authorization': 'Basic YWRtaW46MTIzNA==',
+    'User-Agent': 'okhttp/4.6.0',
+  };
 
   /// True when a saved session exists.
   Future<bool> get signedIn async {
@@ -44,6 +48,7 @@ class MovieJavanAccount {
     final response = await http.postForm(
       apiRoot.replace(path: '${apiRoot.path}/login'),
       {'email': email, 'password': password},
+      headers: _headers,
     );
     final data = response is Map ? response : const {};
     final userId = data['user_id']?.toString() ?? '';

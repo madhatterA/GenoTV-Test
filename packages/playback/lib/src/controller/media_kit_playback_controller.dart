@@ -19,6 +19,7 @@ import '../tracks/track_mapper.dart';
 import '../tracks/chapter_mapper.dart';
 import 'buffering_model.dart' as buffering;
 import 'open_read_error_gate.dart';
+import 'engine_cache_profile.dart';
 import 'seek_coalescer.dart';
 import 'state_mapper.dart' as mapper;
 
@@ -26,6 +27,15 @@ import 'state_mapper.dart' as mapper;
 /// Memory budget of mpv's own cache for a direct remote file: 80% ahead of the
 /// play head, 20% behind it (150 MiB gives the former fixed 120 + 30 MiB).
 const int defaultDirectCacheBytes = 150 * 1024 * 1024;
+
+/// Classification of why playback stopped or ended.
+enum PlaybackTermination {
+  none,
+  bufferingStarvation,
+  userStop,
+  trueEof,
+  failure,
+}
 
 final class MediaKitPlaybackController
     implements PlaybackController, EngineProperties {
@@ -36,10 +46,20 @@ final class MediaKitPlaybackController
     this.failOnOpen,
     this.hdrPolicy = HdrPolicy.auto,
     this.directCacheBytes = defaultDirectCacheBytes,
+    this.cacheOwner,
     mk.Player? player,
     SurfaceOutput? output,
-  }) : _logger = logger.scoped('playback') {
-    EngineBootstrap.ensureInitialised(logger: _logger);
+    @visibleForTesting this.setPropertyOverride,
+    @visibleForTesting this.recoverTransientRead,
+    @visibleForTesting PlaybackReadErrorWatch? readErrorWatch,
+    @visibleForTesting TransientReadRecovery? transientRecovery,
+  }) : _logger = logger.scoped('playback'),
+       _externalPlayer = player != null,
+       _playReadErrors = readErrorWatch ?? PlaybackReadErrorWatch(),
+       _transientRecovery = transientRecovery ?? TransientReadRecovery() {
+    if (!_externalPlayer) {
+      EngineBootstrap.ensureInitialised(logger: _logger);
+    }
     // libass draws styled subtitles on GPU output with the bundled Android font.
     // Android's HDR decoder surface receives the same mpv instance's software OSD overlay.
     _player =
@@ -166,12 +186,34 @@ final class MediaKitPlaybackController
   VideoController? _videoController;
   late final SurfaceOutput surfaceOutput;
 
+  final bool _externalPlayer;
+  @visibleForTesting
+  final Future<void> Function(String name, String value, {bool skipRejected})?
+      setPropertyOverride;
+  @visibleForTesting
+  final Future<void> Function()? recoverTransientRead;
+  final PlaybackReadErrorWatch _playReadErrors;
+  final TransientReadRecovery _transientRecovery;
+
   bool get hasTextureOutput => _videoController != null;
   bool _disposed = false;
   String _openedPath = '';
   bool _opened = false;
   bool _awaitingFreshPosition = false;
   bool _seeking = false;
+  int _sessionGeneration = 0;
+  int _seekGeneration = 0;
+  bool _userStopped = false;
+  PlaybackTermination _termination = PlaybackTermination.none;
+
+  /// Why playback stopped or ended for the current/latest item.
+  PlaybackTermination get termination => _termination;
+
+  /// Current session generation (incremented on open, stop, reuse, dispose).
+  int get sessionGeneration => _sessionGeneration;
+
+  /// Current seek generation (incremented on seek or session replacement).
+  int get seekGeneration => _seekGeneration;
 
   /// True once [open] has loaded the media; false while it is still opening.
   bool get isOpen => _opened;
@@ -224,13 +266,43 @@ final class MediaKitPlaybackController
   @override
   void resetForReuse() {
     // The engine still holds the previous file until the next open() reads its own time-pos.
+    _sessionGeneration++;
+    _seekGeneration++;
+    _seeking = false;
+    _seekCoalescer.reset();
+    _playReadErrors.cancel();
+    _transientRecovery.reset();
     _opened = false;
+    _userStopped = false;
+    _termination = PlaybackTermination.none;
+    _cacheProfile = null;
     _awaitingFreshPosition = true;
     _pendingPosition = null;
     _positionTimer?.cancel();
     _positionTimer = null;
     _hdrLatch.reset();
     _emit(PlaybackState.initial());
+  }
+
+  /// Explicitly stops playback on behalf of the viewer/caller, cancelling
+  /// queued seeks and timers without emitting a spurious [PlaybackEnded].
+  Future<void> stop() async {
+    if (_disposed) return;
+    _userStopped = true;
+    _termination = PlaybackTermination.userStop;
+    _opened = false;
+    _sessionGeneration++;
+    _seekGeneration++;
+    _seeking = false;
+    _seekCoalescer.reset();
+    _positionTimer?.cancel();
+    _positionTimer = null;
+    _pendingPosition = null;
+    _playReadErrors.cancel();
+    _stopCacheGate();
+    _gate?.release();
+    _emit(_current.copyWith(isPlaying: false, isBuffering: false));
+    await _player.stop();
   }
 
   /// Codec names this engine build can decode (mpv `decoder-list`).
@@ -295,30 +367,39 @@ final class MediaKitPlaybackController
     }
   }
 
-  /// Memory the app grants streaming (the transport's RAM budget).
   final int directCacheBytes;
+  final EngineCacheOwner Function()? cacheOwner;
+  EngineCacheOwner? _cacheOwner;
+  EngineCacheProfile? _cacheProfile;
 
-  bool _directRamCache = false;
+  Future<void> _configureCache(Uri uri, Map<String, String> options) async {
+    _checkUsable();
+    final transport = EngineCacheProfile.viaTransport(uri);
+    final owner = _cacheOwner ??= cacheOwner?.call();
+    final bytes = owner?.reserve(transport: transport, requested: directCacheBytes) ??
+        (transport ? directCacheBytes ~/ 4 : directCacheBytes);
+    final profile = EngineCacheProfile(uri, bytes, options);
+    await _writeCache(profile);
+    _logger.info('engine cache grant=$bytes transport=$transport disk=no');
+  }
 
-  /// A remote http(s) file that mpv reads itself (Streaming mode, no disk):
-  /// the RAM cache is [directCacheBytes] - 80% ahead, 20% behind (HLS keeps
-  /// its own values). Our local range server keeps the settings tuned for the
-  /// 2-minute read-ahead; mpv's back-cache default is restored after a direct
-  /// open.
-  Future<void> _applyDirectRamCache(Uri mediaUri) async {
+  Future<void> _writeCache(EngineCacheProfile profile) async {
     final backend = _player.platform as mk.NativePlayer;
-    final direct =
-        (mediaUri.isScheme('http') || mediaUri.isScheme('https')) &&
-        mediaUri.host != '127.0.0.1' &&
-        mediaUri.host != '::1' &&
-        !mediaUri.path.toLowerCase().endsWith('.m3u8');
-    if (direct) {
-      await _setMpvProperty(backend, 'demuxer-max-bytes', '${directCacheBytes * 4 ~/ 5}');
-      await _setMpvProperty(backend, 'demuxer-max-back-bytes', '${directCacheBytes ~/ 5}');
-      _directRamCache = true;
-    } else if (_directRamCache) {
-      await _setMpvProperty(backend, 'demuxer-max-back-bytes', '${50 * 1024 * 1024}');
-      _directRamCache = false;
+    for (final entry in profile.properties.entries) {
+      await _setMpvProperty(backend, entry.key, entry.value);
+    }
+    await _verifyCache(profile);
+    _cacheProfile = profile;
+  }
+
+  Future<void> _verifyCache(EngineCacheProfile profile) async {
+    final backend = _player.platform as mk.NativePlayer;
+    final values = <String, String>{
+      for (final key in profile.properties.keys) key: await backend.getProperty(key),
+    };
+    final mismatch = profile.mismatch(values);
+    if (mismatch != null) {
+      throw StateError('Playback cache setting did not take effect: $mismatch');
     }
   }
 
@@ -372,9 +453,19 @@ final class MediaKitPlaybackController
     Map<String, String> engineOptions = const {},
   }) async {
     _checkUsable();
-    EngineBootstrap.ensureInitialised(logger: _logger);
+    if (!_externalPlayer) {
+      EngineBootstrap.ensureInitialised(logger: _logger);
+    }
+    final openGen = ++_sessionGeneration;
+    _seekGeneration++;
+    _seeking = false;
+    _seekCoalescer.reset();
+    _userStopped = false;
+    _termination = PlaybackTermination.none;
+    _transientRecovery.reset();
     _endedEmitted = false;
     _opened = false;
+    _cacheProfile = null;
     _awaitingFreshPosition = true;
     _latestMediaInfo = null;
     _defaultsDone = false;
@@ -393,6 +484,7 @@ final class MediaKitPlaybackController
     }
     if (failOnOpen case final failure?) {
       _awaitingFreshPosition = false;
+      _termination = PlaybackTermination.failure;
       _emitFailure(failure);
       return;
     }
@@ -402,9 +494,11 @@ final class MediaKitPlaybackController
           !await File(mediaUri.toFilePath()).exists()) {
         throw StateError('Media file does not exist: $mediaUri');
       }
+      if (_disposed || openGen != _sessionGeneration) return;
       // A reused engine still holds the previous file: re-attaching the surface below would
       // restart it and emit its tracks/position as this open's.
       await _player.stop();
+      if (_disposed || openGen != _sessionGeneration) return;
       await surfaceOutput.prepare();
       // Android: loadfile only once the window is attached, or the vo switch mid-playback
       // makes the HLS demuxer refuse mpv's refresh seek and stall.
@@ -414,6 +508,7 @@ final class MediaKitPlaybackController
           cause: TimeoutException('native video surface did not attach in 5 s'),
         ),
       );
+      if (_disposed || openGen != _sessionGeneration) return;
       await _liveOptionTail;
       await _applyEngineOptions(engineOptions);
       final backend = _player.platform as mk.NativePlayer;
@@ -456,11 +551,7 @@ final class MediaKitPlaybackController
         );
         _stopCacheGate();
       }
-      await _applyDirectRamCache(mediaUri);
-      // Our pinned mpv 0.36 names this `cache-dir` (newer mpv moved it under the demuxer- prefix).
-      final cacheDir = Directory('${Directory.systemTemp.path}/mpv-cache')
-        ..createSync(recursive: true);
-      await _setMpvProperty(backend, 'cache-dir', cacheDir.path);
+      await _configureCache(mediaUri, engineOptions);
       await _setMpvProperty(
         _player.platform as mk.NativePlayer,
         'tls-verify',
@@ -485,6 +576,9 @@ final class MediaKitPlaybackController
         ),
         play: false,
       );
+      if (_disposed || openGen != _sessionGeneration) return;
+      await _verifyCache(_cacheProfile!);
+      if (_disposed || openGen != _sessionGeneration) return;
       _opened = true;
       _openedPath = mediaUri.path;
       await _observeDiagnostics();
@@ -515,6 +609,14 @@ final class MediaKitPlaybackController
       _pendingPosition = null;
       _emit(buffering.applyBuffered(mapper.applyPosition(_current, fresh), _engineBuffer));
       final duration = await _durationAfterOpen();
+      if (duration > Duration.zero && _current.duration != duration) {
+        _emit(
+          buffering.applyBuffered(
+            mapper.applyDuration(_current, duration),
+            _engineBuffer,
+          ),
+        );
+      }
       await _readTracksIfMissed();
       final unread = _openReadErrors.end(loaded: duration > Duration.zero);
       if (unread != null) throw StateError(unread);
@@ -523,8 +625,10 @@ final class MediaKitPlaybackController
       _emitEvent(MediaOpened(duration: duration, tracks: _current.tracks));
       _logDiagnostics();
     } catch (error, stack) {
+      if (_disposed || openGen != _sessionGeneration) return;
       _awaitingFreshPosition = false;
       _openReadErrors.end(loaded: true);
+      _termination = PlaybackTermination.failure;
       final failure = _classifyFailure(error, stack);
       if (!_disposed) _emitFailure(failure);
       rethrow;
@@ -628,6 +732,8 @@ final class MediaKitPlaybackController
   Future<void> play() async {
     _checkUsable();
     _requireOpen();
+    _userStopped = false;
+    _termination = PlaybackTermination.none;
     _emit(_current.copyWith(isPlaying: true, isCompleted: false));
     try {
       // Held for the cache: the gate resumes the engine when enough is buffered.
@@ -656,12 +762,15 @@ final class MediaKitPlaybackController
   Future<void> seek(Duration position) {
     _checkUsable();
     _requireOpen();
+    _seekGeneration++;
     return _seekCoalescer.request(
       clampSeekTarget(position, duration: _current.duration),
     );
   }
 
   Future<void> _issueSeek(Duration target) async {
+    final sessionGen = _sessionGeneration;
+    final seekGen = _seekGeneration;
     // A coalesced tick belongs to the old position even if its timer fires after the seek.
     _seeking = true;
     _positionTimer?.cancel();
@@ -671,6 +780,12 @@ final class MediaKitPlaybackController
     try {
       markNative('mpv seek');
       await _player.seek(target);
+      if (_disposed ||
+          !_opened ||
+          sessionGen != _sessionGeneration ||
+          seekGen != _seekGeneration) {
+        return;
+      }
       final actual = _player.state.position;
       _lastPositionEmission = DateTime.now();
       _emit(
@@ -681,10 +796,14 @@ final class MediaKitPlaybackController
       );
       _emitEvent(SeekCompleted(actual));
     } catch (error, stack) {
-      if (!_disposed) _emitFailure(PlaybackFailure.engineCrashed(cause: error, stack: stack));
+      if (!_disposed && sessionGen == _sessionGeneration) {
+        _emitFailure(PlaybackFailure.engineCrashed(cause: error, stack: stack));
+      }
       rethrow;
     } finally {
-      _seeking = false;
+      if (sessionGen == _sessionGeneration && seekGen == _seekGeneration) {
+        _seeking = false;
+      }
     }
     _evaluateGate();
   }
@@ -796,6 +915,10 @@ final class MediaKitPlaybackController
       }
       try {
         await _applyEngineOptions(options);
+        final cache = _cacheProfile;
+        if (cache != null && options.keys.any(EngineCacheProfile.managed)) {
+          await _writeCache(cache.update(options));
+        }
       } catch (error, stack) {
         if (!_disposed) _emitFailure(PlaybackFailure.engineCrashed(cause: error, stack: stack));
         rethrow;
@@ -815,6 +938,10 @@ final class MediaKitPlaybackController
       final backend = _player.platform as mk.NativePlayer;
       final rejected = <String, String>{};
       for (final MapEntry(:key, :value) in options.entries) {
+        if (EngineCacheProfile.managed(key)) {
+          rejected[key] = 'Managed by the playback memory budget';
+          continue;
+        }
         try {
           await _setMpvProperty(backend, key, value);
         } on StateError catch (error) {
@@ -886,6 +1013,7 @@ final class MediaKitPlaybackController
     _checkUsable();
     final backend = _player.platform as mk.NativePlayer;
     for (final MapEntry(:key, :value) in options.entries) {
+      if (EngineCacheProfile.managed(key)) continue;
       if (key == 'sub-codepage') _subtitleEncoding = value;
       await _setMpvProperty(backend, key, value);
       if (key == 'sub-codepage' &&
@@ -976,6 +1104,10 @@ final class MediaKitPlaybackController
     String value, {
     bool skipRejected = false,
   }) async {
+    if (setPropertyOverride case final override?) {
+      await override(name, value, skipRejected: skipRejected);
+      return;
+    }
     await backend.waitForPlayerInitialization;
     await backend.waitForVideoControllerInitializationIfAttached;
     final nameUtf8 = name.toNativeUtf8();
@@ -1313,7 +1445,13 @@ final class MediaKitPlaybackController
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
+    _sessionGeneration++;
+    _seekGeneration++;
+    _seeking = false;
+    _seekCoalescer.reset();
     _positionTimer?.cancel();
+    _positionTimer = null;
+    _pendingPosition = null;
     _playReadErrors.cancel();
     _stopCacheGate();
     _bufferingDebouncer.dispose();
@@ -1324,7 +1462,11 @@ final class MediaKitPlaybackController
       try {
         await surfaceOutput.dispose();
       } finally {
-        await _player.dispose().timeout(const Duration(seconds: 3));
+        // Keep charging after a timeout until disposal actually completes.
+        await _player.dispose().then((_) {
+          _cacheOwner?.close();
+          _cacheOwner = null;
+        }).timeout(const Duration(seconds: 3));
         await surfaceOutput.dispose(engineDisposed: true);
       }
     } on TimeoutException catch (error, stack) {
@@ -1342,10 +1484,15 @@ final class MediaKitPlaybackController
 
   void _onPosition(Duration position) {
     // mpv can still report the previous file or playhead while open or seek is pending.
-    if (!_opened || _awaitingFreshPosition || _seeking) {
+    if (!_opened || _awaitingFreshPosition || _seeking || _userStopped) {
       _pendingPosition = null;
       return;
     }
+    _transientRecovery.observeDecodedProgress(
+      position: position,
+      playing: _current.isPlaying,
+      buffering: _engineBuffering || (_gate?.holding ?? false),
+    );
     final now = DateTime.now();
     if (_lastPositionEmission != null &&
         now.difference(_lastPositionEmission!) <
@@ -1355,7 +1502,7 @@ final class MediaKitPlaybackController
         _positionTimer = null;
         final pending = _pendingPosition;
         _pendingPosition = null;
-        if (pending != null) {
+        if (pending != null && !_disposed && _opened && !_userStopped) {
           _lastPositionEmission = DateTime.now();
           _emit(
             buffering.applyBuffered(
@@ -1412,22 +1559,52 @@ final class MediaKitPlaybackController
   }
 
   void _onCompleted(bool completed) {
-    if (completed &&
-        (_pendingVideoDecoderError != null ||
-            _decoderOpenLogs.any((entry) => entry.video && !entry.resolved))) {
+    if (!completed) {
+      _endedEmitted = false;
+      if (_current.isCompleted) {
+        _emit(mapper.applyCompleted(_current, false));
+      }
+      return;
+    }
+    if (_userStopped) {
+      _termination = PlaybackTermination.userStop;
+      return;
+    }
+    if (_pendingVideoDecoderError != null ||
+        _decoderOpenLogs.any((entry) => entry.video && !entry.resolved)) {
+      _termination = PlaybackTermination.failure;
       _emitFailure(
         _classifyFailure(
           StateError(_pendingVideoDecoderError ?? 'Could not open codec.'),
           StackTrace.current,
         ),
       );
+      return;
     }
-    _emit(mapper.applyCompleted(_current, completed));
-    if (completed && !_endedEmitted) {
+    if (_current.failure != null) {
+      _termination = PlaybackTermination.failure;
+      return;
+    }
+    final prematureStarvation =
+        _playReadErrors.isActive ||
+        (_gate?.holding ?? false) ||
+        (_engineBuffering &&
+            !_demuxerEof &&
+            _current.duration > Duration.zero &&
+            _current.position <
+                _current.duration - const Duration(seconds: 2));
+    if (prematureStarvation) {
+      _termination = PlaybackTermination.bufferingStarvation;
+      _logger.warn(
+        'completed signal while buffering/starved before EOF; suppressed spurious PlaybackEnded',
+      );
+      return;
+    }
+    _termination = PlaybackTermination.trueEof;
+    _emit(mapper.applyCompleted(_current, true));
+    if (!_endedEmitted) {
       _endedEmitted = true;
       _emitEvent(const PlaybackEnded());
-    } else if (!completed) {
-      _endedEmitted = false;
     }
   }
 
@@ -1575,7 +1752,6 @@ final class MediaKitPlaybackController
   }
 
   final _openReadErrors = OpenReadErrorGate();
-  final _playReadErrors = PlaybackReadErrorWatch();
   String? _pendingVideoDecoderError;
   List<({bool video, bool resolved})> _decoderOpenLogs = [];
 
@@ -1644,22 +1820,70 @@ final class MediaKitPlaybackController
 
   static final _trackAlreadySelected = RegExp(r'^Track \d+ is already selected\.$');
 
+  Future<void> _handlePlayReadError(String held, int sessionGen) async {
+    if (_disposed ||
+        sessionGen != _sessionGeneration ||
+        _userStopped ||
+        _current.failure != null) {
+      return;
+    }
+    if (_transientRecovery.tryConsume(
+      atPosition: _current.position,
+      message: held,
+    )) {
+      _logger.warn(
+        'transient read error stalled; attempting single bounded recovery: $held',
+      );
+      try {
+        if (recoverTransientRead case final recover?) {
+          await recover();
+        } else if (_opened) {
+          await seek(_current.position);
+        }
+        return;
+      } catch (error, stack) {
+        if (_disposed ||
+            sessionGen != _sessionGeneration ||
+            _userStopped ||
+            _current.failure != null) {
+          return;
+        }
+        _termination = PlaybackTermination.failure;
+        _emitFailure(_classifyFailure(error, stack));
+        return;
+      }
+    }
+    _logger.warn('no progress after the read error, failing: $held');
+    _termination = PlaybackTermination.failure;
+    _emitFailure(_classifyFailure(StateError(held), StackTrace.current));
+  }
+
   void _onEngineError(String message) {
+    if (_disposed || _userStopped) return;
+    if (isPermanentAuthMessage(message)) {
+      _openReadErrors.end(loaded: false);
+      _playReadErrors.cancel();
+      _termination = PlaybackTermination.failure;
+      _emitFailure(
+        PlaybackFailure.sourceUnreachable(
+          cause: StateError(message),
+          stack: StackTrace.current,
+        ),
+      );
+      return;
+    }
     if (_openReadErrors.hold(message)) {
       _logger.warn('read error while opening, waiting for reconnect: $message');
       return;
     }
     if (message.trim().startsWith('tcp:')) {
       _logger.warn('read error while playing, waiting for reconnect: $message');
+      final sessionGen = _sessionGeneration;
       _playReadErrors.hold(
         message,
         position: () => _player.state.position,
         playing: () => _player.state.playing,
-        fail: (held) {
-          if (_disposed || _current.failure != null) return;
-          _logger.warn('no progress after the read error, failing: $held');
-          _emitFailure(_classifyFailure(StateError(held), StackTrace.current));
-        },
+        fail: (held) => unawaited(_handlePlayReadError(held, sessionGen)),
       );
       return;
     }
@@ -1872,9 +2096,11 @@ final class MediaKitPlaybackController
     if (message.contains('decode') || message.contains('demux')) {
       return PlaybackFailure.decodeFailed(cause: error, stack: stack);
     }
-    if (message.contains('network') ||
+    if (isPermanentAuthMessage(message) ||
+        message.contains('network') ||
         message.contains('connection') ||
-        message.contains('http')) {
+        message.contains('http') ||
+        message.contains('tcp:')) {
       return PlaybackFailure.sourceUnreachable(cause: error, stack: stack);
     }
     return PlaybackFailure.openFailed(cause: error, stack: stack);

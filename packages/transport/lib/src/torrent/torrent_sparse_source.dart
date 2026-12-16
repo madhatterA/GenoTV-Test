@@ -142,6 +142,8 @@ class TorrentSparseSource implements SparseSource, TransportStatsProvider {
     Future<void> Function()? onDiskFull,
     Future<void> Function()? onMovedToRam,
     Future<void> Function(int stop)? onClosing,
+    bool Function()? pressure,
+    bool Function()? criticalPressure,
   }) async {
     final native = _nativeTorrent;
     if (native == null) return;
@@ -149,6 +151,7 @@ class TorrentSparseSource implements SparseSource, TransportStatsProvider {
     _onDiskFull = onDiskFull;
     _onMovedToRam = onMovedToRam;
     _ramFallback = ram ?? ramFallback;
+    _criticalPressure = criticalPressure;
     final fs = budget.fs;
     // libtorrent creates the file when the metadata arrives.
     Future<int> measure(String path, {int offset = 0, int? length}) async =>
@@ -167,6 +170,8 @@ class TorrentSparseSource implements SparseSource, TransportStatsProvider {
             limitAhead: _limitAhead,
             logger: logger,
             ram: _ramLimits(ram.ringBytes),
+            pressure: pressure,
+            criticalPressure: criticalPressure,
           )
         : CacheGovernor(
             budget: budget,
@@ -188,6 +193,8 @@ class TorrentSparseSource implements SparseSource, TransportStatsProvider {
             limitAhead: _limitAhead,
             logger: logger,
             onClosing: onClosing,
+            pressure: pressure,
+            criticalPressure: criticalPressure,
           );
     // Install file and piece priorities together before the first payload.
     final ahead = await _governor!.aheadFor(totalBytes);
@@ -207,6 +214,13 @@ class TorrentSparseSource implements SparseSource, TransportStatsProvider {
   }
 
   Future<void> Function()? _onMovedToRam;
+  bool Function()? _criticalPressure;
+  int _seekGeneration = 0;
+
+  void onMemoryPressure(MemoryPressureLevel level) {
+    if (_disposed) return;
+    _governor?.reevaluate();
+  }
 
   int get _windowPieces =>
       math.max(8, torrentRequestWindowBytes ~/ mapper.pieceLength);
@@ -285,15 +299,20 @@ class TorrentSparseSource implements SparseSource, TransportStatsProvider {
     );
     final have = native.pieceBitfield();
     bool missing(int piece) => have[piece] == 0;
-    final int boundary = requestBoundary(
-      headPiece: headPiece,
-      budgetEnd: math.min(
-        mapper.lastPiece + 1,
-        headPiece + math.max(1, aheadBytes ~/ mapper.pieceLength),
-      ),
-      have: (piece) => !missing(piece),
-      windowPieces: _windowPieces,
-    );
+    final int boundary;
+    if (aheadBytes <= 0 || (_criticalPressure?.call() ?? false)) {
+      boundary = headPiece;
+    } else {
+      boundary = requestBoundary(
+        headPiece: headPiece,
+        budgetEnd: math.min(
+          mapper.lastPiece + 1,
+          headPiece + math.max(1, aheadBytes ~/ mapper.pieceLength),
+        ),
+        have: (piece) => !missing(piece),
+        windowPieces: _windowPieces,
+      );
+    }
     if (boundary < _dormantStart) {
       for (var piece = boundary; piece < _dormantStart; piece++) {
         if (missing(piece) && !_demandedPieces.contains(piece)) {
@@ -409,22 +428,28 @@ class TorrentSparseSource implements SparseSource, TransportStatsProvider {
   Future<void> seekHint(int byteOffset) async {
     final native = _nativeTorrent;
     if (native == null || _router.state == SourceState.failed) return;
+    final gen = ++_seekGeneration;
     try {
       final offset = byteOffset.clamp(0, totalBytes - 1);
       await _governor?.seekTo(offset);
-      if (_router.state == SourceState.failed) return;
+      if (_disposed || gen != _seekGeneration || _router.state == SourceState.failed) {
+        return;
+      }
       final piece = mapper.pieceForFileOffset(offset);
       _router.waitAt(piece, have: native.pieceAvailable(piece));
+      final critical = _criticalPressure?.call() ?? false;
       _scheduler
           .plan(
             playHead: offset,
             mapper: mapper,
             available: available,
             bitrateBytesPerSecond: native.status.downloadRate,
-            maxLookAheadBytes: math.min(
-              _aheadBytes ?? torrentRequestWindowBytes,
-              _windowPieces * mapper.pieceLength,
-            ),
+            maxLookAheadBytes: critical
+                ? 0
+                : math.min(
+                    _aheadBytes ?? torrentRequestWindowBytes,
+                    _windowPieces * mapper.pieceLength,
+                  ),
           )
           .apply(
             clear: native.clearPieceDeadlines,

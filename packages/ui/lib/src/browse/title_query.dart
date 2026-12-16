@@ -1,4 +1,5 @@
 import 'package:contracts/contracts.dart';
+import 'package:core/core.dart' show RequestCancelToken;
 import 'package:flutter/foundation.dart';
 
 enum TitleKind { movie, tv }
@@ -24,6 +25,8 @@ class TitleQuery {
     this.yearFrom,
     this.yearTo,
     this.sort = TitleSort.popularity,
+    this.typeahead = false,
+    this.cancelToken,
   }) : searchText = searchText.trim(),
        genreIds = List.unmodifiable(genreIds.toSet().toList()..sort()),
        keywordIds = List.unmodifiable(keywordIds.toSet().toList()..sort()),
@@ -61,6 +64,15 @@ class TitleQuery {
   final String? countryCode;
   final int? yearFrom, yearTo;
   final TitleSort sort;
+
+  /// Typeahead queries use the fast instant budget; explicit submissions and
+  /// filtered/paged grid queries use the full search budget. Excluded from
+  /// [==] and [hashCode] so chip switches can reuse the initial page.
+  final bool typeahead;
+
+  /// Cooperative cancellation handle for superseding in-flight requests.
+  final RequestCancelToken? cancelToken;
+
   TitleQuery copyWith({
     TitleKind? kind,
     TitleBase? base,
@@ -74,6 +86,8 @@ class TitleQuery {
     int? yearFrom,
     int? yearTo,
     TitleSort? sort,
+    bool? typeahead,
+    RequestCancelToken? cancelToken,
     bool clearCountry = false,
     bool clearKeywordName = false,
     bool clearYears = false,
@@ -90,6 +104,8 @@ class TitleQuery {
     yearFrom: clearYears ? null : yearFrom ?? this.yearFrom,
     yearTo: clearYears ? null : yearTo ?? this.yearTo,
     sort: sort ?? this.sort,
+    typeahead: typeahead ?? false,
+    cancelToken: cancelToken,
   );
   @override
   bool operator ==(Object other) =>
@@ -177,10 +193,21 @@ List<MediaItem> sortTitles(
     final ma = metadata[a.id], mb = metadata[b.id];
     final comparison = switch (query.sort) {
       TitleSort.title => a.title.toLowerCase().compareTo(b.title.toLowerCase()),
-      TitleSort.popularity => (mb?.popularity ?? 0).compareTo(
-        ma?.popularity ?? 0,
-      ),
-      TitleSort.rating => (mb?.rating ?? 0).compareTo(ma?.rating ?? 0),
+      TitleSort.popularity => () {
+        final pa = ma?.popularity ?? 0, pb = mb?.popularity ?? 0;
+        final aMissing = pa <= 0 ? 1 : 0, bMissing = pb <= 0 ? 1 : 0;
+        if (aMissing != bMissing) return aMissing.compareTo(bMissing);
+        return pb.compareTo(pa);
+      }(),
+      TitleSort.rating => () {
+        final ra = ma?.rating ?? 0, rb = mb?.rating ?? 0;
+        final aUnrated = ra <= 0 ? 1 : 0, bUnrated = rb <= 0 ? 1 : 0;
+        if (aUnrated != bUnrated) return aUnrated.compareTo(bUnrated);
+        final score = rb.compareTo(ra);
+        return score != 0
+            ? score
+            : (mb?.voteCount ?? 0).compareTo(ma?.voteCount ?? 0);
+      }(),
       TitleSort.releaseDate =>
         (mb?.releaseDate?.millisecondsSinceEpoch ?? 0).compareTo(
           ma?.releaseDate?.millisecondsSinceEpoch ?? 0,

@@ -87,6 +87,7 @@ if [ -n "$rust_target" ]; then
       rustc_cmd=(rustc)
       [[ "$name:$rust_target" == tvos:* ]] && rustc_cmd+=(+nightly)
       cargo_home=${CARGO_HOME:-${HOME:?HOME must be set}/.cargo}
+      mkdir -p "$cargo_home"
       cargo_home=$(cd "$cargo_home" && pwd -P)
       rust_sysroot=$("${rustc_cmd[@]}" --print sysroot)
       rust_sysroot=$(cd "$rust_sysroot" && pwd -P)

@@ -1,0 +1,107 @@
+import java.net.URI
+import java.util.Locale
+import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+
+// Route all Maven Central traffic through Google's Maven Central replica on
+// hosted runners so shared egress IPs never hit repo.maven.apache.org HTTP 429
+// (including 429s that abort resolution before downstream repos like
+// download.flutter.io are queried).
+def mirrorUrl = 'https://maven-central.storage-download.googleapis.com/maven2/'
+
+def isDirectMavenCentral = { URI uri ->
+    if (uri == null) {
+        return false
+    }
+    def host = uri.host?.toLowerCase(Locale.ROOT)
+    return host == 'repo.maven.apache.org' || host == 'repo1.maven.org'
+}
+
+def rewriteRepoIfCentral = { repo, String scope ->
+    if (repo instanceof MavenArtifactRepository && isDirectMavenCentral(repo.url)) {
+        def before = repo.url
+        repo.setUrl(URI.create(mirrorUrl))
+        println "[genotv-gradle-mirror] rewrote ${scope}/${repo.name}: ${before} -> ${repo.url}"
+    }
+}
+
+def hookRepositories = { repositories, String scope ->
+    repositories.all { repo ->
+        rewriteRepoIfCentral(repo, scope)
+    }
+}
+
+def addCentralMirror = { repositories ->
+    repositories.maven {
+        name = 'GoogleMavenCentralMirror'
+        url = URI.create(mirrorUrl)
+    }
+}
+
+def assertNoDirectCentral = { repositories, String scope ->
+    repositories.each { repo ->
+        rewriteRepoIfCentral(repo, scope)
+        if (repo instanceof MavenArtifactRepository && isDirectMavenCentral(repo.url)) {
+            throw new IllegalStateException(
+                "[genotv-gradle-mirror] direct Maven Central repo remained in ${scope}/${repo.name}: ${repo.url}"
+            )
+        }
+    }
+}
+
+gradle.beforeSettings { settings ->
+    def buildLabel = settings.settingsDir.name
+    def isFlutterToolsBuild = settings.settingsDir.name == 'gradle' &&
+        settings.settingsDir.parentFile?.name == 'flutter_tools'
+
+    // Hook BEFORE settings.gradle(.kts) evaluates so mavenCentral() is rewritten
+    // immediately before pluginManagement resolves plugins.
+    hookRepositories(settings.pluginManagement.repositories, "${buildLabel}:pluginManagement")
+    hookRepositories(
+        settings.dependencyResolutionManagement.repositories,
+        "${buildLabel}:dependencyResolutionManagement"
+    )
+
+    if (isFlutterToolsBuild) {
+        // flutter_tools/gradle omits pluginManagement.repositories, so Gradle's
+        // implicit Plugin Portal can 303-redirect Kotlin plugin POMs to Maven Central.
+        // Put Google's mirror ahead of gradlePluginPortal() and preserve Plugin Portal.
+        addCentralMirror(settings.pluginManagement.repositories)
+        settings.pluginManagement.repositories.gradlePluginPortal()
+    }
+}
+
+gradle.settingsEvaluated { settings ->
+    def buildLabel = settings.settingsDir.name
+    assertNoDirectCentral(settings.pluginManagement.repositories, "${buildLabel}:pluginManagement")
+    assertNoDirectCentral(
+        settings.dependencyResolutionManagement.repositories,
+        "${buildLabel}:dependencyResolutionManagement"
+    )
+
+    // Flutter's included Gradle build uses FAIL_ON_PROJECT_REPOS; never touch
+    // project.repositories there.
+    def projectRepositoriesAllowed =
+        settings.dependencyResolutionManagement.repositoriesMode.get().name() == 'PREFER_PROJECT'
+
+    // Attach hooks to EVERY project as soon as all Project instances exist and
+    // BEFORE root build.gradle(.kts)'s allprojects { repositories { ... } } runs.
+    settings.gradle.projectsLoaded { g ->
+        g.rootProject.allprojects.each { project ->
+            hookRepositories(project.buildscript.repositories, "${buildLabel}:${project.path}:buildscript")
+            if (projectRepositoriesAllowed) {
+                hookRepositories(project.repositories, "${buildLabel}:${project.path}:project")
+            }
+        }
+    }
+
+    // Final sweep & hard verification after all build scripts finish.
+    settings.gradle.projectsEvaluated { g ->
+        g.rootProject.allprojects.each { project ->
+            assertNoDirectCentral(project.buildscript.repositories, "${buildLabel}:${project.path}:buildscript")
+            if (projectRepositoriesAllowed) {
+                assertNoDirectCentral(project.repositories, "${buildLabel}:${project.path}:project")
+            }
+        }
+        println "[genotv-gradle-mirror] verified 0 direct Maven Central repositories in build '${buildLabel}'"
+    }
+}

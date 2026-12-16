@@ -10,7 +10,7 @@ TransportOptions transportOptionsFor(SettingsValues values) {
   int number(String id) => values.read<double>(settingById(id)).round();
   String text(String id) => values.read<String>(settingById(id)).trim();
   return TransportOptions(
-    cacheLimitBytes: _cacheLimitBytes(text('streaming.cacheSizeLimit')),
+    cacheLimitBytes: cacheLimitFor(values),
     streamDownloadBytesPerSecond: _qualityBytes(text('streaming.quality')),
     globalDownloadBytesPerSecond: number('downloads.bandwidthLimit') * _kib,
     torrentDownloadBytesPerSecond: number('downloads.torrentDownLimit') * _kib,
@@ -59,7 +59,7 @@ int _qualityBytes(String choice) {
 /// "Auto" leaves the choice to the transport (half of the free space above
 /// its reserve, at most 20 GB); a size is the cap on that. "Minimal" is 0:
 /// nothing is kept on disk.
-int? _cacheLimitBytes(String choice) => switch (choice) {
+int? cacheLimitFor(SettingsValues values) => switch (values.read<String>(settingById('streaming.cacheSizeLimit')).trim()) {
   'Minimal' => 0,
   '2 GB' => 2 * _gib,
   '5 GB' => 5 * _gib,

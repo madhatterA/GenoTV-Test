@@ -307,6 +307,7 @@ final class PlatformPolicy {
         }
       case PlatformEventType.audioRouteChanged:
       case PlatformEventType.mediaCommand:
+      case PlatformEventType.memoryPressure:
       case PlatformEventType.unknown:
         break;
     }

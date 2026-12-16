@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:contracts/contracts.dart';
+import 'package:core/core.dart' show MemoryPressureLevel;
 
 /// Starts the provider lists of the ONE episode a series page has settled on
 /// (SPEED_PLAN P7), so Play finds them ready. [settle] is called on every
@@ -30,10 +31,23 @@ class EpisodeHeadStart {
     });
   }
 
-  void dispose() {
+  /// Cancels any pending dwell timer and closes an active episode prefetch.
+  void cancelPending() {
     _timer?.cancel();
+    _timer = null;
     final last = _active;
     _active = null;
     if (last != null) close(last);
+  }
+
+  void onMemoryPressure([
+    MemoryPressureLevel level = MemoryPressureLevel.warning,
+  ]) {
+    if (level == MemoryPressureLevel.normal) return;
+    cancelPending();
+  }
+
+  void dispose() {
+    cancelPending();
   }
 }

@@ -1,4 +1,5 @@
 import 'package:contracts/contracts.dart';
+import 'package:core/core.dart' show MemoryPressureLevel;
 
 import 'play_flow.dart';
 
@@ -37,15 +38,20 @@ class SourcePrefetch {
 /// The one prefetch in flight (one movie page, or one episode of a series
 /// page): opening another stops the previous, closing its title stops it.
 class PrefetchSlot {
-  PrefetchSlot(this._providers);
+  PrefetchSlot(this._providers, {this.shouldSuppress});
 
   final List<PlayProviderEntry> Function() _providers;
+  final bool Function()? shouldSuppress;
 
   /// The running prefetch; the play flow reads it when its media matches.
   SourcePrefetch? current;
 
   void open(MediaItem media) {
     current?.stop();
+    if (shouldSuppress?.call() ?? false) {
+      current = null;
+      return;
+    }
     current = SourcePrefetch(media, _providers());
   }
 
@@ -53,5 +59,18 @@ class PrefetchSlot {
     if (current?.media.id != media.id) return;
     current!.stop();
     current = null;
+  }
+
+  /// Stops and clears any active prefetch immediately (e.g., on memory warning).
+  void cancelAll() {
+    current?.stop();
+    current = null;
+  }
+
+  void onMemoryPressure([
+    MemoryPressureLevel level = MemoryPressureLevel.warning,
+  ]) {
+    if (level == MemoryPressureLevel.normal) return;
+    cancelAll();
   }
 }

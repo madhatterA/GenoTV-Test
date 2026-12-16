@@ -16,9 +16,7 @@ class ThirtyNamaProvider implements SourceProvider {
     Uri? searchUrl,
     Uri? actionUrl,
     this.domain,
-  }) : sessionFile =
-           sessionFile ??
-           defaultSessionFile('30nama'),
+  }) : sessionFile = sessionFile ?? defaultSessionFile('30nama'),
        searchUrl =
            searchUrl ??
            Uri.parse(
@@ -71,37 +69,67 @@ class ThirtyNamaProvider implements SourceProvider {
           await _findByImdb(item.imdbId!, headers) ??
           _str((await _find(item, _nameQuery(item.title), 3))?['id']);
       if (providerId.isEmpty) throw const ContentSourceFailure.notFound();
-      final stream = _map(
-        await http.postForm(
-          actionUrl.resolve('${actionUrl.path}/stream/id/$providerId'),
-          {'freeStream': 'false'},
-          headers: headers,
-        ),
-      );
-      final download = _map(
-        await http.postForm(
-          actionUrl.resolve('${actionUrl.path}/download/id/$providerId'),
-          {'freeDownload': 'false'},
-          headers: headers,
-        ),
-      );
-      if (stream['success'] != true || download['success'] != true) {
-        throw ContentSourceFailure.authRequired(
-          _str(stream['msg'] ?? download['msg']).isEmpty
-              ? '30nama refused the link request.'
-              : _str(stream['msg'] ?? download['msg']),
+      final failures = <ContentSourceFailure>[];
+      Future<Map<String, dynamic>> links(String action, String flag) async {
+        try {
+          final reply = _map(
+            await http.postForm(
+              actionUrl.resolve('${actionUrl.path}/$action/id/$providerId'),
+              {flag: 'false'},
+              headers: headers,
+            ),
+          );
+          if (reply['success'] != true) throw _rejection(reply);
+          return _map(reply['result']);
+        } on ContentSourceFailure catch (error) {
+          failures.add(_classify(error));
+          return const {};
+        }
+      }
+
+      final stream = await links('stream', 'freeStream');
+      final download = await links('download', 'freeDownload');
+      final specs = orderStreams(_sources(item, stream, download));
+      if (specs.isEmpty && failures.isNotEmpty) {
+        throw failures.firstWhere(
+          (failure) => failure.code != 'provider.unavailable',
+          orElse: () => failures.first,
         );
       }
-      final specs = orderStreams(
-        _sources(item, _map(stream['result']), _map(download['result'])),
-      );
       logger.info('Resolved $id ${item.id}: ${specs.length} streams');
       return specs;
     } on ContentSourceFailure catch (error) {
-      logger.warn('Resolve $id ${item.id}: ${error.code}');
-      rethrow;
+      final failure = _classify(error);
+      logger.warn('Resolve $id ${item.id}: ${failure.code}');
+      if (identical(error, failure)) rethrow;
+      throw failure;
     }
   }
+
+  // A refused link is not proof of an expired session. Only an explicit
+  // authentication rejection should send the viewer back to sign-in.
+  static ContentSourceFailure _rejection(Map<String, dynamic> reply) =>
+      switch (_str(reply['code']).toLowerCase()) {
+        '401' ||
+        'invalid_token' ||
+        'invalid_session' ||
+        'token_expired' => const ContentSourceFailure.authRequired(),
+        '403' => const ContentSourceFailure.accessBlocked(
+          '30nama denied access to this title.',
+        ),
+        'subscription_required' =>
+          const ContentSourceFailure.subscriptionRequired(
+            'This title requires a 30nama subscription.',
+          ),
+        _ => const ContentSourceFailure.unavailable(),
+      };
+
+  static ContentSourceFailure _classify(ContentSourceFailure error) =>
+      error.code == 'provider.auth_required' && error.cause == 403
+      ? const ContentSourceFailure.accessBlocked(
+          '30nama denied access to this title.',
+        )
+      : error;
 
   /// 30nama's site search for an IMDb id (`tt...` as `query`); returns the id
   /// of the post whose `imdb_id` equals [imdbId], or null.
@@ -119,7 +147,7 @@ class ThirtyNamaProvider implements SourceProvider {
       ),
     );
     if (result['success'] != true) {
-      throw const ContentSourceFailure.unavailable();
+      throw _rejection(result);
     }
     for (final post in _list(_map(_map(result['result'])['title'])['posts'])) {
       final entry = _map(post);
@@ -275,6 +303,8 @@ class ThirtyNamaProvider implements SourceProvider {
   }
 
   static const Map<String, String> _apiHeaders = {
+    'c-api-key':
+        'YygufGCvFgYR3g9sjD92Ct5ZSx7SJs4JXpuCeTS24nWAszaL4u3qCDZRULpejmzF',
     'c-useragent': 'Website',
     'c-app-version': '1.0.0',
     'c-platform': 'Website',
@@ -290,9 +320,22 @@ class ThirtyNamaProvider implements SourceProvider {
     }
   }
 
+  int _loginGeneration = 0;
+  String? _loginCode;
+  Future<bool>? _activePoll;
+
+  void cancelQrLogin([String? code]) {
+    if (code != null && code != _loginCode) return;
+    _loginGeneration++;
+    _loginCode = null;
+    _activePoll = null;
+  }
+
   /// Starts a QR sign-in: [url] is what the QR encodes; a device already
   /// signed in to 30nama opens it to approve. Same API as 30nama.com/auth.
   Future<({String code, Uri url})> startQrLogin() async {
+    cancelQrLogin();
+    final generation = _loginGeneration;
     final result = _map(
       _map(
         await http.postForm(
@@ -308,6 +351,8 @@ class ThirtyNamaProvider implements SourceProvider {
         '30nama returned no valid QR code',
       );
     }
+    if (generation != _loginGeneration) throw const RequestCancelledException();
+    _loginCode = code;
     final url = _str(result['url']);
     return (
       code: code,
@@ -318,7 +363,15 @@ class ThirtyNamaProvider implements SourceProvider {
   }
 
   /// True once [code] was approved; the session is then saved.
-  Future<bool> pollQrLogin(String code) async {
+  Future<bool> pollQrLogin(String code) {
+    if (code != _loginCode) return Future.value(false);
+    final generation = _loginGeneration;
+    return _activePoll ??= _poll(code, generation).whenComplete(() {
+      if (generation == _loginGeneration) _activePoll = null;
+    });
+  }
+
+  Future<bool> _poll(String code, int generation) async {
     final response = _map(
       await http.postForm(
         actionUrl.resolve(
@@ -326,22 +379,39 @@ class ThirtyNamaProvider implements SourceProvider {
         ),
         const {},
         headers: _apiHeaders,
+        redactLastPathSegment: true,
       ),
     );
+    if (generation != _loginGeneration) return false;
     final token = _str(_map(response['result'])['usertoken']);
     if (response['success'] != true || token.isEmpty) return false;
-    await writeSession(sessionFile, {
-      'access_token': token,
-      'provider': '30nama-app-qr',
-    });
+    // Stage the file, then check ownership immediately before publication.
+    final pending = File('${sessionFile.path}.$generation.pending');
+    try {
+      await writeSession(pending, {
+        'access_token': token,
+        'provider': '30nama-app-qr',
+      });
+      if (generation != _loginGeneration) return false;
+      pending.renameSync(sessionFile.path);
+      cancelQrLogin(code);
+    } finally {
+      if (await pending.exists()) await pending.delete();
+    }
     logger.info('30nama QR sign-in saved');
     return true;
   }
 
-  Future<void> signOut() => deleteSession(sessionFile);
+  Future<void> signOut() {
+    cancelQrLogin();
+    return deleteSession(sessionFile);
+  }
 
   @override
-  Future<void> dispose() async => http.close();
+  Future<void> dispose() async {
+    cancelQrLogin();
+    http.close();
+  }
 }
 
 Map<String, dynamic> _map(Object? value) =>

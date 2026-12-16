@@ -619,12 +619,7 @@ class _StreamPanelState extends State<_StreamPanel> {
             spacing: RivuletSpacing.s8,
             children: <Widget>[
               if (widget.onOtherSources case final other?)
-                AppChip(
-                  key: const ValueKey<String>('stream-other-sources'),
-                  icon: PhosphorIconsRegular.listBullets,
-                  label: AppStrings.of(context).play_otherSources,
-                  onActivate: other,
-                ),
+                _otherSources(context, other),
               if (collapsed.length > 1) _sortControl(hasSeeders),
               if (widget.onRefresh case final refresh?)
                 AppChip(
@@ -683,13 +678,21 @@ class _StreamPanelState extends State<_StreamPanel> {
     );
   }
 
+  Widget _otherSources(BuildContext context, VoidCallback onActivate) =>
+      AppChip(
+        key: const ValueKey<String>('stream-other-sources'),
+        icon: PhosphorIconsRegular.listBullets,
+        label: AppStrings.of(context).play_otherSources,
+        onActivate: onActivate,
+      );
+
   @override
   Widget build(BuildContext context) {
     final tokens = RivuletTokens.of(context);
     final body = tokens.typeStyles.body.copyWith(
       color: tokens.colors.textSecondary,
     );
-    return switch (widget.streams) {
+    final panel = switch (widget.streams) {
       UiStreamListNone() => Padding(
         padding: const EdgeInsets.symmetric(vertical: RivuletSpacing.s16),
         child: AppText(
@@ -748,6 +751,18 @@ class _StreamPanelState extends State<_StreamPanel> {
       ),
       UiStreamListReady(:final streams) => _readyTimed(streams),
     };
+    if (widget.onOtherSources case final other?
+        when widget.streams is UiStreamListLoading ||
+            widget.streams is UiStreamListFailed) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _otherSources(context, other),
+          Expanded(child: panel),
+        ],
+      );
+    }
+    return panel;
   }
 }
 

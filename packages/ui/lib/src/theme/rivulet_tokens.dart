@@ -377,6 +377,9 @@ final class RivuletMotion {
   static const Duration panel = Duration(milliseconds: 260);
   static const Duration page = Duration(milliseconds: 240);
 
+  /// Delay after the last edit before starting a typeahead search.
+  static const Duration typeaheadDebounce = Duration(milliseconds: 250);
+
   /// One loading-skeleton pulse.
   static const Duration skeletonPulse = Duration(milliseconds: 900);
 

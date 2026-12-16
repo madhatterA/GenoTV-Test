@@ -320,7 +320,7 @@ class AppStringsFa extends AppStrings {
   String get sort_popularity => 'محبوبیت';
 
   @override
-  String get sort_rating => 'امتیاز';
+  String get sort_rating => 'امتیاز TMDB';
 
   @override
   String get sort_releaseDate => 'تاریخ انتشار';
@@ -1624,6 +1624,9 @@ class AppStringsFa extends AppStrings {
   String get providers_signIn => 'ورود';
 
   @override
+  String get providers_changeApiKey => 'تغییر کلید API';
+
+  @override
   String get providers_login => 'ورود';
 
   @override
@@ -1643,6 +1646,12 @@ class AppStringsFa extends AppStrings {
 
   @override
   String get providers_password => 'گذرواژه';
+
+  @override
+  String get providers_captcha => 'کد امنیتی';
+
+  @override
+  String get providers_refreshCaptcha => 'تازه‌سازی کد امنیتی';
 
   @override
   String get providers_signingIn => 'در حال ورود…';

@@ -8,6 +8,8 @@ export 'src/session_file.dart';
 export 'src/stream_values.dart';
 export 'src/thirtynama_provider.dart';
 export 'src/digimoviez_provider.dart';
+export 'src/film2media_account.dart';
+export 'src/film2media_provider.dart';
 export 'src/moviejavan_account.dart';
 export 'src/subtitle_accounts.dart';
 export 'src/subtitle_search.dart';

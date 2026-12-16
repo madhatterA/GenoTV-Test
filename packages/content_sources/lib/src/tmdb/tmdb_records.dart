@@ -14,6 +14,7 @@ final class TmdbTitle {
     this.rating = 0,
     this.voteCount = 0,
     this.releaseDate,
+    this.imdbId,
   });
   final int id;
   final bool isTv;
@@ -28,6 +29,7 @@ final class TmdbTitle {
   final double rating;
   final int voteCount;
   final String? releaseDate;
+  final String? imdbId;
 }
 
 /// Continuation points at the next API page (search can skip empty pages).

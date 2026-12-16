@@ -12,6 +12,7 @@ import 'package:core/core.dart';
 
 import 'src/stream_source_impl.dart';
 
+export 'package:core/core.dart' show MemoryPressureLevel;
 export 'src/stream_source_impl.dart';
 export 'src/server/demand.dart';
 export 'src/server/hls_proxy.dart' show HlsLoad, HlsSample, HlsThroughputSource, OriginFailureSource;
@@ -40,10 +41,17 @@ export 'src/torrent/torrent_options.dart';
 export 'src/http/http_backend_factory.dart';
 export 'src/http/http_sparse_source.dart';
 export 'src/cache/fs_native.dart';
+export 'src/cache/playback_budget.dart';
 export 'src/cache/storage_policy.dart' show ramBudgetBytes, torrentRingBytes;
 
 StreamSource createStreamSource({
   required AppLogger logger,
   required Directory cacheDir,
   TransportStateRepository? state,
-}) => StreamSourceImpl(logger: logger, cacheDir: cacheDir, state: state);
+  Directory? resumeDir,
+}) => StreamSourceImpl(
+  logger: logger,
+  cacheDir: cacheDir,
+  state: state,
+  resumeDir: resumeDir,
+);

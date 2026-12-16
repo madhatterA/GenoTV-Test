@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'cancel_token.dart';
 import 'route_table.dart';
 
 /// Provider proxy, with a direct-server door when Cloudflare is unavailable.
@@ -129,18 +130,23 @@ class BackupRouter {
     List<int>? body,
     bool followRedirects = true,
     int maxRedirects = 5,
+    RequestCancelToken? cancel,
   }) async {
     var current = uri;
     var currentMethod = method;
     var currentBody = body;
     var currentHeaders = Map<String, String>.of(headers);
     for (var hop = 0; ; hop++) {
+      if (cancel?.isCancelled == true) {
+        throw const RequestCancelledException();
+      }
       final (:response, :sentTo) = await _route(
         client,
         currentMethod,
         current,
         currentHeaders,
         currentBody,
+        cancel: cancel,
       );
       final location = response.headers.value(HttpHeaders.locationHeader);
       if (!followRedirects ||
@@ -180,8 +186,12 @@ class BackupRouter {
     String method,
     Uri uri,
     Map<String, String> headers,
-    List<int>? body,
-  ) async {
+    List<int>? body, {
+    RequestCancelToken? cancel,
+  }) async {
+    if (cancel?.isCancelled == true) {
+      throw const RequestCancelledException();
+    }
     final viaProxy = _viaProxy(uri);
     final viaDirectProxy = _proxyUriOf == null
         ? proxyUriFor(uri, proxy: directBackupProxy)
@@ -191,7 +201,15 @@ class BackupRouter {
         : routeTimeout;
     if (isMediaRequest(uri, headers) || viaProxy == null) {
       return (
-        response: await _open(client, method, uri, headers, body, limit),
+        response: await _open(
+          client,
+          method,
+          uri,
+          headers,
+          body,
+          limit,
+          cancel: cancel,
+        ),
         sentTo: uri,
       );
     }
@@ -203,6 +221,9 @@ class BackupRouter {
     if (method == 'GET' || method == 'HEAD') {
       Object? last;
       for (var i = 0; i < order.length; i++) {
+        if (cancel?.isCancelled == true) {
+          throw const RequestCancelledException();
+        }
         final route = order[i];
         final target = route == 'direct'
             ? uri
@@ -217,10 +238,16 @@ class BackupRouter {
             headers,
             body,
             route == 'direct' && i < order.length - 1 ? deadline : limit,
+            cancel: cancel,
           );
           table.confirm(key, route);
           return (response: response, sentTo: target);
+        } on RequestCancelledException {
+          rethrow;
         } on Object catch (error) {
+          if (cancel?.isCancelled == true) {
+            throw const RequestCancelledException();
+          }
           if (!_isNetwork(error)) rethrow;
           _failed(key, route);
           last = error;
@@ -233,10 +260,23 @@ class BackupRouter {
     var useDirect = order.first == 'direct';
     if (useDirect && retry && order.length > 1) {
       try {
-        final probe = await _open(client, 'HEAD', uri, headers, null, deadline);
+        final probe = await _open(
+          client,
+          'HEAD',
+          uri,
+          headers,
+          null,
+          deadline,
+          cancel: cancel,
+        );
         await probe.drain<void>();
         table.confirm(key, 'direct');
+      } on RequestCancelledException {
+        rethrow;
       } on Object catch (error) {
+        if (cancel?.isCancelled == true) {
+          throw const RequestCancelledException();
+        }
         if (!_isNetwork(error)) rethrow;
         _failed(key, 'direct');
         useDirect = false;
@@ -257,6 +297,7 @@ class BackupRouter {
       headers,
       body,
       routeTimeout,
+      cancel: cancel,
     );
     table.confirm(key, chosen);
     return (response: response, sentTo: target);
@@ -299,23 +340,34 @@ class BackupRouter {
       error is OSError;
 
   /// Opens [uri] and waits for response headers within [limit]; on timeout
-  /// the request is aborted (a connect still pending is aborted on arrival).
+  /// or cancellation the request is aborted (a connect still pending is aborted
+  /// on arrival).
   static Future<HttpClientResponse> _open(
     HttpClient client,
     String method,
     Uri uri,
     Map<String, String> headers,
     List<int>? body,
-    Duration limit,
-  ) async {
+    Duration limit, {
+    RequestCancelToken? cancel,
+  }) async {
+    if (cancel?.isCancelled == true) {
+      throw const RequestCancelledException();
+    }
     HttpClientRequest? request;
     var abandoned = false;
+    final unregister = cancel?.onCancel(() {
+      abandoned = true;
+      request?.abort();
+    });
     Future<HttpClientResponse> run() async {
       final opened = await client.openUrl(method, uri);
       request = opened;
       if (abandoned) {
         opened.abort();
-        throw TimeoutException('request abandoned', limit);
+        throw cancel?.isCancelled == true
+            ? const RequestCancelledException()
+            : TimeoutException('request abandoned', limit);
       }
       opened.followRedirects = false;
       for (final e in headers.entries) {
@@ -327,13 +379,28 @@ class BackupRouter {
 
     final pending = run();
     try {
-      return await pending.timeout(limit);
+      if (cancel == null) {
+        return await pending.timeout(limit);
+      }
+      return await Future.any<HttpClientResponse>([
+        pending.timeout(limit),
+        cancel.whenCancelled.then<HttpClientResponse>(
+          (_) => throw const RequestCancelledException(),
+        ),
+      ]);
+    } on RequestCancelledException {
+      abandoned = true;
+      request?.abort();
+      pending.ignore();
+      rethrow;
     } on TimeoutException {
       abandoned = true;
       request?.abort();
       // The abandoned attempt ends in an abort error nobody waits for.
       pending.ignore();
       rethrow;
+    } finally {
+      unregister?.call();
     }
   }
 }

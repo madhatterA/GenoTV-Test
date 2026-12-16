@@ -62,13 +62,14 @@ String? magnetInfoHash(Uri magnet) {
 Future<Uint8List?> fetchTorrentFile(
   Uri link,
   TransportOptions options,
-  AppLogger logger,
-) async {
+  AppLogger logger, {
+  int? maxBytes,
+}) async {
   final tries = link.scheme == 'http' ? [link.replace(scheme: 'https'), link] : [link];
   for (final url in tries) {
     final client = configureOriginClient(HttpClient(), options);
     try {
-      final bytes = await _get(client, url).timeout(_torrentFileTimeout);
+      final bytes = await _get(client, url, maxBytes ?? _maxTorrentFileBytes).timeout(_torrentFileTimeout);
       // A bencoded torrent is a dictionary with an info dictionary.
       if (bytes.isNotEmpty && bytes.first == 0x64 && _hasInfo(bytes)) return bytes;
       logger.warn('torrent file $url is not a torrent (${bytes.length} bytes)');
@@ -93,7 +94,7 @@ bool _hasInfo(Uint8List bytes) {
   return false;
 }
 
-Future<Uint8List> _get(HttpClient client, Uri url) async {
+Future<Uint8List> _get(HttpClient client, Uri url, int maxBytes) async {
   final request = await client.getUrl(url);
   final response = await request.close();
   if (response.statusCode != 200) {
@@ -103,8 +104,8 @@ Future<Uint8List> _get(HttpClient client, Uri url) async {
   final out = BytesBuilder(copy: false);
   await for (final chunk in response) {
     out.add(chunk);
-    if (out.length > _maxTorrentFileBytes) {
-      throw HttpException('over $_maxTorrentFileBytes bytes', uri: url);
+    if (out.length > maxBytes) {
+      throw HttpException('over $maxBytes bytes', uri: url);
     }
   }
   return out.takeBytes();

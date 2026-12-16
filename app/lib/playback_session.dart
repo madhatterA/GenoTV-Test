@@ -4,7 +4,7 @@ import 'dart:io';
 import 'package:contracts/contracts.dart';
 import 'package:core/core.dart';
 import 'package:ui/ui.dart' show InputTiming;
-import 'package:transport/transport.dart' show HlsThroughputSource, OriginFailureSource, StreamSourceImpl;
+import 'package:transport/transport.dart' show HlsThroughputSource, OriginFailureSource, PlaybackLedger, StreamSourceImpl;
 import 'package:platform_services/platform_services.dart'
     show
         AudioOutputServiceImpl,
@@ -21,6 +21,7 @@ import 'hls_subtitles.dart';
 import 'origin_failure.dart';
 import 'platform_policy.dart';
 import 'playback_insight.dart';
+import 'playback_resources.dart';
 import 'player_settings.dart';
 import 'transport_options.dart';
 
@@ -72,6 +73,7 @@ final class PlaybackSession {
     this.askResume,
     this.nextSource,
     this.logger,
+    this.playbackLedger,
     this.insight,
     this.subtitleFont = 'DejaVu Sans',
   }) {
@@ -112,6 +114,8 @@ final class PlaybackSession {
   final Future<NextEpisode?> Function(MediaItem current, SourceSpec source)?
   nextSource;
   final AppLogger? logger;
+  final PlaybackLedger? playbackLedger;
+  PlaybackResources? _resources;
 
   /// Live diagnostics and custom-option notes for the Advanced page.
   final PlaybackInsight? insight;
@@ -122,6 +126,14 @@ final class PlaybackSession {
   StreamHandle? _preloadHandle;
   Future<void>? _preloadFuture;
   bool _preloadTried = false;
+  bool _preloadCancelled = false;
+  int _generation = 0;
+  bool _hasConfirmedPlayback = false;
+  Duration? _confirmedPosition;
+  Duration? _confirmedDuration;
+  bool _terminalErrorCheckpointed = false;
+
+  int get generation => _generation;
 
   final StreamController<PlaybackSessionSnapshot> _updates =
       StreamController<PlaybackSessionSnapshot>.broadcast();
@@ -231,6 +243,49 @@ final class PlaybackSession {
       throw StateError('playback session already started');
     }
 
+    final gen = ++_generation;
+    _preloadCancelled = false;
+    _hasConfirmedPlayback = false;
+    _confirmedPosition = null;
+    _confirmedDuration = null;
+    _terminalErrorCheckpointed = false;
+    playbackLedger?.addPressureListener(onMemoryPressure);
+    final log = logger;
+    final values = settings?.values;
+    final resources = log == null ? null : PlaybackResources(
+      log, streamSource, _source,
+      ledger: playbackLedger,
+      diskCap: values == null ? null : cacheLimitFor(values),
+      onPressureLevel: (level) => onMemoryPressure(level),
+    );
+    _resources = resources;
+    try {
+      await _startAttempt(
+        headers,
+        resumeAt,
+        contentFps,
+        width,
+        height,
+        audioSpec,
+        gen,
+      );
+    } catch (error) {
+      playbackLedger?.removePressureListener(onMemoryPressure);
+      if (error is! PlaybackSessionClosed) resources?.failure(error);
+      resources?.finish();
+      rethrow;
+    }
+  }
+
+  Future<void> _startAttempt(
+    Map<String, String> headers,
+    Duration? resumeAt,
+    double? contentFps,
+    int? width,
+    int? height,
+    AudioStreamSpec? audioSpec,
+    int gen,
+  ) async {
     _transitionFailure = null;
     _openClock
       ..reset()
@@ -285,6 +340,7 @@ final class PlaybackSession {
     final controller = controllerFactory();
     _handle = handle;
     _controller = controller;
+    _resources?.mark('handleAcquired');
     _stateSubscription = controller.state.listen(_onState);
     _eventSubscription = controller.events.listen(_onEvent);
     _statusSubscription = handle.status.listen(_onSourceStatus);
@@ -352,6 +408,7 @@ final class PlaybackSession {
       _openedAudioChannels = preOpenAudio['audio-channels'];
       _deferredAudioChannels = null;
       _openHeaders = headers.isEmpty ? _source.headers : headers;
+      _resources?.route(playUri);
       await controller.open(
         playUri,
         headers: _openHeaders,
@@ -370,13 +427,26 @@ final class PlaybackSession {
                 ...subtitleEngineOptionsFor(values, defaultFont: subtitleFont),
               },
       );
+      if (_disposed || gen != _generation) throw const PlaybackSessionClosed();
+      if (controller.currentState.failure case final openFailure?) {
+        _resources?.failure(openFailure);
+        _emit();
+        return;
+      }
       _engineReady = true;
+      _hasConfirmedPlayback = true;
+      _confirmedPosition = controller.currentState.position;
+      _confirmedDuration = controller.currentState.duration;
+      _resources?.opened(controller, handle, playUri, reused: reused);
       InputTiming.flowMark('play', 'open'); // engine open returned
       if (hls != null && hls.master.variants.length > 1) _startAbr(handle, hls, masterUri);
       // Not awaited: subtitles are optional and never hold up the first frame.
       if (hls != null && hls.subtitles.isNotEmpty) unawaited(_loadHlsSubtitles(controller, hls.subtitles));
       _diagnosticsSubscription = controller.diagnostics.listen(
-        (raw) => insight?.update(raw),
+        (raw) {
+          _resources?.video(raw);
+          insight?.update(raw);
+        },
       );
       if (values != null) await _applyCustomOptions(controller, values);
       if (values != null) await _applyAudioSettings(controller, values);
@@ -389,6 +459,7 @@ final class PlaybackSession {
       defaultsDone = _applyDefaults(controller, saved);
       _emit();
     } catch (error, stack) {
+      if (error is! PlaybackSessionClosed) _resources?.failure(error);
       await _closeCurrent();
       if (_disposed && error is! PlaybackSessionClosed) throw const PlaybackSessionClosed();
       Error.throwWithStackTrace(error, stack);
@@ -520,9 +591,20 @@ final class PlaybackSession {
       final subtitle = before.tracks.subtitle.where((t) => t.id == before.selected.subtitle.id).firstOrNull;
       // A cache stall pauses the engine (isPlaying false) while the viewer still wants to play.
       final wasPlaying = before.isPlaying || before.isBuffering;
-      await controller.open(next.playUri, headers: _openHeaders, startAt: before.position);
+      _resources?.route(next.playUri);
+      final values = settings?.values;
+      await controller.open(
+        next.playUri,
+        headers: _openHeaders,
+        startAt: before.position,
+        engineOptions: values == null ? const {} : engineOptionsFor(
+          values,
+          scope: {settingById('playback.cachePreset'), settingById('streaming.prebuffer')},
+        ),
+      );
       _hlsPlaying = next;
       if (_disposed || _controller != controller) return;
+      if (_handle case final handle?) _resources?.opened(controller, handle, next.playUri, reused: true);
       for (final (uri, title, language) in List.of(_hlsSubFiles)) {
         try {
           await controller.addExternalSubtitle(uri, title: title, language: language);
@@ -970,6 +1052,7 @@ final class PlaybackSession {
     final resumeAt = media == null
         ? _controller?.currentState.position ?? _playback.position
         : null;
+    _resources?.mark('switchSource');
     await _closeCurrent();
     if (media != null) _media = media;
     _source = next;
@@ -988,12 +1071,16 @@ final class PlaybackSession {
 
   Future<void> dispose() async {
     if (_disposed) return;
+    _resources?.mark('sessionDispose');
     _disposed = true;
+    _generation++;
+    _preloadCancelled = true;
+    playbackLedger?.removePressureListener(onMemoryPressure);
     final closed = Completer<void>();
     final before = _closing;
     _closing = before.then((_) => closed.future);
     try {
-      await _preloadFuture;
+      unawaited(_preloadFuture?.catchError((Object _) {}));
       await _dropPreload();
       await _closeCurrent();
       await _updates.close();
@@ -1002,10 +1089,59 @@ final class PlaybackSession {
     }
   }
 
+  /// Explicitly stops active playback on user stop, checkpointing confirmed
+  /// position and releasing callbacks, engine, and transport handle in order.
+  Future<void> stop() async {
+    if (_disposed) return;
+    _generation++;
+    _preloadCancelled = true;
+    await _dropPreload();
+    await _closeCurrent();
+  }
+
+  /// Reacts to system memory warning/critical events by cancelling next-episode
+  /// preload immediately.
+  void onMemoryPressure([
+    MemoryPressureLevel level = MemoryPressureLevel.warning,
+  ]) {
+    if (level == MemoryPressureLevel.normal || _disposed) return;
+    _preloadCancelled = true;
+    unawaited(_dropPreload());
+  }
+
   Future<void> _closeCurrent() async {
+    final resources = _resources;
+    _resources = null;
+    resources?.mark('closing');
+    try {
+      await _releaseCurrent(resources);
+    } catch (error) {
+      resources?.failure(error);
+      rethrow;
+    } finally {
+      resources?.finish();
+    }
+  }
+
+  Future<void> _releaseCurrent(PlaybackResources? resources) async {
+    _generation++;
+    _preloadCancelled = true;
+    playbackLedger?.removePressureListener(onMemoryPressure);
+    if (progress != null &&
+        _controller != null &&
+        _hasConfirmedPlayback &&
+        !_terminalErrorCheckpointed) {
+      await _saveProgress();
+      onProgressSaved?.call();
+    }
+    resources?.closing();
     final settings = _settingsSubscription;
     _settingsSubscription = null;
     _engineReady = false;
+    _hasConfirmedPlayback = false;
+    _confirmedPosition = null;
+    _confirmedDuration = null;
+    _terminalErrorCheckpointed = false;
     await settings?.cancel();
     await _deferredAudioSub?.cancel();
     _deferredAudioSub = null;
@@ -1038,10 +1174,6 @@ final class PlaybackSession {
     _audioPlan = null;
     _audioInfo = null;
     await policy?.stop();
-    if (progress != null && _controller != null) {
-      await _saveProgress();
-      onProgressSaved?.call();
-    }
     final controller = _controller;
     _controller = null;
     // Listeners rebind to the controller that replaces this one.
@@ -1050,16 +1182,33 @@ final class PlaybackSession {
       final release = releaseController;
       if (release == null) {
         await controller.dispose();
+        resources?.mark('engineDisposed');
       } else {
         await release(controller);
+        resources?.mark('engineReleased');
       }
     }
     final handle = _handle;
     _handle = null;
-    if (handle != null) await handle.dispose();
+    if (handle != null) {
+      await handle.dispose();
+      resources?.mark('handleReleased');
+    }
   }
 
   void _onState(PlaybackState state) {
+    if (state.failure case final failure?) {
+      _resources?.failure(failure);
+      unawaited(_checkpointTerminalError());
+    } else if (_engineReady && !_switching) {
+      _hasConfirmedPlayback = true;
+      _confirmedPosition = state.position;
+      if (state.duration > Duration.zero) _confirmedDuration = state.duration;
+    }
+    if (_playback.selected != state.selected) _resources?.mark('trackChange');
+    if (_playback.isBuffering != state.isBuffering) {
+      _resources?.mark(state.isBuffering ? 'buffering' : 'bufferRecovered');
+    }
     final timing = logger?.scoped('open-timing');
     if (!_loggedDuration && state.duration > Duration.zero) {
       _loggedDuration = true;
@@ -1067,6 +1216,7 @@ final class PlaybackSession {
     }
     if (!_loggedPlaying && state.isPlaying && !state.isBuffering) {
       _loggedPlaying = true;
+      _resources?.mark('firstPlaying');
       InputTiming.flowMark('play', 'first_frame');
       timing?.info('+${_openClock.elapsedMilliseconds} ms player first frame (playing)');
     }
@@ -1101,6 +1251,8 @@ final class PlaybackSession {
     if (values == null ||
         next == null ||
         _preloadTried ||
+        _preloadCancelled ||
+        (playbackLedger?.underPressure ?? false) ||
         !_engineReady ||
         !values.read<bool>(settingById('performance.backgroundPreload')) ||
         state.duration <= Duration.zero ||
@@ -1108,21 +1260,27 @@ final class PlaybackSession {
       return;
     }
     _preloadTried = true;
-    _preloadFuture = _preload(next, values);
+    _preloadFuture = _preload(next, values, _generation);
   }
 
   Future<void> _preload(
     Future<NextEpisode?> Function(MediaItem, SourceSpec) next,
     SettingsValues values,
+    int gen,
   ) async {
     try {
       final following = await next(_media, _source);
-      if (following == null || _disposed) return;
+      if (following == null ||
+          _disposed ||
+          _preloadCancelled ||
+          gen != _generation) {
+        return;
+      }
       final handle = await streamSource.open(
         following.source,
         options: transportOptionsFor(values),
       );
-      if (_disposed) {
+      if (_disposed || _preloadCancelled || gen != _generation) {
         await handle.dispose();
         return;
       }
@@ -1203,6 +1361,7 @@ final class PlaybackSession {
   /// display is matched from the first media info that carries one; the lease
   /// is released by the policy's stop.
   void _onMediaInfo(MediaInfo info) {
+    _resources?.mark('mediaInfo');
     final channelsChanged = _audioInfo?.audioChannels != info.audioChannels;
     _audioInfo = info;
     if (channelsChanged && _engineReady && _controller != null) {
@@ -1248,7 +1407,15 @@ final class PlaybackSession {
   }
 
   void _onSourceStatus(SourceStatus status) {
+    _resources?.status = status;
+    if (status.failure case final failure?) {
+      _resources?.failure(failure);
+      if (status.state == SourceState.failed) {
+        unawaited(_checkpointTerminalError());
+      }
+    }
     if (_sourceStatus?.state != status.state) {
+      _resources?.mark('sourceTransition');
       logger?.info(
         'source status=${status.state.name} '
         'available=${status.available.ranges} failure=${status.failure}',
@@ -1259,7 +1426,14 @@ final class PlaybackSession {
   }
 
   void _onEvent(PlaybackEvent event) {
+    if (event is PlaybackFailed) {
+      _resources?.failure(event.failure);
+      unawaited(_checkpointTerminalError());
+    }
+    if (event is PlaybackEnded) _resources?.mark('eof');
+    if (event is SeekCompleted) _resources?.mark('seekCompleted');
     if (event is SeekRequested) {
+      _resources?.mark('seek targetMs=${event.to.inMilliseconds}');
       _pendingSeek = (target: event.to, clock: Stopwatch()..start());
       _seekCompleted = false;
       logger?.info(
@@ -1329,31 +1503,42 @@ final class PlaybackSession {
     await handle.seekHint(offset);
   }
 
+  Future<void> _checkpointTerminalError() async {
+    if (_terminalErrorCheckpointed || !_hasConfirmedPlayback || _controller == null) {
+      return;
+    }
+    _terminalErrorCheckpointed = true;
+    await _saveProgress();
+    onProgressSaved?.call();
+  }
+
   Future<void> _saveProgress({bool completed = false}) async {
     final repository = progress;
     final values = settings?.values;
     if (repository == null ||
         _controller == null ||
+        !_hasConfirmedPlayback ||
         (values != null && !rememberPositionOf(values))) {
       return;
     }
+    final position = _confirmedPosition ?? _playback.position;
+    final duration = _confirmedDuration ?? _playback.duration;
     try {
       final selected = _playback.selected;
       logger?.debug(
-        'save progress ${media.id} ${_playback.position.inSeconds}/${_playback.duration.inSeconds}s',
+        'save progress ${media.id} ${position.inSeconds}/${duration.inSeconds}s',
       );
       await repository.upsert(
         PlaybackProgress(
           mediaId: media.id,
-          position: _playback.position,
-          duration: _playback.duration,
+          position: position,
+          duration: duration,
           updatedAt: DateTime.now().toUtc(),
           // Kodi 6.1: watched from 90 %.
           completed:
               completed ||
               _playback.isCompleted ||
-              (_playback.duration > Duration.zero &&
-                  _playback.position >= _playback.duration * 0.9),
+              (duration > Duration.zero && position >= duration * 0.9),
           audioTrackId: selected.audio.id,
           subtitleTrackId: selected.subtitle.id,
         ),

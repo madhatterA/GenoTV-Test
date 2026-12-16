@@ -26,5 +26,5 @@ Pod::Spec.new do |s|
                      '${PODS_TARGET_SRCROOT}/../tool/build_remux.sh',
                      '${PODS_TARGET_SRCROOT}/../tool/build_ffmpeg.sh'],
     :output_files => ['${PODS_TARGET_SRCROOT}/libs/libcast_remux.dylib']
-  }]
+  }] unless ENV["GENOTV_MACOS_NATIVE_ARCHIVE_VERIFIED"] == "1"
 end

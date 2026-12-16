@@ -31,21 +31,29 @@ const genotvAppVersion = String.fromEnvironment(
   defaultValue: '0.4.0+2',
 );
 
+/// Default per-file byte cap for debug log runs (independently bounded).
+const int defaultDebugLogMaxBytes = 10 * 1024 * 1024;
+
 /// A sink writing one `genotv_<version>_<yyyyMMdd-HHmmss>.log` per run into
 /// [directory], debug included, with a header line first.
 RotatingFileLogSink debugFileLogSink(
   Directory directory, {
   required String device,
   DateTime? now,
+  int maxBytes = defaultDebugLogMaxBytes,
 }) {
   final t = (now ?? DateTime.now());
   String two(int v) => v.toString().padLeft(2, '0');
   final stamp =
       '${t.year}${two(t.month)}${two(t.day)}-${two(t.hour)}${two(t.minute)}${two(t.second)}';
   final fileName = 'genotv_${genotvAppVersion}_$stamp.log';
-  final sink = RotatingFileLogSink(maxBytes: 1 << 40, fileName: fileName);
-  directory.createSync(recursive: true);
-  sink.attach(directory, verbose: () => true);
+  final sink = RotatingFileLogSink(maxBytes: maxBytes, fileName: fileName);
+  try {
+    directory.createSync(recursive: true);
+    sink.attach(directory, verbose: () => true);
+  } on Object catch (error) {
+    stderr.writeln('debug log directory unavailable: $error');
+  }
   sink.write(LogRecord(
     level: LogLevel.info,
     scope: 'debuglog',
@@ -55,7 +63,10 @@ RotatingFileLogSink debugFileLogSink(
   ));
   // A blocked UI isolate writes nothing: the watchdog writes for it.
   unawaited(
-    startStallWatchdog('${directory.path}${Platform.pathSeparator}$fileName'),
+    startStallWatchdog(
+      '${directory.path}${Platform.pathSeparator}$fileName',
+      maxBytes: maxBytes,
+    ).catchError((Object _) {}),
   );
   return sink;
 }

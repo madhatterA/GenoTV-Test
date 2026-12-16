@@ -470,7 +470,14 @@ Future<void> openTmdbDetail(
   TmdbDetails? hooksFor;
 
   final cardPresentation = MovieDetailPresentation(
-    item: MediaItem(id: item.id, title: item.title, kind: item.kind),
+    item: MediaItem(
+      id: item.id,
+      title: item.title,
+      kind: item.kind,
+      imdbId: item.imdbId,
+      tmdbId: item.tmdbId,
+      year: item.year,
+    ),
     poster: item.artwork,
     year: item.year?.toString(),
   );

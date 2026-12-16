@@ -10,5 +10,3 @@ surface.state.addListener(() => print(surface.state.value)); // hdrNative | sdrN
 // in build(): Stack([surface.build(), controls...])  (only when state.mode != texture)
 await surface.dispose(); // before player.dispose()
 ```
-
-`example/` is the proof harness (see `example/lib/main.dart` for the environment variables).

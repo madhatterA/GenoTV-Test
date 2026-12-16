@@ -25,8 +25,9 @@ class Aria2Window {
     this.options,
     this.timing,
     this.priority,
-    this.logger,
-  );
+    this.logger, [
+    this.onAnswer,
+  ]);
   final SourceSpec spec;
   final ByteRange range;
   final int total;
@@ -38,9 +39,12 @@ class Aria2Window {
   final int Function(int next) priority;
   final AppLogger? logger;
   final OpenTiming? timing;
+  final void Function(OriginAnswer)? onAnswer;
   int? gid;
   Object? failure;
   bool _closed = false;
+  final _abort = RequestCancelToken();
+  void interrupt() => _abort.cancel();
   RangeSet copied = RangeSet.empty();
   File get file => File('${directory.path}/window.bin');
   Uri get uri => Uri.parse('http://127.0.0.1:${server.port}/window');
@@ -54,6 +58,7 @@ class Aria2Window {
     OpenTiming? timing,
     int Function(int next)? priority,
     AppLogger? logger,
+    void Function(OriginAnswer)? onAnswer,
   ]) async {
     final directory = await cache.createTemp('aria2-window-');
     try {
@@ -68,6 +73,7 @@ class Aria2Window {
         timing,
         priority ?? (_) => LanePriority.readAhead,
         logger,
+        onAnswer,
       );
       server.listen(window._serve);
       return window;
@@ -137,8 +143,10 @@ class Aria2Window {
           start: range.start + start,
           endInclusive: range.start + end,
           priority: priority,
+          abort: _abort,
           limit: () => downloadLimit(options),
           logger: logger,
+          onAnswer: onAnswer,
         ).map((chunk) {
           timing?.markOnce('first origin byte (window)');
           return chunk;

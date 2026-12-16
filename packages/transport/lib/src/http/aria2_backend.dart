@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'package:contracts/contracts.dart';
+import 'package:core/core.dart' show RequestCancelToken;
 
 import '../open_timing.dart';
 import 'ffi/aria2_ffi_session.dart' show Aria2RamStore;
@@ -63,6 +64,7 @@ abstract interface class Aria2Backend {
     int? ramRingBytes,
     void Function()? onDiskFull,
     Uint8List? head,
+    String? validator,
   });
 
   /// With [ramRingBytes] the download goes to a memory store (cap 2 x ring) and nothing to disk;
@@ -70,8 +72,15 @@ abstract interface class Aria2Backend {
   /// The job's memory store, or null for a disk download.
   Aria2RamStore? ramStore(String jobId);
 
-  /// Disk full: the sized download continues in a new memory store; the disk copy is forgotten and deleted.
-  Future<Aria2RamStore> moveToRam(String jobId, int ringBytes);
+  /// Disk full: the sized download continues in a new memory store once origin continuity is proven;
+  /// the disk copy is forgotten and deleted.
+  Future<Aria2RamStore> moveToRam(
+    String jobId,
+    int ringBytes, {
+    int? resumeFrom,
+    Future<void> Function()? onContinuityProven,
+    RequestCancelToken? abort,
+  });
 
   /// Applies changed live settings (the download rate cap) to the running
   /// jobs and to windows opened later.

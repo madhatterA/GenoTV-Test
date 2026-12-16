@@ -133,7 +133,7 @@ TitleMatch? matchTitle(MediaItem item, Iterable<MediaItem> candidates) {
 }
 
 /// Lets a provider that cannot read another catalogue's titles still serve
-/// them (Part 06 p04, best effort). For a `moviejavan:` / `ccloud:` title that
+/// them (Part 06 p04, best effort). For a `moviejavan:`, `ccloud:`, or `film2media:` title that
 /// is not [inner]'s own:
 /// - [catalogue] true: the same title is searched on [inner] and played from
 ///   there;
@@ -147,7 +147,7 @@ class CrossMatchProvider implements SourceProvider {
     required this.cache,
     this.catalogue = false,
     this.imdbOf,
-    this.foreignPrefixes = const ['moviejavan:', 'ccloud:'],
+    this.foreignPrefixes = const ['moviejavan:', 'ccloud:', 'film2media:'],
   });
 
   final SourceProvider inner;

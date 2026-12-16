@@ -26,13 +26,24 @@ const _stateComplete = 3;
 /// [Aria2Backend] backed by the in-process libaria2 shim (statically linked on
 /// iOS, `libtransport_aria2_shim.dylib` on macOS). No aria2c program exists.
 final class Aria2FfiBackend implements Aria2Backend {
-  Aria2FfiBackend({this.library, AppLogger? logger, this.onDiskFull})
-    : _logger = logger?.scoped('transport.http.aria2_ffi');
+  final bool boundedTransfers;
+
+  Aria2FfiBackend({
+    this.library,
+    AppLogger? logger,
+    this.onDiskFull,
+    this.boundedTransfers = false,
+    this.stopSpeculativeReads,
+    @visibleForTesting this.beforeDiskWrite,
+  }) : _logger = logger?.scoped('transport.http.aria2_ffi');
   final DynamicLibrary? library;
 
   /// Called when aria2 reports it ran out of disk space; the download is then
   /// retried through the normal window-retry path.
   final void Function()? onDiskFull;
+  final bool Function()? stopSpeculativeReads;
+  @visibleForTesting
+  final void Function(String phase, int offset)? beforeDiskWrite;
   final AppLogger? _logger;
   final Map<String, _Job> _jobs = <String, _Job>{};
   Aria2FfiSession? _session;
@@ -42,8 +53,16 @@ final class Aria2FfiBackend implements Aria2Backend {
   /// Memory store ids are process-wide (the native registry is), so the counter is too.
   static int _nextStoreId = 1000;
 
-  /// A disk write failed for lack of space: the app-wide callback (limits), then the job's own (it moves to memory).
+  /// A disk write failed for lack of space: freeze disk writes immediately, then
+  /// notify the app-wide callback (limits) and the job's own (it moves to memory).
   void _noteDiskFull(_Job job) {
+    if (job.ram == null && !job.diskFrozen) {
+      job.diskFrozen = true;
+      job.through?.cancel();
+      job.through?.abort.cancel();
+      job.tailAbort.cancel();
+      job.window?.interrupt();
+    }
     onDiskFull?.call();
     job.onDiskFull?.call();
   }
@@ -86,6 +105,7 @@ final class Aria2FfiBackend implements Aria2Backend {
     int? ramRingBytes,
     void Function()? onDiskFull,
     Uint8List? head,
+    String? validator,
   }) async {
     await start();
     if (totalBytes == null) {
@@ -101,12 +121,13 @@ final class Aria2FfiBackend implements Aria2Backend {
         spec,
         outPath,
         totalBytes: size,
-        initialWindow: ByteRange(0, size - 1),
+        initialWindow: ByteRange(0, boundedTransfers ? math.min(size, _throughMin) - 1 : size - 1),
         options: options,
         timing: timing,
         ramRingBytes: ramRingBytes,
         onDiskFull: onDiskFull,
         head: probe.head,
+        validator: probe.validator,
       );
     }
     final output = File(outPath);
@@ -128,7 +149,9 @@ final class Aria2FfiBackend implements Aria2Backend {
       ..desired = initialWindow
       ..ram = ram
       ..ringBytes = ramRingBytes ?? 0
-      ..onDiskFull = onDiskFull;
+      ..onDiskFull = onDiskFull
+      ..validator = validator
+      ..validatorKnown = validator != null;
     final control = File('$outPath.aria2');
     var reusable = false;
     // A memory download keeps nothing on disk: no partial, no coverage file.
@@ -161,16 +184,29 @@ final class Aria2FfiBackend implements Aria2Backend {
       if (await output.exists()) await output.delete();
       if (await control.exists()) await control.delete();
     }
-    await _saveCoverage(job);
     final jobId = 'bounded-${_nextJob++}';
     _jobs[jobId] = job;
-    unawaited(_prefetchTail(job));
+    job.tailDone = (stopSpeculativeReads?.call() ?? false)
+        ? Future<void>.value()
+        : _prefetchTail(job);
     try {
       await job.run(() async {
-        if (head != null) await _storeHead(job, head);
-        await _queueBounded(job);
+        try {
+          await _saveCoverage(job);
+        } on Object catch (error) {
+          if (!_isDiskFull(error)) rethrow;
+          _noteDiskFull(job);
+        }
+        if (head != null && (job.ram != null || !job.diskFrozen)) {
+          await _storeHead(job, head);
+        }
+        if (job.ram != null || !job.diskFrozen) {
+          await _queueBounded(job);
+        }
       });
     } catch (_) {
+      job.tailAbort.cancel();
+      await job.tailDone;
       _jobs.remove(jobId);
       if (ram != null) await _releaseRam(ram);
       rethrow;
@@ -292,6 +328,7 @@ final class Aria2FfiBackend implements Aria2Backend {
             await _cancelWindow(job);
           }
         }
+        if (job.ram == null && job.diskFrozen) return;
         await _queueBounded(job);
         if (!updateAhead) await _statusBounded(job);
       });
@@ -322,7 +359,8 @@ final class Aria2FfiBackend implements Aria2Backend {
       // ponytail: an alive seek window is never inside an evicted range
       // (it sits at the play head, eviction happens a back window away).
       job.evicted = job.evicted.add(range);
-      if (job.totalBytes != null) await _saveCoverage(job);
+      job.changes.add(job.copied);
+      if (job.totalBytes != null && !job.diskFrozen) await _saveCoverage(job);
     });
   }
 
@@ -359,19 +397,27 @@ final class Aria2FfiBackend implements Aria2Backend {
     final job = _jobs[jobId];
     final total = job?.totalBytes;
     if (job == null || total == null || offset < 0 || offset >= total) return;
+    if (job.closing || job.waitingForOrigin) return;
+    if (job.ram == null && job.diskFrozen) return;
     final running = job.through;
     if (running != null &&
         !running.finished &&
+        !running.cancelled &&
         offset >= running.position &&
         offset - running.position < _throughReuse) {
       return;
     }
     running?.cancel();
-    final next = _ReadThrough(offset);
+    final next = _ReadThrough(offset, ++job.generation);
     job.through = next;
     job.timing?.mark('read-through from $offset');
-    _logger?.info('read-through started at $offset');
-    unawaited(_runReadThrough(job, next));
+    _logger?.info(
+      'read-through started at $offset',
+      data: {'generation': next.generation},
+    );
+    final task = _runReadThrough(job, next);
+    job.throughTasks.add(task);
+    unawaited(task.whenComplete(() => job.throughTasks.remove(task)));
   }
 
   Future<void> _runReadThrough(_Job job, _ReadThrough run) async {
@@ -380,8 +426,10 @@ final class Aria2FfiBackend implements Aria2Backend {
       for (var attempt = 1; !run.cancelled; attempt++) {
         try {
           if (job.ram == null) {
+            if (job.diskFrozen || job.closing) return;
             out ??= await job.file.open(mode: FileMode.writeOnlyAppend);
           }
+          if (run.cancelled) return;
           await _streamThrough(job, run, out);
           return;
         } on TransportFailure catch (error) {
@@ -440,19 +488,37 @@ final class Aria2FfiBackend implements Aria2Backend {
       options: job.options,
       headers: originHeaders(job.spec, job.options),
       start: run.position,
-      endInclusive: total - 1,
+      abort: run.abort,
+      endInclusive: boundedTransfers
+          ? math.min(total - 1, run.start + OriginLane.firstPiece - 1)
+          : total - 1,
       priority: (_) => LanePriority.demand,
       limit: () => downloadLimit(job.options),
       logger: _logger,
+      onAnswer: job.recordAnswer,
     );
     await for (final chunk in chunks) {
-      if (run.cancelled) return;
+      if (run.cancelled || job.closing) return;
+      if (run.position == run.start) {
+        _logger?.debug(
+          'read-through first byte',
+          data: {
+            'generation': run.generation,
+            'offset': run.position,
+            'ms': run.watch.elapsedMilliseconds,
+          },
+        );
+      }
       job.timing?.markOnce('first origin byte (read-through)');
       if (job.ram case final ram?) {
         ram.write(run.position, chunk);
       } else {
+        if (job.diskFrozen) return;
+        beforeDiskWrite?.call('readThrough', run.position);
         await out!.setPosition(run.position);
+        if (run.cancelled || job.diskFrozen) return;
         await out.writeFrom(chunk);
+        if (run.cancelled) return;
       }
       final written = ByteRange(run.position, run.position + chunk.length - 1);
       run.position += chunk.length;
@@ -488,19 +554,52 @@ final class Aria2FfiBackend implements Aria2Backend {
   Future<void> restart(String jobId, int offset) {
     final job = _jobs[jobId];
     if (job == null || job.totalBytes == null) return Future<void>.value();
-    job.through?.cancel();
-    return job
-        .run(() async {
-          await _cancelWindow(job);
-          job.retryAt = null;
-          job.outage = null;
-          job.desired ??= ByteRange(
-            offset,
-            (offset + _firstWindow * 8 - 1).clamp(offset, job.totalBytes! - 1),
-          );
-          await _queueBounded(job);
-        })
-        .then((_) => readThrough(jobId, offset));
+    if (job.closing || job.waitingForOrigin) return Future<void>.value();
+    if (job.ram == null && job.diskFrozen) return Future<void>.value();
+    final epoch = job.seekEpoch;
+    final demand = job.demand;
+    final window = job.window;
+    final generation = job.generation;
+    final watch = Stopwatch()..start();
+    job.interruptReads();
+    bool superseded() =>
+        job.closing ||
+        job.seekEpoch != epoch ||
+        job.generation != generation ||
+        job.waitingForOrigin ||
+        job.demand != demand;
+    return job.run(() async {
+      if (job.closing) return;
+      _logger?.debug(
+        'restart acquired queue',
+        data: {
+          'ms': watch.elapsedMilliseconds,
+          'generation': generation,
+          'offset': offset,
+        },
+      );
+      if (identical(window, job.window)) {
+        await _cancelWindow(job, restarting: true);
+      }
+      if (superseded()) return;
+      job.retryAt = null;
+      job.outage = null;
+      job.desired ??= ByteRange(
+        offset,
+        (offset + _firstWindow * 8 - 1).clamp(offset, job.totalBytes! - 1),
+      );
+      await _queueBounded(job);
+      if (superseded()) return;
+      _logger?.debug(
+        'restart requeued',
+        data: {
+          'ms': watch.elapsedMilliseconds,
+          'generation': generation,
+          'offset': offset,
+        },
+      );
+      await readThrough(jobId, offset);
+    });
   }
 
   @override
@@ -531,7 +630,7 @@ final class Aria2FfiBackend implements Aria2Backend {
   static const Duration _coverageInterval = Duration(seconds: 5);
 
   Future<void> _saveCoverageIfDue(_Job job) async {
-    if (job.ram != null) return;
+    if (job.ram != null || job.diskFrozen || job.closing) return;
     final have = rangesLength(job.copied);
     if (have - job.savedBytes < _coverageEvery &&
         DateTime.now().difference(job.savedAt) < _coverageInterval) {
@@ -542,7 +641,7 @@ final class Aria2FfiBackend implements Aria2Backend {
   }
 
   Future<void> _saveCoverage(_Job job) async {
-    if (job.ram != null) return;
+    if (job.ram != null || job.diskFrozen || job.closing) return;
     job.savedBytes = rangesLength(job.copied);
     job.savedAt = DateTime.now();
     final control = File('${job.file.path}.aria2');
@@ -559,6 +658,16 @@ final class Aria2FfiBackend implements Aria2Backend {
 
   Future<BackendStatus> _statusBounded(_Job job, {bool queue = true}) async {
     if (job.fatal case final fatal?) throw fatal;
+    if (job.ram == null && job.diskFrozen) {
+      await _cancelWindow(job);
+      return BackendStatus(
+        totalBytes: job.totalBytes,
+        available: job.copied,
+        paused: true,
+        stall: job.outage,
+        waitUntil: job.waitUntil,
+      );
+    }
     final window = job.window;
     final epoch = job.seekEpoch;
     final slice = Stopwatch()..start();
@@ -571,10 +680,20 @@ final class Aria2FfiBackend implements Aria2Backend {
       final broken = window.failure ?? snapshot.failure;
       if (broken != null) {
         // The origin rejecting the request for good (no range support, a
-        // changed file) is final; anything else is the network, retried.
+        // changed file, 401/403 authorization rejection) is final; anything else retries.
         if (broken is TransportFailure) throw broken;
-        if (_isDiskFull(broken)) _noteDiskFull(job);
-        await _stallWindow(job, broken);
+        if (isPermanentAuthCause(broken)) {
+          final auth = TransportFailure.httpUnreachable(cause: broken);
+          job.fatal = auth;
+          await _cancelWindow(job);
+          throw auth;
+        }
+        if (_isDiskFull(broken)) {
+          _noteDiskFull(job);
+          await _cancelWindow(job);
+        } else {
+          await _stallWindow(job, broken);
+        }
         return BackendStatus(
           totalBytes: job.totalBytes,
           available: job.copied,
@@ -600,12 +719,14 @@ final class Aria2FfiBackend implements Aria2Backend {
         }
       }
       try {
+        if (job.ram == null) beforeDiskWrite?.call('status', window.range.start);
         await window.copyAvailable(
           wanted,
           job.ram == null ? job.file : null,
           releaseCopied: true,
           shouldStop: () =>
               job.seekEpoch != epoch ||
+              (job.ram == null && job.diskFrozen) ||
               slice.elapsedMilliseconds > _copySlice.inMilliseconds,
           onCopied: (range) {
             final copied = ByteRange(
@@ -620,24 +741,26 @@ final class Aria2FfiBackend implements Aria2Backend {
             job.changes.add(job.copied);
           },
         );
+        await _saveCoverageIfDue(job);
       } on FileSystemException catch (error) {
         if (!_isDiskFull(error)) rethrow;
         _noteDiskFull(job);
-        await _stallWindow(job, error);
+        await _cancelWindow(job);
         return BackendStatus(
           totalBytes: job.totalBytes,
           available: job.copied,
-          paused: false,
+          paused: true,
           stall: job.outage,
         );
       }
-      await _saveCoverageIfDue(job);
       if (snapshot.state == _stateComplete &&
           window.copied.containsRange(ByteRange(0, window.range.length - 1))) {
         await _cancelWindow(job);
       }
     }
-    if (queue) await _queueBounded(job);
+    if (queue && (job.ram != null || !job.diskFrozen)) {
+      await _queueBounded(job);
+    }
     return BackendStatus(
       totalBytes: job.totalBytes,
       available: job.copied,
@@ -663,6 +786,8 @@ final class Aria2FfiBackend implements Aria2Backend {
     if (job.ram case final ram?) {
       ram.write(start, bytes);
     } else {
+      if (job.diskFrozen || job.closing) return;
+      beforeDiskWrite?.call(start == 0 ? 'head' : 'tail', start);
       final out = await job.file.open(mode: FileMode.writeOnlyAppend);
       try {
         await out.setPosition(start);
@@ -694,17 +819,32 @@ final class Aria2FfiBackend implements Aria2Backend {
   /// otherwise waits for the head download to finish. The last 1 MiB is the second request of the open
   /// sequence; the rest of the last 16 MiB follows with the lowest priority. Best effort: a failure is
   /// logged and the normal window path serves the seek.
+  /// Stops speculative background reads (tail prefetch / non-demanded ahead window)
+  /// immediately on critical memory pressure.
+  Future<void> cancelSpeculative(String jobId) {
+    final job = _jobs[jobId];
+    if (job == null) return Future<void>.value();
+    job.tailAbort.cancel();
+    return job.run(() async {
+      job.desired = null;
+      await _cancelWindow(job);
+    });
+  }
+
   Future<void> _prefetchTail(_Job job) async {
+    if (stopSpeculativeReads?.call() ?? false) return;
     final total = job.totalBytes!;
     if (total < 4 * 1024 * 1024) return;
     // ponytail: files under 64 MiB get a quarter of themselves, not a whole 16 MiB.
-    final from = total - math.min<int>(_tailPrefetch, total ~/ 4);
+    final tailBytes = boundedTransfers ? 2 * _tailIndex : _tailPrefetch;
+    final from = total - math.min<int>(tailBytes, total ~/ 4);
     final index = total - _tailIndex;
     for (final (range, priority) in [
       (ByteRange(index, total - 1), LanePriority.open),
       if (index > from) (ByteRange(from, index - 1), LanePriority.tail),
     ]) {
       try {
+        if (job.tailAbort.isCancelled || (job.ram == null && job.diskFrozen)) return;
         if (job.copied.containsRange(range)) continue;
         final bytes = BytesBuilder(copy: false);
         await for (final chunk in OriginLane.read(
@@ -712,18 +852,30 @@ final class Aria2FfiBackend implements Aria2Backend {
           options: job.options,
           headers: originHeaders(job.spec, job.options),
           start: range.start,
+          abort: job.tailAbort,
           endInclusive: range.endInclusive,
           priority: (_) => priority,
           limit: () => downloadLimit(job.options),
           logger: _logger,
+          onAnswer: job.recordAnswer,
         )) {
           // A closed job drops the rest of its read.
-          if (!_jobs.containsValue(job)) return;
+          if (!_jobs.containsValue(job) || (job.ram == null && job.diskFrozen)) return;
           bytes.add(chunk);
         }
+        if (job.tailAbort.isCancelled ||
+            job.closing ||
+            !_jobs.containsValue(job) ||
+            (job.ram == null && job.diskFrozen)) {
+          return;
+        }
         await job.run(() async {
-          if (_jobs.containsValue(job))
+          if (!job.tailAbort.isCancelled &&
+              !job.closing &&
+              _jobs.containsValue(job) &&
+              (job.ram != null || !job.diskFrozen)) {
             await _store(job, range.start, bytes.takeBytes());
+          }
         });
       } catch (error, stack) {
         if (_isDiskFull(error)) _noteDiskFull(job);
@@ -754,6 +906,7 @@ final class Aria2FfiBackend implements Aria2Backend {
 
   Future<void> _queueBounded(_Job job) async {
     if (job.window != null) return;
+    if (job.ram == null && job.diskFrozen) return;
     final retryAt = job.retryAt;
     if (retryAt != null && DateTime.now().isBefore(retryAt)) return;
     final desired = job.desired;
@@ -777,25 +930,30 @@ final class Aria2FfiBackend implements Aria2Backend {
       end = gap.start + _firstWindow - 1;
     }
     job.firstWindowOpened = true;
-    final window = await _openWindow(
-      job,
-      ByteRange(gap.start, end),
-      job.totalBytes!,
-    );
-    job.window = window;
-    job.timing?.markOnce('first window opened ${window.range}');
+    Aria2Window? window;
     try {
+      window = await _openWindow(
+        job,
+        ByteRange(gap.start, end),
+        job.totalBytes!,
+      );
+      job.window = window;
+      job.timing?.markOnce('first window opened ${window.range}');
       window.gid = await _retryBusy(
         () => _requireSession().addUri(
-          window.uri,
+          window!.uri,
           directory: window.file.parent.path,
           output: window.file.uri.pathSegments.last,
           options: _windowOptions(job),
         ),
       );
-    } catch (_) {
+    } catch (error) {
       job.window = null;
-      await _closeWindow(job, window);
+      if (window != null) await _closeWindow(job, window);
+      if (job.ram == null && _isDiskFull(error)) {
+        _noteDiskFull(job);
+        return;
+      }
       rethrow;
     }
   }
@@ -810,6 +968,7 @@ final class Aria2FfiBackend implements Aria2Backend {
       job.timing,
       (next) => _windowPriority(job, next),
       _logger,
+      job.recordAnswer,
     );
     try {
       // The window's bytes land in the stream's store at their own file offsets.
@@ -871,7 +1030,7 @@ final class Aria2FfiBackend implements Aria2Backend {
     );
   }
 
-  Future<void> _cancelWindow(_Job job) async {
+  Future<void> _cancelWindow(_Job job, {bool restarting = false}) async {
     final window = job.window;
     if (window == null) return;
     final gid = window.gid;
@@ -888,6 +1047,7 @@ final class Aria2FfiBackend implements Aria2Backend {
           error: error,
           stack: stack,
         );
+        if (restarting) throw TransportFailure.httpUnreachable(cause: error);
       }
     }
     await _closeWindow(job, window);
@@ -898,34 +1058,148 @@ final class Aria2FfiBackend implements Aria2Backend {
   Aria2RamStore? ramStore(String jobId) => _jobs[jobId]?.ram;
 
   @override
-  Future<Aria2RamStore> moveToRam(String jobId, int ringBytes) {
+  Future<Aria2RamStore> moveToRam(
+    String jobId,
+    int ringBytes, {
+    int? resumeFrom,
+    Future<void> Function()? onContinuityProven,
+    RequestCancelToken? abort,
+  }) {
     final job = _jobs[jobId];
-    if (job == null || job.totalBytes == null) {
-      return Future.error(
-        StateError('only a sized download can move to memory'),
+    if (job == null) {
+      return Future.error(StateError('unknown download $jobId'));
+    }
+    if (job.totalBytes == null || job.totalBytes! <= 0) {
+      const failure = TransportFailure.httpNoRangeSupport(
+        cause:
+            'cannot migrate HTTP stream to RAM without total size and range support',
       );
+      job.migrationAttempted = true;
+      job.migrationFailure ??= failure;
+      job.fatal ??= failure;
+      return Future.error(failure);
     }
     return job.run(() async {
+      if (job.closing || (abort?.isCancelled ?? false)) {
+        throw const TransportFailure.engineUnavailable(
+          cause: 'HTTP stream closed before migration',
+        );
+      }
       final existing = job.ram;
       if (existing != null) return existing;
+      if (job.migrationAttempted) {
+        throw job.migrationFailure ??
+            const TransportFailure.engineUnavailable(
+              cause: 'disk-to-RAM migration already failed',
+            );
+      }
+      job.migrationAttempted = true;
+      if (ringBytes <= 0) {
+        const failure = TransportFailure.engineUnavailable(
+          cause: 'insufficient memory grant for disk-to-RAM migration',
+        );
+        job.migrationFailure = failure;
+        job.fatal = failure;
+        throw failure;
+      }
+
+      // Freeze new disk writes and stop active disk writers before probing,
+      // keeping the disk file and availability intact until continuity passes.
+      job.diskFrozen = true;
+      job.tailAbort.cancel();
       job.through?.cancel();
+      job.through?.abort.cancel();
+      await job.waitReadThrough();
       await _cancelWindow(job);
+
+      final total = job.totalBytes!;
+      final logicalOffset = (resumeFrom ?? job.demand?.start ?? job.desired?.start ?? 0)
+          .clamp(0, total - 1);
+      final firstGap = job.copied.firstGapFrom(logicalOffset);
+      final probeOffset = (firstGap.start < total ? firstGap.start : logicalOffset)
+          .clamp(0, total - 1);
+
+      try {
+        final answer = await _probeMigrationContinuity(
+          job,
+          probeOffset,
+          total,
+          abort: abort,
+        );
+        final expectedValidator = job.validator;
+        if (expectedValidator != null && answer.validator != expectedValidator) {
+          throw TransportFailure.httpValidatorChanged(
+            cause:
+                'validator changed during migration: expected $expectedValidator, got ${answer.validator}',
+          );
+        }
+        if (answer.total != total) {
+          throw TransportFailure.httpValidatorChanged(
+            cause:
+                'size changed during migration: expected $total, got ${answer.total}',
+          );
+        }
+      } on Object catch (error) {
+        if (job.closing || (abort?.isCancelled ?? false)) {
+          throw const TransportFailure.engineUnavailable(
+            cause: 'HTTP stream closed during migration',
+          );
+        }
+        final failure = error is TransportFailure
+            ? error
+            : TransportFailure.httpUnreachable(cause: error);
+        job.migrationFailure = failure;
+        job.fatal = failure;
+        throw failure;
+      }
+
+      if (job.closing || (abort?.isCancelled ?? false)) {
+        throw const TransportFailure.engineUnavailable(
+          cause: 'HTTP stream closed during migration',
+        );
+      }
+
+      await onContinuityProven?.call();
+
       final ram = _requireSession().ramStore(_nextStoreId++);
+      try {
+        await _retryBusy(
+          () => ram.register(job.file.path, ringBytes: ringBytes),
+        );
+      } catch (_) {
+        await _releaseRam(ram);
+        rethrow;
+      }
       job.ram = ram;
       job.ringBytes = ringBytes;
-      // The disk copy is not trusted (the disk is full): everything is fetched again as playback asks.
+      // The disk copy is not trusted (the disk is full): everything is fetched again from logicalOffset.
       job.copied = RangeSet.empty();
       job.evicted = RangeSet.empty();
       job.failures = 0;
       job.outage = null;
       job.retryAt = null;
+      final span = math.min(
+        total - logicalOffset,
+        math.max(_firstWindow, math.min(ringBytes, job.desired?.length ?? ringBytes)),
+      );
+      job.desired = span > 0
+          ? ByteRange(
+              logicalOffset,
+              (logicalOffset + span - 1).clamp(logicalOffset, total - 1),
+            )
+          : null;
+      job.demand = job.desired;
       for (final path in [
         job.file.path,
         '${job.file.path}.aria2',
         '${job.file.path}.evicted',
       ]) {
         final file = File(path);
-        if (await file.exists()) await file.delete();
+        try {
+          if (await file.exists()) await file.delete();
+        } on PathNotFoundException {
+          // Already removed.
+        }
       }
       job.changes.add(job.copied);
       await _queueBounded(job);
@@ -933,11 +1207,63 @@ final class Aria2FfiBackend implements Aria2Backend {
     });
   }
 
+  Future<OriginAnswer> _probeMigrationContinuity(
+    _Job job,
+    int offset,
+    int total, {
+    RequestCancelToken? abort,
+  }) async {
+    final cancel = RequestCancelToken();
+    final unregisterJob = job.migrationAbort.onCancel(cancel.cancel);
+    final unregisterCaller = abort?.onCancel(cancel.cancel);
+    try {
+      OriginAnswer? answer;
+      final bytes = await readAll(
+        OriginLane.read(
+          job.spec.uri,
+          options: job.options,
+          headers: originHeaders(job.spec, job.options),
+          start: offset,
+          endInclusive: offset,
+          priority: (_) => LanePriority.open,
+          what: 'migration continuity probe',
+          single: true,
+          logger: _logger,
+          abort: cancel,
+          onAnswer: (a) => answer = a,
+        ),
+      );
+      if (cancel.isCancelled) {
+        throw const TransportFailure.engineUnavailable(
+          cause: 'migration continuity probe aborted',
+        );
+      }
+      if (bytes.length != 1) {
+        throw TransportFailure.httpUnreachable(
+          cause: 'migration probe expected 1 byte at $offset, got ${bytes.length}',
+        );
+      }
+      final first = answer;
+      if (first == null) {
+        throw const TransportFailure.httpUnreachable(
+          cause: 'migration probe completed without an origin answer',
+        );
+      }
+      return first;
+    } finally {
+      unregisterJob();
+      unregisterCaller?.call();
+    }
+  }
+
   @override
   Future<void> remove(String jobId) async {
     final job = _jobs[jobId];
     if (job == null) return;
-    job.through?.cancel();
+    job.closing = true;
+    job.interruptReads();
+    await job.waitReadThrough();
+    await job.tailDone;
     await job.run(() async {
       try {
         await _statusBounded(job, queue: false);
@@ -950,7 +1276,7 @@ final class Aria2FfiBackend implements Aria2Backend {
         );
       } finally {
         await _cancelWindow(job);
-        if (job.ram == null) {
+        if (job.ram == null && !job.diskFrozen) {
           await _saveCoverage(job);
           final marker = File('${job.file.path}.evicted');
           if (await marker.exists()) await marker.delete();
@@ -966,6 +1292,8 @@ final class Aria2FfiBackend implements Aria2Backend {
   @override
   Future<void> stop() async {
     for (final job in _jobs.values) {
+      job.closing = true;
+      job.interruptReads();
       job.ram?.release();
     }
     final session = _session;
@@ -974,6 +1302,8 @@ final class Aria2FfiBackend implements Aria2Backend {
     session?.dispose();
     for (final job in _jobs.values.toList()) {
       job.through?.cancel();
+      await job.waitReadThrough();
+      await job.tailDone;
       await job.run(() async {
         await job.window?.close();
         await job.close();
@@ -1039,6 +1369,27 @@ class _Job {
   Aria2RamStore? ram;
   int ringBytes = 0;
   void Function()? onDiskFull;
+  String? validator;
+  bool validatorKnown = false;
+  bool diskFrozen = false;
+  bool migrationAttempted = false;
+  TransportFailure? migrationFailure;
+  final migrationAbort = RequestCancelToken();
+  final Set<Future<void>> throughTasks = {};
+  Future<void>? tailDone;
+
+  void recordAnswer(OriginAnswer answer) {
+    if (!validatorKnown) {
+      validator = answer.validator;
+      validatorKnown = true;
+    }
+  }
+
+  Future<void> waitReadThrough() async {
+    while (throughTasks.isNotEmpty) {
+      await Future.wait(throughTasks.toList());
+    }
+  }
 
   /// Every downloaded byte moves into the file, not only demanded ones.
   bool copyAll = false;
@@ -1049,6 +1400,20 @@ class _Job {
   RangeSet copied = RangeSet.empty();
   OpenTiming? timing;
   _ReadThrough? through;
+  int generation = 0;
+  bool closing = false;
+  bool get waitingForOrigin =>
+      waitUntil != null && DateTime.now().isBefore(waitUntil!);
+  final tailAbort = RequestCancelToken();
+  void interruptReads() {
+    final previous = through;
+    through = null;
+    previous?.cancel();
+    previous?.abort.cancel();
+    window?.interrupt();
+    tailAbort.cancel();
+    migrationAbort.cancel();
+  }
 
   /// A final origin answer from the read-through; the next status poll throws it.
   TransportFailure? fatal;
@@ -1082,7 +1447,10 @@ class _Job {
 
 /// One origin GET streaming into the file from [start]; [position] is the next byte to write.
 class _ReadThrough {
-  _ReadThrough(this.start) : position = start;
+  _ReadThrough(this.start, this.generation) : position = start;
+  final int generation;
+  final watch = Stopwatch()..start();
+  final abort = RequestCancelToken();
   final int start;
   int position;
   bool cancelled = false;

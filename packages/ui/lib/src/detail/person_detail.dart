@@ -62,26 +62,28 @@ class _PersonDetailScreenState extends State<PersonDetailScreen> {
   );
 
   @override
-  void initState() {
-    super.initState();
-    _loadKnown();
+  void didUpdateWidget(PersonDetailScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.person.id != widget.person.id ||
+        oldWidget.person.isCrew != widget.person.isCrew ||
+        oldWidget.initialKind != widget.initialKind) {
+      _kind = widget.initialKind;
+      _bioExpanded = false;
+      _known = const [];
+      _knownRequest++;
+    }
   }
 
-  /// "Known for": the first 10 titles of the filmography list below.
-  Future<void> _loadKnown() async {
+  /// Use the grid's verified first page for Known For, including retries.
+  Future<TitlePage> _personPage(TitleQuery query, int page) async {
+    if (widget.person.id == null) return TitlePage(items: const []);
+    if (page != 1 || query != _query) return widget.source(query, page);
     final request = ++_knownRequest;
-    try {
-      final page = await widget.source(_query, 1);
-      if (mounted && request == _knownRequest) {
-        setState(() => _known = page.items.take(10).toList());
-      }
-    } on Object {
-      // The grid below shows and retries a failed load; the row just stays
-      // empty.
-      if (mounted && request == _knownRequest) {
-        setState(() => _known = const <MediaItem>[]);
-      }
+    final result = await widget.source(query, page);
+    if (mounted && request == _knownRequest && query == _query) {
+      setState(() => _known = result.items.take(10).toList());
     }
+    return result;
   }
 
   @override
@@ -152,8 +154,11 @@ class _PersonDetailScreenState extends State<PersonDetailScreen> {
                     : AppStrings.of(context).common_tv,
                 selected: _kind == kind,
                 onActivate: () {
-                  setState(() => _kind = kind);
-                  _loadKnown();
+                  setState(() {
+                    _kind = kind;
+                    _known = const [];
+                  });
+                  _knownRequest++;
                 },
               ),
           ],
@@ -165,7 +170,7 @@ class _PersonDetailScreenState extends State<PersonDetailScreen> {
       child: SafeArea(
         top: false,
         child: PagedTitleGrid(
-          source: widget.source,
+          source: _personPage,
           memory: widget.memory,
           title: person.name,
           showAppBar: false,

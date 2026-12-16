@@ -74,7 +74,6 @@ class PlayFlowRoute extends StatefulWidget {
     this.savedHealth,
     this.saveHealth,
     this.checkLink = checkStreamLink,
-    this.initialProviderId,
     this.onLogin,
     super.key,
   });
@@ -117,9 +116,6 @@ class PlayFlowRoute extends StatefulWidget {
 
   /// Checks one link (tests replace it).
   final Future<bool> Function(SourceSpec spec) checkLink;
-
-  /// The provider that last played something: its streams open straight away.
-  final String? initialProviderId;
 
   /// Opens Settings → Providers for a signed-out provider; null hides Login.
   final Future<void> Function()? onLogin;
@@ -172,21 +168,6 @@ class _PlayFlowRouteState extends State<PlayFlowRoute> {
           }
         },
       );
-    }
-    final last = widget.providers
-        .where((e) => e.id == widget.initialProviderId && e.provider != null)
-        .firstOrNull;
-    // The provider that opens first is the first reachable one: when the last
-    // used is blocked, the first other provider that is not.
-    final remembered = last == null || last.isReachable
-        ? last
-        : widget.providers
-              .where((e) => e.provider != null && e.isReachable)
-              .firstOrNull;
-    if (remembered != null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _selectedId == null) unawaited(_select(remembered.id));
-      });
     }
   }
 
@@ -381,6 +362,11 @@ class _PlayFlowRouteState extends State<PlayFlowRoute> {
     onProviderSelected: _select,
     onOtherSources: () => setState(() {
       _requestId++;
+      if (_streams is UiStreamListLoading) {
+        _states[_selectedId!] = UiProviderState.idle;
+      }
+      unawaited(_arrivalsSub?.cancel());
+      _arrivalsSub = null;
       _selectedId = null;
       _streams = const UiStreamListNone();
     }),

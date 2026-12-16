@@ -22,7 +22,3 @@ the pinned simulator video/default recipe except `audiounit=enabled`.
 Generated frameworks are ignored. CocoaPods fails with the build command if they
 are absent; it never downloads a silent simulator replacement. The existing
 `create_framework_symlinks.sh` publishes media_kit's header lookup layout.
-
-Source: assigned Part07 ch01 p03 Decisions and Android shipping ruling in
-`decisions.md` (2026-10-06). Real AudioUnit is required for simulator proofs;
-there is no audio/video test override.

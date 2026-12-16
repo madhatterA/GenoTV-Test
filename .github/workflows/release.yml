@@ -1,155 +1,691 @@
-name: release
+name: GenoTV Test release packages
 
 on:
-  push:
-    tags: ['v*']
-    branches: [ci/release]
   workflow_dispatch:
+    inputs:
+      version:
+        description: Artifact label
+        required: true
+        default: v0.4.3-alpha
+        type: string
+      native-run-id:
+        description: Reuse successful same-ref native artifacts from this workflow run (or comma-separated run IDs) when recipes match; failed or missing platforms rebuild
+        required: false
+        type: string
+      native-label:
+        description: Artifact label inside native-run-id archives; verified copies are relabeled to version
+        required: false
+        default: v0.4.3-alpha
+        type: string
+      require-windows-native-reuse:
+        description: Fail before Windows source compilation if its artifact from native-run-id cannot be reused
+        required: false
+        default: false
+        type: boolean
+      targets:
+        description: Platform targets to build
+        required: false
+        default: all
+        type: choice
+        options:
+          - all
+          - android
+          - apple
+          - windows
+      require-android-native-reuse:
+        description: Fail before Android source compilation if its artifact from native-run-id cannot be reused
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
+  actions: read
 
 env:
-  LIBMPV_MAKE_TIMEOUT: 14400
   FLUTTER_VERSION: '3.47.4'
+  ARTIFACT_RETENTION_DAYS: 90
 
 jobs:
   macos:
+    if: ${{ inputs.targets == 'all' || inputs.targets == 'apple' }}
     runs-on: macos-26
     timeout-minutes: 330
-    env:
-      GENOTV_R2_PUBLIC_URL: ${{ vars.GENOTV_R2_PUBLIC_URL }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Reuse matching native artifact
+        id: native_reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NATIVE_RUN_ID: ${{ inputs['native-run-id'] }}
+          NATIVE_PLATFORM: macos
+          NATIVE_LABEL: ${{ inputs['native-label'] }}
+        run: python3 tool/audit_release_artifact.py --reuse-native --platform "$NATIVE_PLATFORM" --label "$NATIVE_LABEL" --relabel "${{ inputs.version }}" --native-run-id "$NATIVE_RUN_ID"
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        if: steps.native_reuse.outputs.hit != 'true'
         with:
           channel: stable
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
       - name: Build tools
+        if: steps.native_reuse.outputs.hit != 'true'
+        run: brew install cmake ninja meson autoconf automake libtool pkg-config nasm gettext coreutils
+      - name: Install pinned cargo-c
+        if: steps.native_reuse.outputs.hit != 'true'
         run: |
-          brew install cmake ninja meson autoconf automake libtool pkg-config nasm gettext coreutils
-          mkdir -p "$RUNNER_TEMP/bin" && ln -sf "$(brew --prefix coreutils)/bin/gtimeout" "$RUNNER_TEMP/bin/timeout" && echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-      - name: libmpv cache
-        id: libmpv
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /tmp/vp-libmpv-ios-recipe-v0.6.0
-          key: macos-libmpv-${{ hashFiles('packages/playback/tool/**', 'packages/playback/native/ios-simulator/**') }}
-          restore-keys: macos-libmpv-
-      - name: libmpv (macOS)
-        run: timeout 270m bash packages/playback/tool/build_libmpv_macos_ci.sh
-      - name: Save libmpv cache
-        if: always() && steps.libmpv.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /tmp/vp-libmpv-ios-recipe-v0.6.0
-          key: macos-libmpv-${{ hashFiles('packages/playback/tool/**', 'packages/playback/native/ios-simulator/**') }}
-      - name: Native build caches
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cache/aria2-src-*
-            ~/cast-ffmpeg
-            /tmp/transport-macos-native-*
-          key: macos-native-${{ hashFiles('packages/transport/tool/**', 'packages/transport/src/lt_shim/**', 'packages/cast/tool/build_ffmpeg.sh') }}
-      - name: Build
-        working-directory: test_app
+          export PATH="$HOME/.cargo/bin:$PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          cargo install cargo-c --version 0.10.24 --locked
+          cargo cinstall --version
+      - name: Install macOS Rust target
+        if: steps.native_reuse.outputs.hit != 'true'
+        run: |
+          rustup target add --toolchain stable x86_64-apple-darwin
+          installed_targets="$(rustup target list --toolchain stable --installed)"
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            grep -Fqx "$target" <<< "$installed_targets"
+          done
+      - name: Build pinned native libraries
+        if: steps.native_reuse.outputs.hit != 'true'
+        run: |
+          bash packages/playback/tool/build_libmpv_macos_ci.sh
+          bash packages/transport/tool/build_libaria2_macos.sh
+          bash packages/transport/tool/build_libtorrent_macos.sh "$RUNNER_TEMP/transport-macos-source"
+          CAST_FFMPEG_CACHE="$RUNNER_TEMP/cast-ffmpeg" bash packages/cast/tool/build_remux.sh
+      - name: Audit and package native outputs
+        if: steps.native_reuse.outputs.hit != 'true'
         env:
-          CAST_FFMPEG_CACHE: ${{ github.workspace }}/../cast-ffmpeg
+          ARTIFACT_LABEL: ${{ inputs.version }}
+          NATIVE_PLATFORM: macos
         run: |
-          flutter config --enable-macos-desktop
-          flutter pub get
-          flutter build macos --release "--dart-define=GENOTV_R2_PUBLIC_URL=$GENOTV_R2_PUBLIC_URL"
-      - name: Package
-        run: ditto -c -k --sequesterRsrc --keepParent test_app/build/macos/Build/Products/Release/*.app GenoTV-Test-macos.zip
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, subprocess, tarfile
+          root = pathlib.Path.cwd()
+          paths = [
+            'packages/media_kit_libs_macos_video/macos/Frameworks',
+            'packages/transport/macos/libs', 'packages/cast/macos/libs',
+          ]
+          files = [p for d in paths for p in (root / d).rglob('*') if p.is_file()]
+          if not files: raise SystemExit('No native outputs found')
+          roots = [os.environ.get(k, '') for k in ('HOME', 'GITHUB_WORKSPACE', 'RUNNER_TEMP')]
+          patterns = [b'/Users/', b'/home/runner/', b'/_work/', b'C:\\Users\\'] + [r.encode() for r in roots if r]
+          labels = ['users-home-prefix', 'runner-home-prefix', 'worktree-prefix', 'windows-user-prefix'] + [f'environment-{k}' for k in ('HOME', 'GITHUB_WORKSPACE', 'RUNNER_TEMP') if os.environ.get(k)]
+          hits = []
+          for p in files:
+            data = p.read_bytes()
+            matched = [f'{label}={data.count(marker)}' for label, marker in zip(labels, patterns) if marker in data]
+            if matched: hits.append(f'{p.relative_to(root).as_posix()} [{", ".join(matched)}]')
+          if hits: raise SystemExit(f'Privacy scan failed for {len(hits)} native files: {"; ".join(hits)}')
+          recipe = subprocess.check_output(['git','ls-files','packages/playback/tool','packages/transport/tool','packages/cast/tool','packages/playback/native','packages/transport/src','packages/cast/native'], text=True).splitlines()
+          tree = hashlib.sha256(''.join(f'{p}:{hashlib.sha256((root/p).read_bytes()).hexdigest()}\n' for p in recipe if (root/p).is_file()).encode()).hexdigest()
+          manifest = {'platform':'macos','label':os.environ['ARTIFACT_LABEL'],'source_commit':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),'recipe_tree_sha256':tree,'files':{p.relative_to(root).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in files}}
+          out = root / 'native-stage'; out.mkdir(exist_ok=True)
+          (out/'MANIFEST.json').write_text(json.dumps(manifest,indent=2)+'\n')
+          with tarfile.open('GenoTV-native-macos.tar.gz','w:gz') as archive:
+            for name in paths: archive.add(root/name,arcname=name)
+            archive.add(out/'MANIFEST.json',arcname='MANIFEST.json')
+          digest=hashlib.sha256(pathlib.Path('GenoTV-native-macos.tar.gz').read_bytes()).hexdigest()
+          pathlib.Path('GenoTV-native-macos.tar.gz.sha256').write_text(f'{digest}  GenoTV-native-macos.tar.gz\n')
+          PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: GenoTV-Test-macos
-          path: GenoTV-Test-macos.zip
+          name: GenoTV-Test-native-macos-${{ inputs.version }}
+          path: GenoTV-native-macos.tar.gz*
+          retention-days: 90
+
+  apple-mobile:
+    if: ${{ inputs.targets == 'all' || inputs.targets == 'apple' }}
+    runs-on: macos-26
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [ios, tvos]
+    env:
+      LIBMPV_PLATFORM: ${{ matrix.platform }}
+      LIBARIA2_PLATFORM: ${{ matrix.platform }}
+      LIBTORRENT_PLATFORM: ${{ matrix.platform }}
+      CAST_REMUX_PLATFORM: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Reuse matching native artifact
+        id: native_reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NATIVE_RUN_ID: ${{ inputs['native-run-id'] }}
+          NATIVE_PLATFORM: ${{ matrix.platform }}
+          NATIVE_LABEL: ${{ inputs['native-label'] }}
+        run: python3 tool/audit_release_artifact.py --reuse-native --platform "$NATIVE_PLATFORM" --label "$NATIVE_LABEL" --relabel "${{ inputs.version }}" --native-run-id "$NATIVE_RUN_ID"
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        if: steps.native_reuse.outputs.hit != 'true'
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - name: Build tools
+        if: steps.native_reuse.outputs.hit != 'true'
+        run: |
+          brew install cmake ninja meson nasm pkg-config coreutils autoconf automake libtool gettext
+          mkdir -p "$RUNNER_TEMP/bin"
+          ln -sf "$(brew --prefix coreutils)/bin/gtimeout" "$RUNNER_TEMP/bin/timeout"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Install pinned cargo-c
+        if: steps.native_reuse.outputs.hit != 'true'
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          cargo install cargo-c --version 0.10.24 --locked
+          cargo cinstall --version
+      - name: Install iOS Rust targets
+        if: matrix.platform == 'ios' && steps.native_reuse.outputs.hit != 'true'
+        run: |
+          rustup target add --toolchain stable aarch64-apple-ios aarch64-apple-ios-sim
+          installed_targets="$(rustup target list --toolchain stable --installed)"
+          for target in aarch64-apple-ios aarch64-apple-ios-sim; do
+            grep -Fqx "$target" <<< "$installed_targets"
+          done
+      - name: Prepare tvOS Rust build-std
+        if: matrix.platform == 'tvos' && steps.native_reuse.outputs.hit != 'true'
+        run: |
+          rustup toolchain install nightly --profile minimal --component rust-src
+          rustup component list --toolchain nightly --installed | grep -q '^rust-src'
+          cargo +nightly cinstall --version
+      - name: Fetch pinned aria2 source
+        if: steps.native_reuse.outputs.hit != 'true'
+        run: |
+          git init "$RUNNER_TEMP/aria2"
+          git -C "$RUNNER_TEMP/aria2" remote add origin https://github.com/aria2/aria2.git
+          git -C "$RUNNER_TEMP/aria2" fetch --depth 1 origin 9e7273583f83e881e3ec067b523ba88724088d2f
+          test "$(git -C "$RUNNER_TEMP/aria2" rev-parse FETCH_HEAD)" = 9e7273583f83e881e3ec067b523ba88724088d2f
+          git -C "$RUNNER_TEMP/aria2" checkout --detach FETCH_HEAD
+      - name: Build pinned native libraries
+        if: steps.native_reuse.outputs.hit != 'true'
+        env:
+          ARIA2_SOURCE: ${{ runner.temp }}/aria2
+        run: |
+          if [[ "$LIBMPV_PLATFORM" == tvos ]]; then
+            # Match rustc's sysroot query to cargo's build-std toolchain so both tvOS slices remap std paths.
+            export RUSTUP_TOOLCHAIN=nightly
+          fi
+          timeout 270m bash packages/playback/tool/build_libmpv_ios_metal.sh
+          if [[ "$LIBMPV_PLATFORM" == tvos ]]; then
+            python3 packages/playback/tool/package_tvos_frameworks.py
+          fi
+          bash packages/cast/tool/build_remux_ios.sh
+          ARIA2_PREFIX="$GITHUB_WORKSPACE/packages/transport/$LIBMPV_PLATFORM/libs/libaria2" \
+            bash packages/transport/tool/build_libaria2_ios.sh
+          test -f "packages/transport/$LIBMPV_PLATFORM/libs/libaria2/libaria2.xcframework/Info.plist"
+          bash packages/transport/tool/build_libtorrent_ios.sh
+      - name: Sanitize iOS framework source paths
+        if: matrix.platform == 'ios' && steps.native_reuse.outputs.hit != 'true'
+        run: |
+          python3 - <<'PY'
+          import pathlib, plistlib, shutil, subprocess
+
+          root = pathlib.Path('packages/media_kit_libs_ios_video/ios/Frameworks')
+          normalized = {'Mpv', 'Avcodec', 'Avfilter', 'Avformat', 'Avutil', 'Swresample', 'Swscale'}
+          # Packaging publishes arm64-only simulator slices but retains the unreferenced upstream slice.
+          for name in sorted(normalized):
+              xc = root / (name + '.xcframework')
+              info = plistlib.loads((xc / 'Info.plist').read_bytes())
+              identifiers = {item['LibraryIdentifier'] for item in info['AvailableLibraries']}
+              stale = xc / 'ios-arm64_x86_64-simulator'
+              if stale.is_dir():
+                  assert stale.name not in identifiers and 'ios-arm64-simulator' in identifiers, xc
+                  shutil.rmtree(stale)
+
+          def run(*args):
+              subprocess.run([str(arg) for arg in args], check=True)
+
+          for info_path in sorted(root.glob('*.xcframework/*/*.framework/Info.plist')):
+              folder = info_path.parent
+              info = plistlib.loads(info_path.read_bytes())
+              binary = folder / info['CFBundleExecutable']
+              if not binary.is_file() or b'/Users/' not in binary.read_bytes():
+                  continue
+              symbols = subprocess.check_output(['nm', '-g', str(binary)])
+              links = subprocess.check_output(['otool', '-L', str(binary)])
+              # A fresh ad-hoc signature repairs legacy LINKEDIT layouts so strip can process every slice.
+              run('codesign', '--force', '--sign', '-', binary)
+              run('strip', '-S', binary)
+              data = binary.read_bytes()
+              # Some libxml2 __FILE__ strings are not debug data. Replace only complete printable
+              # NUL-terminated strings, retaining every offset and refusing ambiguous binary data.
+              while b'/Users/' in data:
+                  pos = data.index(b'/Users/')
+                  start = data.rfind(b'\0', 0, pos) + 1
+                  end = data.find(b'\0', pos)
+                  assert end >= 0, binary
+                  value = data[start:end]
+                  assert 8 <= len(value) <= 4096 and all(32 <= byte < 127 for byte in value), binary
+                  replacement = b'./source'
+                  assert len(replacement) <= len(value), binary
+                  data = data[:start] + replacement + bytes(len(value) - len(replacement)) + data[end:]
+              binary.write_bytes(data)
+              assert subprocess.check_output(['nm', '-g', str(binary)]) == symbols, binary
+              assert subprocess.check_output(['otool', '-L', str(binary)]) == links, binary
+              run('codesign', '--force', '--sign', '-', folder)
+              run('codesign', '--verify', '--strict', folder)
+              print('Sanitized ' + folder.relative_to(root).as_posix())
+          PY
+      - name: Audit and package native outputs
+        if: steps.native_reuse.outputs.hit != 'true'
+        env:
+          ARTIFACT_LABEL: ${{ inputs.version }}
+          NATIVE_PLATFORM: ${{ matrix.platform }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, subprocess, tarfile
+          root=pathlib.Path.cwd(); names=os.environ['NATIVE_PLATFORM']
+          video_frameworks='packages/media_kit_libs_tvos_video/tvos/Frameworks' if names == 'tvos' else 'packages/media_kit_libs_ios_video/ios/Frameworks'
+          paths=[video_frameworks,f'packages/transport/{names}/libs',f'packages/cast/{names}/libs']
+          missing=[d for d in paths if not (root/d).is_dir()]
+          if missing: raise SystemExit(f'Required native output directories missing: {", ".join(missing)}')
+          groups={d:[p for p in (root/d).rglob('*') if p.is_file()] for d in paths}
+          empty=[d for d in paths if not groups[d]]
+          if empty: raise SystemExit(f'Required native output directories empty: {", ".join(empty)}')
+          files=[p for d in paths for p in groups[d]]
+          markers=[b'/Users/',b'/home/runner/',b'/_work/',b'C:\\Users\\']+[os.environ[k].encode() for k in ('HOME','GITHUB_WORKSPACE','RUNNER_TEMP') if os.environ.get(k)]
+          labels=['users-home-prefix','runner-home-prefix','worktree-prefix','windows-user-prefix']+[f'environment-{k}' for k in ('HOME','GITHUB_WORKSPACE','RUNNER_TEMP') if os.environ.get(k)]
+          hits=[]
+          for p in files:
+            data=p.read_bytes(); matched=[f'{label}={data.count(marker)}' for label,marker in zip(labels,markers) if marker in data]
+            if matched: hits.append(f'{p.relative_to(root).as_posix()} [{", ".join(matched)}]')
+          if hits: raise SystemExit(f'Privacy scan failed for {len(hits)} native files: {"; ".join(hits)}')
+          recipe=subprocess.check_output(['git','ls-files','packages/playback/tool','packages/transport/tool','packages/cast/tool','packages/playback/native','packages/transport/src','packages/cast/native'],text=True).splitlines()
+          tree=hashlib.sha256(''.join(f'{n}:{hashlib.sha256((root/n).read_bytes()).hexdigest()}\n' for n in recipe if (root/n).is_file()).encode()).hexdigest()
+          manifest={'platform':names,'label':os.environ['ARTIFACT_LABEL'],'source_commit':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),'recipe_tree_sha256':tree,'files':{p.relative_to(root).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in files}}
+          pathlib.Path('MANIFEST.json').write_text(json.dumps(manifest,indent=2)+'\n')
+          archive=f'GenoTV-native-{names}.tar.gz'
+          with tarfile.open(archive,'w:gz') as tar:
+            for d in paths: tar.add(root/d,arcname=d)
+            tar.add('MANIFEST.json')
+          pathlib.Path(archive+'.sha256').write_text(hashlib.sha256(pathlib.Path(archive).read_bytes()).hexdigest()+f'  {archive}\n')
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: GenoTV-Test-native-${{ matrix.platform }}-${{ inputs.version }}
+          path: GenoTV-native-${{ matrix.platform }}.tar.gz*
+          retention-days: 90
+
+  android:
+    if: ${{ inputs.targets == 'all' || inputs.targets == 'android' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Reuse matching native artifact
+        id: native_reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NATIVE_RUN_ID: ${{ inputs['native-run-id'] }}
+          NATIVE_PLATFORM: android
+          NATIVE_LABEL: ${{ inputs['native-label'] }}
+          REQUIRE_NATIVE_REUSE: ${{ inputs['require-android-native-reuse'] }}
+        shell: bash
+        run: |
+          args=(--reuse-native --platform "$NATIVE_PLATFORM" --label "$NATIVE_LABEL" --relabel "${{ inputs.version }}" --native-run-id "$NATIVE_RUN_ID")
+          if [[ "${REQUIRE_NATIVE_REUSE:-false}" == true ]]; then args+=(--require-reuse); fi
+          python3 tool/audit_release_artifact.py "${args[@]}"
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        if: steps.native_reuse.outputs.hit != 'true'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build tools
+        if: steps.native_reuse.outputs.hit != 'true'
+        run: sudo apt-get update && sudo apt-get install -y autoconf automake autopoint build-essential cmake libtool libtool-bin meson nasm ninja-build pkg-config yasm
+      - name: Build pinned native libraries
+        if: steps.native_reuse.outputs.hit != 'true'
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$sdkmanager" ]]; then
+            sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -mindepth 3 -maxdepth 3 -type f -name sdkmanager -print -quit)"
+          fi
+          test -n "$sdkmanager" && test -x "$sdkmanager" || { echo 'Android sdkmanager not found under ANDROID_HOME/cmdline-tools' >&2; exit 1; }
+          yes | "$sdkmanager" --licenses >/dev/null || true
+          "$sdkmanager" "ndk;25.2.9519653" "ndk;28.2.13676358"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            export ANDROID_ABI="$abi"
+            bash packages/playback/tool/build_libmpv_android.sh
+            bash packages/transport/tool/build_libaria2_android.sh
+            bash packages/transport/tool/build_libtorrent_android.sh
+            bash packages/cast/tool/build_remux_android.sh
+          done
+      - name: Audit and package native outputs
+        if: steps.native_reuse.outputs.hit != 'true'
+        env:
+          ARTIFACT_LABEL: ${{ inputs.version }}
+          NATIVE_PLATFORM: android
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, subprocess, tarfile
+          root=pathlib.Path.cwd(); paths=['packages/media_kit_libs_android_video/android/src/main/jniLibs','packages/transport/android/src/main/jniLibs','packages/cast/android/src/main/jniLibs']
+          files=[p for d in paths for p in (root/d).rglob('*') if p.is_file()]
+          if not files: raise SystemExit('No native outputs found')
+          markers=[b'/Users/',b'/home/runner/',b'/_work/',b'C:\\Users\\']+[os.environ[k].encode() for k in ('HOME','GITHUB_WORKSPACE','RUNNER_TEMP') if os.environ.get(k)]
+          labels=['users-home-prefix','runner-home-prefix','worktree-prefix','windows-user-prefix']+[f'environment-{k}' for k in ('HOME','GITHUB_WORKSPACE','RUNNER_TEMP') if os.environ.get(k)]
+          hits=[]
+          for p in files:
+            data=p.read_bytes(); matched=[f'{label}={data.count(marker)}' for label,marker in zip(labels,markers) if marker in data]
+            if matched: hits.append(f'{p.relative_to(root).as_posix()} [{", ".join(matched)}]')
+          if hits: raise SystemExit(f'Privacy scan failed for {len(hits)} native files: {"; ".join(hits)}')
+          recipe=subprocess.check_output(['git','ls-files','packages/playback/tool','packages/transport/tool','packages/cast/tool','packages/playback/native','packages/transport/src','packages/cast/native'],text=True).splitlines()
+          tree=hashlib.sha256(''.join(f'{n}:{hashlib.sha256((root/n).read_bytes()).hexdigest()}\n' for n in recipe if (root/n).is_file()).encode()).hexdigest()
+          manifest={'platform':'android','label':os.environ['ARTIFACT_LABEL'],'source_commit':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),'recipe_tree_sha256':tree,'files':{p.relative_to(root).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in files}}
+          pathlib.Path('MANIFEST.json').write_text(json.dumps(manifest,indent=2)+'\n')
+          archive='GenoTV-native-android.tar.gz'
+          with tarfile.open(archive,'w:gz') as tar:
+            for d in paths: tar.add(root/d,arcname=d)
+            tar.add('MANIFEST.json')
+          pathlib.Path(archive+'.sha256').write_text(hashlib.sha256(pathlib.Path(archive).read_bytes()).hexdigest()+f'  {archive}\n')
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: GenoTV-Test-native-android-${{ inputs.version }}
+          path: GenoTV-native-android.tar.gz*
+          retention-days: 90
 
   windows:
-    runs-on: windows-latest
+    if: ${{ inputs.targets == 'all' || inputs.targets == 'windows' }}
+    runs-on: windows-2025
     timeout-minutes: 330
-    env:
-      GENOTV_R2_PUBLIC_URL: ${{ vars.GENOTV_R2_PUBLIC_URL }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Reuse matching native artifact
+        id: native_reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NATIVE_RUN_ID: ${{ inputs['native-run-id'] }}
+          NATIVE_PLATFORM: windows
+          NATIVE_LABEL: ${{ inputs['native-label'] }}
+          REQUIRE_NATIVE_REUSE: ${{ inputs['require-windows-native-reuse'] }}
+        shell: bash
+        run: |
+          args=(--reuse-native --platform "$NATIVE_PLATFORM" --label "$NATIVE_LABEL" --relabel "${{ inputs.version }}" --native-run-id "$NATIVE_RUN_ID")
+          if [[ "${REQUIRE_NATIVE_REUSE:-false}" == true ]]; then args+=(--require-reuse); fi
+          python tool/audit_release_artifact.py "${args[@]}"
+      - uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e # v2.33.0
+        if: steps.native_reuse.outputs.hit != 'true'
+        with:
+          msystem: MINGW64
+          release: false
+          update: false
+          install: make patch diffutils tar xz curl perl autoconf automake libtool pkgconf gettext-devel git python nasm yasm mingw-w64-x86_64-cmake mingw-w64-x86_64-meson mingw-w64-x86_64-ninja mingw-w64-x86_64-gcc mingw-w64-x86_64-pkgconf
+      - name: Build pinned native libraries
+        if: steps.native_reuse.outputs.hit != 'true'
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          packages/transport/tool/build_libtorrent_windows.ps1 -VisualStudio $vs -CMake (Get-Command cmake).Source
+          packages/cast/tool/build_remux_windows.ps1 -VisualStudio $vs
+      - name: Build libmpv and aria2
+        if: steps.native_reuse.outputs.hit != 'true'
+        shell: msys2 {0}
+        run: |
+          export PATH="$(cygpath -u "$USERPROFILE")/.cargo/bin:$PATH"
+          rustup toolchain install nightly-2026-11-06 --profile minimal --component rust-src
+          cargo +nightly-2026-11-06 install cargo-c --version 0.10.24 --locked
+          test -x "$(cygpath -u "$USERPROFILE")/.cargo/bin/cargo-cinstall.exe"
+          bash packages/playback/tool/build_libmpv_windows.sh
+          bash packages/transport/tool/build_libaria2_windows.sh
+      - name: Audit and package native outputs
+        if: steps.native_reuse.outputs.hit != 'true'
+        shell: msys2 {0}
+        env:
+          ARTIFACT_LABEL: ${{ inputs.version }}
+        run: |
+          python - <<'PY'
+          import hashlib,json,os,pathlib,subprocess,tarfile
+          root=pathlib.Path.cwd(); paths=['packages/media_kit_libs_windows_video/windows/libmpv','packages/transport/windows/native','packages/cast/windows/native']
+          files=[p for d in paths for p in (root/d).rglob('*') if p.is_file()]
+          if not files: raise SystemExit('No native outputs found')
+          markers=[b'/Users/',b'/home/runner/',b'/_work/',b'C:\\Users\\']+[os.environ[k].encode() for k in ('HOME','GITHUB_WORKSPACE','RUNNER_TEMP') if os.environ.get(k)]
+          labels=['users-home-prefix','runner-home-prefix','worktree-prefix','windows-user-prefix']+[f'environment-{k}' for k in ('HOME','GITHUB_WORKSPACE','RUNNER_TEMP') if os.environ.get(k)]
+          hits=[]
+          for p in files:
+            data=p.read_bytes(); matched=[f'{label}={data.count(marker)}' for label,marker in zip(labels,markers) if marker in data]
+            if matched: hits.append(f'{p.relative_to(root).as_posix()} [{", ".join(matched)}]')
+          if hits: raise SystemExit(f'Privacy scan failed for {len(hits)} native files: {"; ".join(hits)}')
+          recipe=subprocess.check_output(['git','ls-files','packages/playback/tool','packages/transport/tool','packages/cast/tool','packages/playback/native','packages/transport/src','packages/cast/native'],text=True).splitlines()
+          tree=hashlib.sha256(''.join(f'{n}:{hashlib.sha256((root/n).read_bytes()).hexdigest()}\n' for n in recipe if (root/n).is_file()).encode()).hexdigest()
+          manifest={'platform':'windows','label':os.environ['ARTIFACT_LABEL'],'source_commit':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),'recipe_tree_sha256':tree,'files':{p.relative_to(root).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in files}}
+          pathlib.Path('MANIFEST.json').write_text(json.dumps(manifest,indent=2)+'\n'); archive='GenoTV-native-windows.tar.gz'
+          with tarfile.open(archive,'w:gz') as tar:
+            for d in paths: tar.add(root/d,arcname=d)
+            tar.add('MANIFEST.json')
+          pathlib.Path(archive+'.sha256').write_text(hashlib.sha256(pathlib.Path(archive).read_bytes()).hexdigest()+f'  {archive}\n')
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: GenoTV-Test-native-windows-${{ inputs.version }}
+          path: GenoTV-native-windows.tar.gz*
+          retention-days: 90
+
+  apps:
+    needs: [macos, apple-mobile]
+    if: ${{ !cancelled() && (inputs.targets == 'all' || inputs.targets == 'apple') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: macos
+            runner: macos-26
+            native: macos
+          - target: ios
+            runner: macos-26
+            native: ios
+          - target: tvos
+            runner: macos-26
+            native: tvos
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    steps: &package-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           channel: stable
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
-      - uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e # v2.33.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          msystem: MINGW64
-          release: false
-          update: false
-          install: >-
-            make patch diffutils tar xz curl perl autoconf automake libtool
-            pkgconf gettext-devel git python nasm yasm
-            mingw-w64-x86_64-cmake mingw-w64-x86_64-meson mingw-w64-x86_64-ninja
-            mingw-w64-x86_64-gcc mingw-w64-x86_64-pkgconf
-      - name: Build libmpv from pinned sources
-        shell: msys2 {0}
+          name: GenoTV-Test-native-${{ matrix.native }}-${{ inputs.version }}
+          path: native-artifact
+      - name: Verify and restore native artifact
+        shell: bash
+        env:
+          ARTIFACT_LABEL: ${{ inputs.version }}
         run: |
-          export PATH="$(cygpath -u "$USERPROFILE")/.cargo/bin:$PATH"
-          rustup toolchain install nightly-2026-11-06 --profile minimal --component rust-src
-          bash packages/playback/tool/build_libmpv_windows.sh
-      - name: Native outputs cache
-        id: native
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            packages/transport/windows/native
-            packages/cast/windows/native
-          key: windows-native-v1-${{ hashFiles('packages/transport/tool/**', 'packages/transport/src/lt_shim/**', 'packages/transport/ios/Classes/aria2_shim.*', 'packages/cast/tool/**', 'packages/cast/native/remux/**') }}
-      - name: Locate Visual Studio
-        shell: pwsh
+          archive="native-artifact/GenoTV-native-${{ matrix.native }}.tar.gz"
+          py=python3
+          if [[ "${{ runner.os }}" == Windows ]]; then py=python; fi
+          "$py" tool/audit_release_artifact.py --verify-native --allow-android-recipe-delta \
+            --platform "${{ matrix.native }}" --label "$ARTIFACT_LABEL" "$archive"
+          bash tool/stage_release_app.sh "$archive"
+      - name: Check macOS app native inputs
+        if: matrix.target == 'macos'
+        shell: bash
         run: |
-          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
-          "VS_PATH=$vs" | Out-File -Append -Encoding ascii $env:GITHUB_ENV
-      - name: libtorrent shim
-        if: steps.native.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: >
-          packages/transport/tool/build_libtorrent_windows.ps1
-          -VisualStudio $env:VS_PATH -CMake (Get-Command cmake).Source
-      - name: aria2 shim
-        if: steps.native.outputs.cache-hit != 'true'
-        shell: msys2 {0}
-        run: bash packages/transport/tool/build_libaria2_windows.sh
-      - name: FFmpeg remux DLL
-        if: steps.native.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: packages/cast/tool/build_remux_windows.ps1 -VisualStudio $env:VS_PATH
-      - name: Save native outputs
-        if: steps.native.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            packages/transport/windows/native
-            packages/cast/windows/native
-          key: windows-native-v1-${{ hashFiles('packages/transport/tool/**', 'packages/transport/src/lt_shim/**', 'packages/transport/ios/Classes/aria2_shim.*', 'packages/cast/tool/**', 'packages/cast/native/remux/**') }}
-      - name: Build
-        working-directory: test_app
+          cd "$GENOTV_BUILD_ROOT"
+          for dylib in packages/transport/macos/libs/libtransport_{lt,aria2}_shim.dylib \
+                       packages/cast/macos/libs/libcast_remux.dylib; do
+            test -s "$dylib"
+            lipo "$dylib" -verify_arch arm64
+          done
+      - name: Restore missing pinned Apple aria2 output
+        if: matrix.target == 'ios' || matrix.target == 'tvos'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
-          flutter config --enable-windows-desktop
-          flutter pub get
-          flutter build windows --release "--dart-define=GENOTV_R2_PUBLIC_URL=$env:GENOTV_R2_PUBLIC_URL"
-      - name: Package
+          set -euo pipefail
+          prefix="packages/transport/$TARGET/libs/libaria2"
+          if [[ -f "$GENOTV_BUILD_ROOT/$prefix/libaria2.xcframework/Info.plist" ]]; then
+            exit 0
+          fi
+          # Legacy native archives omitted aria2 when its recipe used a
+          # working-directory-relative prefix. Rebuild only that missing pinned
+          # library and retain every verified output from the native artifact.
+          brew install autoconf automake libtool
+          aria2_source="$RUNNER_TEMP/aria2-$TARGET"
+          git init "$aria2_source"
+          git -C "$aria2_source" remote add origin https://github.com/aria2/aria2.git
+          git -C "$aria2_source" fetch --depth 1 origin 9e7273583f83e881e3ec067b523ba88724088d2f
+          test "$(git -C "$aria2_source" rev-parse FETCH_HEAD)" = 9e7273583f83e881e3ec067b523ba88724088d2f
+          git -C "$aria2_source" checkout --detach FETCH_HEAD
+          ARIA2_SOURCE="$aria2_source" ARIA2_PREFIX="$GENOTV_BUILD_ROOT/$prefix" \
+            LIBARIA2_PLATFORM="$TARGET" bash "$GENOTV_BUILD_ROOT/packages/transport/tool/build_libaria2_ios.sh"
+          test -f "$GENOTV_BUILD_ROOT/$prefix/libaria2.xcframework/$TARGET-arm64/libaria2.a"
+          test -f "$GENOTV_BUILD_ROOT/$prefix/libaria2.xcframework/$TARGET-arm64-simulator/libaria2.a"
+          python3 - <<'PY'
+          import os
+          import pathlib
+          from tool.audit_release_artifact import environment_markers, file_findings
+
+          root = pathlib.Path(os.environ['GENOTV_BUILD_ROOT']) / 'packages/transport' / os.environ['TARGET'] / 'libs/libaria2'
+          markers = environment_markers()
+          findings = [p.relative_to(root).as_posix() for p in root.rglob('*')
+                      if p.is_file() and file_findings(p.relative_to(root).as_posix(), p, markers)]
+          if findings:
+              raise SystemExit(f'Privacy scan failed for rebuilt aria2 files: {findings}')
+          PY
+      - name: Prepare tvOS Flutter tool
+        if: matrix.target == 'tvos'
+        shell: bash
+        run: |
+          git init "$RUNNER_TEMP/flutter-tvos"
+          git -C "$RUNNER_TEMP/flutter-tvos" remote add origin https://github.com/fluttertv/flutter-tvos.git
+          git -C "$RUNNER_TEMP/flutter-tvos" fetch --depth 1 origin 8241f95b140b36396a249e7c4597f13c1532df66
+          git -C "$RUNNER_TEMP/flutter-tvos" checkout --detach FETCH_HEAD
+          echo "$RUNNER_TEMP/flutter-tvos/bin" >> "$GITHUB_PATH"
+      - name: Build app package
+        shell: bash
+        env:
+          BUILD_NUMBER: '20'
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          output="$PWD"
+          BUILD_NAME_FULL="${VERSION#v}"
+          BUILD_NAME_NUMERIC="${BUILD_NAME_FULL%%-*}"
+          cd "$GENOTV_BUILD_ROOT"
+          case "$TARGET" in
+            macos)
+              flutter config --enable-macos-desktop --enable-macos-arm64-only
+              (cd test_app && flutter pub get --enforce-lockfile && GENOTV_MACOS_NATIVE_ARCHIVE_VERIFIED=1 flutter build macos --release --no-pub --build-name="$BUILD_NAME_NUMERIC" --build-number="$BUILD_NUMBER")
+              mkdir dmg-root
+              cp -R test_app/build/macos/Build/Products/Release/GenoTVTest.app dmg-root/
+              ln -s /Applications dmg-root/Applications
+              hdiutil create -quiet -ov -fs HFS+ -format UDZO -volname "GenoTV Test" -srcfolder dmg-root "$output/GenoTV-Test-${VERSION}-macos.dmg"
+              PACKAGE="GenoTV-Test-${VERSION}-macos.dmg" ;;
+            ios)
+              (cd test_app && flutter pub get --enforce-lockfile && flutter build ios --release --no-pub --no-codesign --build-name="$BUILD_NAME_NUMERIC" --build-number="$BUILD_NUMBER")
+              mkdir Payload
+              cp -R test_app/build/ios/iphoneos/Runner.app Payload/
+              python3 "$output/tool/prepare_apple_release.py" Payload/Runner.app
+              zip -qry "$output/GenoTV-Test-${VERSION}-ios-unsigned.ipa" Payload
+              PACKAGE="GenoTV-Test-${VERSION}-ios-unsigned.ipa" ;;
+            tvos)
+              (cd test_app && flutter-tvos pub get --enforce-lockfile && flutter-tvos build tvos --release --no-pub --no-codesign --build-name="$BUILD_NAME_NUMERIC" --build-number="$BUILD_NUMBER")
+              mkdir Payload
+              cp -R test_app/build/tvos/Release-appletvos/Runner.app Payload/
+              python3 "$output/tool/prepare_apple_release.py" Payload/Runner.app
+              zip -qry "$output/GenoTV-Test-${VERSION}-tvos-unsigned.ipa" Payload
+              PACKAGE="GenoTV-Test-${VERSION}-tvos-unsigned.ipa" ;;
+            windows)
+              (cd test_app && flutter pub get --enforce-lockfile && flutter build windows --release --no-pub --build-name="$BUILD_NAME_NUMERIC" --build-number="$BUILD_NUMBER")
+              PACKAGE="GenoTV-Test-${VERSION}-windows-setup.exe" ;;
+          esac
+          echo "PACKAGE=$PACKAGE" >> "$GITHUB_ENV"
+      - name: Build Windows installer
+        if: matrix.target == 'windows'
         shell: pwsh
-        run: Compress-Archive -Path test_app/build/windows/x64/runner/Release/* -DestinationPath GenoTV-Test-windows.zip
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          $version = $env:VERSION
+          $versionFull = $version -replace '^v', ''
+          $versionNumeric = ($versionFull -split '-', 2)[0]
+          $source = (Resolve-Path "$env:GENOTV_BUILD_ROOT/test_app/build/windows/x64/runner/Release").Path
+          $scriptPath = Join-Path $env:RUNNER_TEMP "GenoTVTest.iss"
+          $iss = @"
+          [Setup]
+          AppId={{7F4B2C91-8D3A-4E62-A915-3C6E9F10B842}
+          AppName=GenoTV Test
+          AppVersion=$versionNumeric
+          AppPublisher=GenoTV
+          DefaultDirName={localappdata}\Programs\GenoTV Test
+          DefaultGroupName=GenoTV Test
+          DisableProgramGroupPage=yes
+          AllowNoIcons=yes
+          PrivilegesRequired=lowest
+          ArchitecturesAllowed=x64compatible
+          ArchitecturesInstallIn64BitMode=x64
+          OutputDir=$env:GITHUB_WORKSPACE
+          OutputBaseFilename=GenoTV-Test-$version-windows-setup
+          Compression=lzma2/ultra64
+          SolidCompression=yes
+          WizardStyle=modern
+
+          [Tasks]
+          Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
+
+          [Files]
+          Source: "$source\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+
+          [Icons]
+          Name: "{autoprograms}\GenoTV Test"; Filename: "{app}\genotv_test.exe"; Check: not WizardNoIcons
+          Name: "{autodesktop}\GenoTV Test"; Filename: "{app}\genotv_test.exe"; Tasks: desktopicon; Check: not WizardNoIcons
+
+          [Run]
+          Filename: "{app}\genotv_test.exe"; Description: "Launch GenoTV Test"; Flags: postinstall nowait skipifsilent
+          "@
+          Set-Content -Path $scriptPath -Value $iss -Encoding UTF8
+          $compiler = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
+          if (-not $compiler) { $compiler = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe" }
+          if (-not (Test-Path $compiler)) { throw "Inno Setup compiler is not available on this runner" }
+          & $compiler "/Qp" $scriptPath
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
+      - name: Audit final package before upload
+        if: matrix.target != 'windows'
+        shell: bash
+        run: |
+          if [[ "${{ matrix.target }}" == macos ]]; then
+            python3 tool/audit_release_artifact.py --platform macos-dmg "$PACKAGE"
+          else
+            python3 tool/audit_release_artifact.py --platform "${{ matrix.target }}" "$PACKAGE"
+          fi
+      - name: Audit installed Windows installer
+        if: matrix.target == 'windows'
+        shell: pwsh
+        run: python tool/audit_release_artifact.py --platform windows-installer --source-directory "$env:GENOTV_BUILD_ROOT/test_app/build/windows/x64/runner/Release" $env:PACKAGE
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: GenoTV-Test-windows
-          path: GenoTV-Test-windows.zip
+          name: GenoTV-Test-${{ inputs.version }}-${{ matrix.target }}
+          path: ${{ env.PACKAGE }}
+          if-no-files-found: error
+          retention-days: 30
 
-  android:
-    runs-on: ubuntu-latest
-    timeout-minutes: 330
-    env:
-      GENOTV_R2_PUBLIC_URL: ${{ vars.GENOTV_R2_PUBLIC_URL }}
+  windows-app:
+    if: ${{ inputs.targets == 'all' || inputs.targets == 'windows' }}
+    needs: windows
+    strategy:
+      matrix:
+        include:
+          - target: windows
+            runner: windows-2025
+            native: windows
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    steps: *package-steps
+
+  android-apps:
+    if: ${{ inputs.targets == 'all' || inputs.targets == 'android' }}
+    needs: android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
@@ -161,194 +697,116 @@ jobs:
           channel: stable
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
-      - name: Build Android native libraries from pinned sources
-        shell: bash
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y autoconf automake build-essential cmake libtool libtool-bin meson nasm ninja-build pkg-config yasm
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "ndk;25.2.9519653" "ndk;28.2.13676358"
-          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
-          for abi in arm64-v8a armeabi-v7a x86_64; do
-            export ANDROID_ABI="$abi"
-            bash packages/playback/tool/build_libmpv_android.sh
-            bash packages/transport/tool/build_libaria2_android.sh
-            bash packages/transport/tool/build_libtorrent_android.sh
-            bash packages/cast/tool/build_remux_android.sh
-          done
-      - name: Release key
-        env:
-          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-        run: |
-          umask 077
-          mkdir -p "$HOME/.genotv"
-          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
-          printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
-            "$RUNNER_TEMP/release.jks" "$KEYSTORE_PASSWORD" "$KEY_ALIAS" "$KEYSTORE_PASSWORD" \
-            > "$HOME/.genotv/key.properties"
-      - name: Build
-        working-directory: test_app
-        run: |
-          flutter pub get
-          flutter build apk --release "--dart-define=GENOTV_R2_PUBLIC_URL=$GENOTV_R2_PUBLIC_URL"
-      - run: |
-          cp test_app/build/app/outputs/flutter-apk/app-release.apk GenoTV-Test-android.apk
-          unzip -l GenoTV-Test-android.apk | grep 'lib/'
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: GenoTV-Test-android
-          path: GenoTV-Test-android.apk
-
-  # iOS and tvOS: the libmpv engine is compiled here from pinned sources
-  # (packages/playback/tool/build_libmpv_ios_metal.sh), cached between runs, then the
-  # app is built unsigned and packed as an .ipa (Payload/Runner.app).
-  ios:
-    runs-on: macos-26
-    timeout-minutes: 330
-    env:
-      GENOTV_R2_PUBLIC_URL: ${{ vars.GENOTV_R2_PUBLIC_URL }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
-        with:
-          channel: stable
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          cache: true
-      - name: Build tools
-        run: |
-          brew install cmake ninja meson nasm pkg-config coreutils autoconf automake libtool gettext
-          mkdir -p "$RUNNER_TEMP/bin" && ln -sf "$(brew --prefix coreutils)/bin/gtimeout" "$RUNNER_TEMP/bin/timeout" && echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-      - name: libmpv cache
-        id: libmpv
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /tmp/vp-libmpv-ios-recipe-v0.6.0
-          key: ios-libmpv-${{ hashFiles('packages/playback/tool/**', 'packages/playback/native/ios-simulator/**') }}
-          restore-keys: ios-libmpv-
-      - name: libmpv (iOS)
-        run: timeout 270m bash packages/playback/tool/build_libmpv_ios_metal.sh
-      - name: Save libmpv cache
-        if: always() && steps.libmpv.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /tmp/vp-libmpv-ios-recipe-v0.6.0
-          key: ios-libmpv-${{ hashFiles('packages/playback/tool/**', 'packages/playback/native/ios-simulator/**') }}
-      - name: Cast FFmpeg cache
-        id: castffmpeg
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: packages/cast/native/ffmpeg
-          key: ios-cast-ffmpeg-${{ hashFiles('packages/cast/tool/build_ffmpeg.sh') }}
-      - name: Cast remux (iOS)
-        run: bash packages/cast/tool/build_remux_ios.sh
-      - name: Save cast FFmpeg cache
-        if: always() && steps.castffmpeg.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: packages/cast/native/ffmpeg
-          key: ios-cast-ffmpeg-${{ hashFiles('packages/cast/tool/build_ffmpeg.sh') }}
-      - name: Transport libraries (iOS)
-        run: |
-          bash packages/transport/tool/build_libaria2_ios.sh
-          bash packages/transport/tool/build_libtorrent_ios.sh
-      - name: Build
-        working-directory: test_app
-        run: |
-          flutter pub get
-          flutter build ios --release --no-codesign "--dart-define=GENOTV_R2_PUBLIC_URL=$GENOTV_R2_PUBLIC_URL"
-      - name: Package
-        run: |
-          mkdir Payload
-          cp -R test_app/build/ios/iphoneos/Runner.app Payload/
-          zip -qry GenoTV-Test-ios-unsigned.ipa Payload
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: GenoTV-Test-ios-unsigned
-          path: GenoTV-Test-ios-unsigned.ipa
-
-  tvos:
-    runs-on: macos-26
-    timeout-minutes: 330
-    env:
-      LIBMPV_PLATFORM: tvos
-      GENOTV_R2_PUBLIC_URL: ${{ vars.GENOTV_R2_PUBLIC_URL }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: flutter-tvos
-        run: |
-          git init "$RUNNER_TEMP/flutter-tvos"
-          git -C "$RUNNER_TEMP/flutter-tvos" remote add origin https://github.com/fluttertv/flutter-tvos.git
-          git -C "$RUNNER_TEMP/flutter-tvos" fetch --depth 1 origin 8241f95b140b36396a249e7c4597f13c1532df66
-          git -C "$RUNNER_TEMP/flutter-tvos" checkout --detach FETCH_HEAD
-          echo "$RUNNER_TEMP/flutter-tvos/bin" >> "$GITHUB_PATH"
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
-        with:
-          channel: stable
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          cache: true
-      - name: Build tools
-        run: |
-          brew install cmake ninja meson nasm pkg-config coreutils autoconf automake libtool gettext
-          mkdir -p "$RUNNER_TEMP/bin" && ln -sf "$(brew --prefix coreutils)/bin/gtimeout" "$RUNNER_TEMP/bin/timeout" && echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-      - name: libmpv cache
-        id: libmpv
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /tmp/vp-libmpv-ios-recipe-v0.6.0
-          key: tvos-libmpv-${{ hashFiles('packages/playback/tool/**', 'packages/playback/native/ios-simulator/**') }}
-          restore-keys: tvos-libmpv-
-      - name: libmpv (tvOS)
-        run: |
-          timeout 270m bash packages/playback/tool/build_libmpv_ios_metal.sh
-          python3 packages/playback/tool/package_tvos_frameworks.py
-      - name: Save libmpv cache
-        if: always() && steps.libmpv.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /tmp/vp-libmpv-ios-recipe-v0.6.0
-          key: tvos-libmpv-${{ hashFiles('packages/playback/tool/**', 'packages/playback/native/ios-simulator/**') }}
-      - name: Transport and remux libraries (tvOS)
-        run: |
-          LIBARIA2_PLATFORM=tvos bash packages/transport/tool/build_libaria2_ios.sh
-          LIBTORRENT_PLATFORM=tvos bash packages/transport/tool/build_libtorrent_ios.sh
-          CAST_REMUX_PLATFORM=tvos bash packages/cast/tool/build_remux_ios.sh
-      - name: Build
-        working-directory: test_app
-        run: |
-          flutter-tvos pub get
-          flutter-tvos build tvos --release --no-codesign "--dart-define=GENOTV_R2_PUBLIC_URL=$GENOTV_R2_PUBLIC_URL"
-      - name: Package
-        run: |
-          mkdir Payload
-          cp -R test_app/build/tvos/Release-appletvos/Runner.app Payload/
-          zip -qry GenoTV-Test-tvos-unsigned.ipa Payload
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: GenoTV-Test-tvos-unsigned
-          path: GenoTV-Test-tvos-unsigned.ipa
-
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [macos, windows, android, ios, tvos]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: dist
-          merge-multiple: true
-      - name: Require Apple privacy audit receipts
+          name: GenoTV-Test-native-android-${{ inputs.version }}
+          path: native-artifact
+      - name: Verify and restore Android native artifact
+        shell: bash
+        env:
+          ARTIFACT_LABEL: ${{ inputs.version }}
         run: |
-          for platform in macos ios tvos; do
-            receipt="dist/privacy-audit/${platform}.PASS"
-            if [ ! -s "$receipt" ]; then
-              echo "Missing successful final payload privacy audit receipt: $receipt" >&2
+          archive=native-artifact/GenoTV-native-android.tar.gz
+          python3 tool/audit_release_artifact.py --verify-native --allow-android-recipe-delta \
+            --platform android --label "$ARTIFACT_LABEL" "$archive"
+          bash tool/stage_release_app.sh "$archive"
+      - name: Install Android build tools and create temporary signing key
+        shell: bash
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$sdkmanager" ]]; then
+            sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -mindepth 3 -maxdepth 3 -type f -name sdkmanager -print -quit)"
+          fi
+          test -n "$sdkmanager" && test -x "$sdkmanager" || { echo 'Android sdkmanager not found under ANDROID_HOME/cmdline-tools' >&2; exit 1; }
+          yes | "$sdkmanager" --licenses >/dev/null || true
+          for attempt in 1 2 3; do
+            if "$sdkmanager" "ndk;25.2.9519653" "ndk;28.2.13676358" "cmake;3.22.1"; then
+              break
+            fi
+            if (( attempt == 3 )); then
+              echo "Android SDK package installation failed after ${attempt} attempts" >&2
               exit 1
             fi
+            sleep "$((attempt * 10))"
           done
-      - uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
+          gradle_init_dir="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          mkdir -p "$gradle_init_dir"
+          cp "$GITHUB_WORKSPACE/tool/gradle-central-mirror.init.gradle" \
+            "$gradle_init_dir/genotv-central-mirror.gradle"
+          set +x
+          umask 077
+          signing_password="$(openssl rand -hex 24)"
+          signing_store="$RUNNER_TEMP/genotv-ci.p12"
+          signing_properties="$RUNNER_TEMP/genotv-ci-key.properties"
+          keytool -genkeypair -noprompt -storetype PKCS12 -keystore "$signing_store" \
+            -storepass "$signing_password" -alias genotv-ci \
+            -dname "CN=GenoTV CI Ephemeral, OU=CI, O=GenoTV, C=US" -keyalg RSA -keysize 2048 -validity 3650
+          keytool -certreq -storetype PKCS12 -keystore "$signing_store" \
+            -storepass "$signing_password" -keypass "$signing_password" -alias genotv-ci -file /dev/null
+          printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=genotv-ci\nkeyPassword=%s\n' \
+            "$signing_store" "$signing_password" "$signing_password" > "$signing_properties"
+          printf 'ORG_GRADLE_PROJECT_keyProps=%s\n' "$signing_properties" >> "$GITHUB_ENV"
+      - name: Build Android phone and TV packages
+        shell: bash
+        env:
+          BUILD_NUMBER: '20'
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          BUILD_NAME_FULL="${VERSION#v}"
+          cd "$GENOTV_BUILD_ROOT/test_app"
+          for attempt in 1 2 3; do
+            if flutter pub get --enforce-lockfile; then
+              break
+            fi
+            if (( attempt == 3 )); then
+              echo "flutter pub get failed after ${attempt} attempts" >&2
+              exit 1
+            fi
+            sleep "$((attempt * 15))"
+          done
+          build_apk() {
+            local platform="$1"
+            shift
+            local attempt
+            for attempt in 1 2 3; do
+              if flutter build apk --release --no-pub --target-platform "$platform" --build-name="$BUILD_NAME_FULL" --build-number="$BUILD_NUMBER" "$@"; then
+                return 0
+              fi
+              if (( attempt == 3 )); then
+                echo "Android package build failed after ${attempt} attempts" >&2
+                return 1
+              fi
+              sleep "$((attempt * 15))"
+            done
+          }
+          build_apk android-arm,android-arm64,android-x64
+          cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/GenoTV-Test-${VERSION}-android-phone.apk"
+          build_apk android-arm64 --split-per-abi
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "$GITHUB_WORKSPACE/GenoTV-Test-${VERSION}-android-tv-64.apk"
+          build_apk android-arm --split-per-abi
+          cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk "$GITHUB_WORKSPACE/GenoTV-Test-${VERSION}-android-tv-32.apk"
+      - name: Audit all Android packages before upload
+        shell: bash
+        run: |
+          for variant in android-phone android-tv-64 android-tv-32; do
+            python3 tool/audit_release_artifact.py --platform "$variant" "GenoTV-Test-${{ inputs.version }}-${variant}.apk"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          files: dist/*
+          name: GenoTV-Test-${{ inputs.version }}-android-phone
+          path: GenoTV-Test-${{ inputs.version }}-android-phone.apk
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: GenoTV-Test-${{ inputs.version }}-android-tv-64
+          path: GenoTV-Test-${{ inputs.version }}-android-tv-64.apk
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: GenoTV-Test-${{ inputs.version }}-android-tv-32
+          path: GenoTV-Test-${{ inputs.version }}-android-tv-32.apk
+          if-no-files-found: error
+          retention-days: 30

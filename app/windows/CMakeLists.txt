@@ -24,6 +24,11 @@ else()
   endif()
 endif()
 # Define settings for the Profile build mode.
+# Keep the release PE debug directory independent of the build machine.
+if(MSVC)
+  add_link_options("$<$<CONFIG:Release>:/PDBALTPATH:%_PDB%>")
+endif()
+
 set(CMAKE_EXE_LINKER_FLAGS_PROFILE "${CMAKE_EXE_LINKER_FLAGS_RELEASE}")
 set(CMAKE_SHARED_LINKER_FLAGS_PROFILE "${CMAKE_SHARED_LINKER_FLAGS_RELEASE}")
 set(CMAKE_C_FLAGS_PROFILE "${CMAKE_C_FLAGS_RELEASE}")

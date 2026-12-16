@@ -3,6 +3,8 @@
 .packages
 build/
 pubspec.lock
+!/app/pubspec.lock
+!/test_app/pubspec.lock
 *.iml
 .idea/
 .metadata

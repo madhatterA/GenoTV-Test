@@ -37,6 +37,7 @@ class PagedTitleGrid extends StatefulWidget {
     this.autofocus = true,
     this.showFilters = true,
     this.empty,
+    this.revision = 0,
     super.key,
   });
   final TitlePageSource source;
@@ -56,6 +57,7 @@ class PagedTitleGrid extends StatefulWidget {
   /// matches the filter.
   final Widget? empty;
   final FocusNode? firstFocusNode;
+  final int revision;
   @override
   State<PagedTitleGrid> createState() => _PagedTitleGridState();
 }
@@ -69,6 +71,7 @@ class _PagedTitleGridState extends State<PagedTitleGrid> {
   Map<String, TitleMetadata> _metadata = {};
   int? _next = 1;
   int _generation = 0;
+  int? _inFlightGeneration;
   bool _loading = false;
   Object? _error;
   String? _focusedId;
@@ -117,6 +120,8 @@ class _PagedTitleGridState extends State<PagedTitleGrid> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.initialQuery != widget.initialQuery) {
       _change(widget.initialQuery);
+    } else if (oldWidget.revision != widget.revision) {
+      unawaited(_refresh());
     }
   }
 
@@ -157,13 +162,20 @@ class _PagedTitleGridState extends State<PagedTitleGrid> {
     _generation++;
     _next = 1;
     _error = null;
-    _loading = false;
+    if (_inFlightGeneration != null) {
+      return Future<void>.value();
+    }
     return _load();
   }
 
   Future<void> _load({bool retry = false}) async {
-    if (_loading || _next == null || (_error != null && !retry)) return;
+    if (_inFlightGeneration != null ||
+        _next == null ||
+        (_error != null && !retry)) {
+      return;
+    }
     final generation = _generation, query = _query, page = _next!;
+    _inFlightGeneration = generation;
     if (page == 1) InputTiming.flowBegin('grid'); // the category press
     setState(() {
       _loading = true;
@@ -219,8 +231,11 @@ class _PagedTitleGridState extends State<PagedTitleGrid> {
     } catch (error) {
       if (mounted && generation == _generation) setState(() => _error = error);
     } finally {
+      if (_inFlightGeneration == generation) {
+        _inFlightGeneration = null;
+      }
       if (mounted) {
-        setState(() => _loading = false);
+        setState(() => _loading = _inFlightGeneration != null);
         if (generation != _generation) {
           unawaited(_load());
         } else if (_error == null && _next != null) {

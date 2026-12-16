@@ -52,6 +52,6 @@ Pod::Spec.new do |s|
                      '${PODS_TARGET_SRCROOT}/../ios/Classes/aria2_shim.h',
                      '${PODS_TARGET_SRCROOT}/../tool/build_libaria2_macos.sh'],
     :output_files => ['${PODS_TARGET_SRCROOT}/libs/libtransport_aria2_shim.dylib']
-  }]
+  }] unless ENV["GENOTV_MACOS_NATIVE_ARCHIVE_VERIFIED"] == "1"
   s.swift_version = '5.0'
 end

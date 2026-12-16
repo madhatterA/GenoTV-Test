@@ -47,7 +47,16 @@ Future<TitlePage> loadTmdbTitlePage(
       personId: query.base == TitleBase.person ? query.personId : null,
       crew: query.personRole == TitlePersonRole.crew,
       searchText: query.base == TitleBase.search ? query.searchText : null,
+      instant: query.base == TitleBase.search && query.typeahead,
+      searchLimit: query.base == TitleBase.search
+          ? (query.typeahead
+                ? TmdbClient.typeaheadSearchLimit
+                : TmdbClient.fullSearchLimit)
+          : null,
+      cancel: query.cancelToken,
     );
+  } on RequestCancelledException {
+    rethrow;
   } catch (error, stack) {
     logger?.warn(
       'title page failed: ${query.base.name} ${query.kind.name} page $page',

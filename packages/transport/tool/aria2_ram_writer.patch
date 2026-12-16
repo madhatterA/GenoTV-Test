@@ -94,7 +94,7 @@ diff -uN -r a/src/DefaultDiskWriterFactory.cc b/src/DefaultDiskWriterFactory.cc
 diff -uN -r a/src/RamDiskWriter.h b/src/RamDiskWriter.h
 --- a/src/RamDiskWriter.h
 +++ b/src/RamDiskWriter.h
-@@ -0,0 +1,276 @@
+@@ -0,0 +1,274 @@
 +#ifndef D_RAM_DISK_WRITER_H
 +#define D_RAM_DISK_WRITER_H
 +
@@ -137,22 +137,20 @@ diff -uN -r a/src/RamDiskWriter.h b/src/RamDiskWriter.h
 +      throw DL_ABORT_EX2("memory store was released",
 +                         error_code::FILE_IO_ERROR);
 +    }
++    // used_ measures valid payload spans. Charge each allocated array
++    // in full even when only one byte of a sparse chunk has arrived.
++    const auto allocated = static_cast<int64_t>(chunks_.size()) * kChunkSize;
 +    int64_t growth = 0;
-+    forEachChunk(offset, len, [&](int64_t index, int64_t from, int64_t to) {
-+      auto it = chunks_.find(index);
-+      if (it == chunks_.end()) {
-+        growth += to - from;
-+      }
-+      else {
-+        growth += std::max(it->second.hi, to) - std::min(it->second.lo, from) -
-+                  (it->second.hi - it->second.lo);
++    forEachChunk(offset, len, [&](int64_t index, int64_t, int64_t) {
++      if (chunks_.find(index) == chunks_.end()) {
++        growth += kChunkSize;
 +      }
 +    });
-+    if (used_ + growth > cap_) {
++    if (allocated + growth > cap_) {
 +      throw DL_ABORT_EX2(
 +          fmt("Not enough memory: store holds %" PRId64 " bytes, cap is %" PRId64
 +              " bytes",
-+              used_, cap_),
++              allocated, cap_),
 +          error_code::FILE_IO_ERROR);
 +    }
 +    const unsigned char* src = data;

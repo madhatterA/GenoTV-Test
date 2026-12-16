@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
-import 'dart:typed_data';
 
 import 'package:contracts/contracts.dart';
 import 'package:core/core.dart';
@@ -116,6 +115,8 @@ class _Entry {
   /// The rewritten body of a finished playlist (`#EXT-X-ENDLIST`): it cannot change, so it is kept for
   /// the life of the stream and a quality switch does not fetch it again.
   List<int>? finished;
+  Set<String> children = const {};
+  int metadataBytes = 0;
 
   /// The rendition this playlist or segment belongs to: `audio`, `subtitles`, or '' for the main video.
   final String media;
@@ -133,7 +134,38 @@ class _Load {
 }
 
 class _Registration {
-  _Registration(this.headers, this.options);
+  _Registration(this.headers, this.options, this.ram, this.release);
+  final int? ram;
+  final void Function()? release;
+  late final String root;
+  int active = 0;
+  int playlists = 0;
+  int retained = 0;
+  bool closing = false;
+
+  // Keep the entire published playlist graph, including discontinuity tags,
+  // keys and alternate renditions. Active responses hold their own entry.
+  void prune() {
+    final live = <String>{};
+    final pending = [root];
+    while (pending.isNotEmpty) {
+      final token = pending.removeLast();
+      if (live.add(token)) pending.addAll(entries[token]!.children);
+    }
+    entries.removeWhere((token, entry) {
+      if (live.contains(token)) return false;
+      retained -= entry.metadataBytes + (entry.finished?.length ?? 0);
+      return true;
+    });
+    tokens.removeWhere((_, token) => !live.contains(token));
+  }
+
+  void close() {
+    closing = true;
+    unawaited(samples.close());
+    if (active == 0) release?.call();
+  }
+
   final Map<String, String> headers;
   final TransportOptions options;
 
@@ -170,6 +202,13 @@ class HlsProxy {
 
   /// The most bytes of one answer the relay holds for a slow client before it waits for it (a playlist
   /// that points at one huge file must not fill the memory of a TV box).
+  // No completed segments are cached. Split the grant across two playlist
+  // rewrites, the URL index, and simultaneous backpressured media responses.
+  static const _mib = 1024 * 1024;
+  static const _metadataLimit = 4 * _mib;
+  static const _rewriteBudget = 4 * _mib;
+  static const minimumRam = 12 * _mib;
+  static const _streams = subtitleConnections + 4;
   static const maxBufferedAnswer = 32 * 1024 * 1024;
   int _subtitleTurn = 0;
 
@@ -209,26 +248,37 @@ class HlsProxy {
     required bool playlist,
     String media = '',
   }) {
-    final key = '$origin|$range|$media';
+    final key = '$origin|$range|$media|$playlist';
     final token = reg.tokens.putIfAbsent(key, () {
       final t = _random();
-      reg.entries[t] = _Entry(origin, range, playlist, media);
+      final cost = 192 + key.length * 4;
+      if (reg.retained + cost > _metadataLimit) {
+        throw const FormatException('HLS playlist index exceeds memory limit');
+      }
+      reg.entries[t] = _Entry(origin, range, playlist, media)..metadataBytes = cost;
+      reg.retained += cost;
       return t;
     });
     return _url(id, token, origin);
   }
 
   /// The loopback URL of the HLS playlist [spec] points to; give it to mpv instead of [SourceSpec.uri].
-  Uri register(SourceSpec spec, TransportOptions options) {
+  Uri register(SourceSpec spec, TransportOptions options, {
+    int? ram,
+    void Function()? release,
+  }) {
     if (_closed) throw StateError('HlsProxy is closed');
+    if (ram != null && ram < minimumRam) throw ArgumentError.value(ram, 'ram');
     final id = _random();
-    final reg = _Registration(originHeaders(spec, options), options);
+    final reg = _Registration(originHeaders(spec, options), options, ram, release);
+    final uri = _tokenFor(id, reg, spec.uri, playlist: true);
+    reg.root = uri.pathSegments[2];
     _registrations[id] = reg;
-    return _tokenFor(id, reg, spec.uri, playlist: true);
+    return uri;
   }
 
   void unregister(Uri uri) {
-    if (uri.pathSegments.length > 1) unawaited(_registrations.remove(uri.pathSegments[1])?.samples.close() ?? Future<void>.value());
+    if (uri.pathSegments.length > 1) _registrations.remove(uri.pathSegments[1])?.close();
   }
 
   void _handle(HttpRequest request) {
@@ -274,7 +324,20 @@ class HlsProxy {
     final entry = reg?.entries[segments[2]];
     if (reg == null || entry == null) return _fail(request, 404);
     if (request.method != 'GET') return _fail(request, 405);
-    final id = segments[1];
+    if (entry.playlist ? reg.playlists >= 2 : reg.active - reg.playlists >= _streams) {
+      return _fail(request, 503);
+    }
+    reg.active++;
+    if (entry.playlist) reg.playlists++;
+    try {
+      await _relay(request, reg, entry, segments[1]);
+    } finally {
+      if (entry.playlist) reg.playlists--;
+      if (--reg.active == 0 && reg.closing) reg.release?.call();
+    }
+  }
+
+  Future<void> _relay(HttpRequest request, _Registration reg, _Entry entry, String id) async {
     final kept = entry.finished;
     if (kept != null) {
       try {
@@ -321,24 +384,44 @@ class HlsProxy {
     try {
       if (entry.playlist) {
         bodyTaken = true;
-        var bytes = await readAll(body);
-        if (got.contentEncoding?.toLowerCase() == 'gzip') {
-          bytes = Uint8List.fromList(gzip.decode(bytes));
+        final decoded = got.contentEncoding?.toLowerCase() == 'gzip'
+            ? gzip.decoder.bind(body)
+            : body;
+        var length = 0;
+        final bytes = await readAll(decoded.map((chunk) {
+          length += chunk.length;
+          if (length > _mib) throw const FormatException('HLS playlist too large');
+          return chunk;
+        }));
+        if (reg.entries[request.uri.pathSegments[2]] != entry) {
+          return await _fail(request, 404);
         }
-        final text = rewritePlaylist(
-          utf8.decode(bytes, allowMalformed: true),
-          got.uri,
-          (origin, {range, required playlist, media = ''}) => _tokenFor(
-            id,
-            reg,
-            origin,
-            range: range,
-            playlist: playlist,
-            media: media.isEmpty ? entry.media : media,
-          ),
-        );
-        final data = utf8.encode(text);
-        if (text.contains('#EXT-X-ENDLIST')) entry.finished = data;
+        final children = <String>{};
+        late final List<int> data;
+        try {
+          final text = rewritePlaylist(
+            utf8.decode(bytes, allowMalformed: true),
+            got.uri,
+            (origin, {range, required playlist, media = ''}) {
+              final url = _tokenFor(
+                id, reg, origin, range: range, playlist: playlist,
+                media: media.isEmpty ? entry.media : media,
+              );
+              children.add(url.pathSegments[2]);
+              return url;
+            },
+          );
+          data = utf8.encode(text);
+          if (data.length > 2 * _mib) throw const FormatException('HLS rewrite too large');
+          entry.children = children;
+          if (text.contains('#EXT-X-ENDLIST') && entry.finished == null &&
+              reg.retained + data.length <= _metadataLimit) {
+            entry.finished = data;
+            reg.retained += data.length;
+          }
+        } finally {
+          reg.prune();
+        }
         response
           ..statusCode = 200
           ..headers.contentType = ContentType(
@@ -360,8 +443,9 @@ class HlsProxy {
           got.contentEncoding!,
         );
       }
-      if (got.contentLength != null)
+      if (got.contentLength != null) {
         response.contentLength = got.contentLength!;
+      }
       bodyTaken = true;
       // Never wait for mpv to drain its socket: the lane serves one response at a time, and mpv can stop reading
       // this one while it waits for the next file's headers (ffmpeg opens the next segment before the current one
@@ -369,17 +453,23 @@ class HlsProxy {
       var gone = false;
       // done completes (with or without an error) before close() only when the client hung up.
       unawaited(response.done.then((_) => gone = true, onError: (Object _) => gone = true));
+      final cap = reg.ram == null
+          ? maxBufferedAnswer
+          : (reg.ram! - _metadataLimit - _rewriteBudget) ~/ _streams;
       var pending = 0;
       await for (final chunk in body) {
         if (gone) throw const SocketException('client gone');
         load.loaded += chunk.length;
-        response.add(chunk);
-        pending += chunk.length;
-        if (pending >= maxBufferedAnswer) {
-          // Memory cap: wait until mpv has taken what is buffered (a flush completes when the socket has).
-          await response.flush();
-          if (gone) throw const SocketException('client gone');
-          pending = 0;
+        for (var start = 0; start < chunk.length;) {
+          final end = min(chunk.length, start + cap - pending);
+          response.add(start == 0 && end == chunk.length ? chunk : chunk.sublist(start, end));
+          pending += end - start;
+          start = end;
+          if (pending == cap) {
+            await response.flush();
+            if (gone) throw const SocketException('client gone');
+            pending = 0;
+          }
         }
       }
       await response.close();
@@ -394,6 +484,10 @@ class HlsProxy {
       _logger?.debug(
         'HLS response ended early (${entry.uri.host}): ${error.runtimeType}',
       );
+      if (entry.playlist && error is FormatException) {
+        reg.lastFailure = 'HLS playlist exceeds the supported memory budget';
+        return _fail(request, 502);
+      }
       try {
         (await response.detachSocket()).destroy();
       } on Object {
@@ -407,6 +501,9 @@ class HlsProxy {
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
+    for (final reg in _registrations.values) {
+      reg.close();
+    }
     _registrations.clear();
     await _server.close(force: true);
     await Future.wait(_inFlight.toList());

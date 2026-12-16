@@ -3,6 +3,7 @@
 /// Owned by Part 05. See `planning/part-05-*/PART.md`.
 library;
 
+export 'package:core/core.dart' show MemoryPressureLevel;
 export 'src/channel/platform_channel.dart';
 export 'src/channel/platform_dispatch.dart';
 export 'src/channel/platform_events.dart';
@@ -24,6 +25,7 @@ export 'src/audio/passthrough_negotiator.dart';
 export 'src/lifecycle/playback_lifecycle_service.dart';
 export 'src/window/window_service.dart';
 export 'src/process/open_file_limit.dart';
+export 'src/process/playback_memory.dart';
 
 import 'package:contracts/contracts.dart';
 

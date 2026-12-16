@@ -20,10 +20,18 @@ class SourceCache {
   final Directory dir;
   final AppLogger _logger;
 
-  File _file(String providerId, MediaItem item) => File(
-    '${dir.path}${Platform.pathSeparator}'
-    '${Uri.encodeComponent(providerId)}__${Uri.encodeComponent(item.id)}.json',
-  );
+  File _file(String providerId, MediaItem item) {
+    // Older lists contain Film2Media browser actions and MovieJavan health
+    // marks from before the probe rejected HTML.
+    final cacheId = switch (providerId) {
+      'film2media' || 'moviejavan' => '$providerId-v2',
+      _ => providerId,
+    };
+    return File(
+      '${dir.path}${Platform.pathSeparator}'
+      '${Uri.encodeComponent(cacheId)}__${Uri.encodeComponent(item.id)}.json',
+    );
+  }
 
   static bool _torrent(SourceSpec spec) =>
       spec.kind == SourceKind.torrentMagnet ||

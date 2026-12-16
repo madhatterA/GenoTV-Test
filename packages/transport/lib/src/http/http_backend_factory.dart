@@ -14,13 +14,20 @@ Aria2Backend createHttpBackend({
   TransportPlatform? platform,
   AppLogger? logger,
   void Function()? onDiskFull,
+  bool boundedTransfers = false,
+  bool Function()? stopSpeculativeReads,
 }) {
   final resolved = platform ?? currentTransportPlatform();
   logger?.info(
     'http backend selected',
     data: {'backend': 'Aria2FfiBackend', 'platform': resolved.name},
   );
-  return Aria2FfiBackend(logger: logger, onDiskFull: onDiskFull);
+  return Aria2FfiBackend(
+    logger: logger,
+    onDiskFull: onDiskFull,
+    boundedTransfers: boundedTransfers,
+    stopSpeculativeReads: stopSpeculativeReads,
+  );
 }
 
 TransportPlatform currentTransportPlatform() {

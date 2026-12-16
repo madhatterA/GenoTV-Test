@@ -157,7 +157,7 @@ cp helper-$abi/libmediakitandroidhelper.so "$dest/"
 if [ "$abi" = armeabi-v7a ]; then
   # The pinned NDK records __FILE__ for abort diagnostics. The build tools also
   # embed their arguments in version logs. Keep those strings and their offsets.
-  python3 - "$toolchain/bin/llvm-readelf" "$PWD" "$dest/libmpv.so" "$dest/libmediakitandroidhelper.so" <<'PY'
+  python3 - "$toolchain/bin/llvm-readelf" "$PWD" "$host" "$dest/libmpv.so" "$dest/libmediakitandroidhelper.so" <<'PY'
 import hashlib
 import os
 from pathlib import Path
@@ -165,12 +165,19 @@ import re
 import subprocess
 import sys
 
-expected = "60fd666e15df97c9841c94cf516dd0c4783e7d9e96bb308e0563b6888578169d"
+# NDK r25c (25.2.9519653) libc++abi.a embeds the buildbot __FILE__ for abort_message.cpp:
+# - darwin-x86_64: /Volumes/Android/buildbot/src/android/ndk-r25-release/toolchain/llvm-project/libcxx/../../../toolchain/llvm-project/libcxxabi/src/abort_message.cpp (147B)
+# - linux-x86_64:  /buildbot/src/android/ndk-r25-release/toolchain/llvm-project/libcxx/../../../toolchain/llvm-project/libcxxabi/src/abort_message.cpp (131B)
+expected_by_host = {
+    "darwin-x86_64": "60fd666e15df97c9841c94cf516dd0c4783e7d9e96bb308e0563b6888578169d",
+    "linux-x86_64": "a6273f763f60c35c60761c54d4cfdacdaf59e3bdd9945c651196ecebfa7feea4",
+}
+expected = expected_by_host[sys.argv[3]]
 filename = b"abort_message.cpp"
 build_dir = Path(sys.argv[2])
 prefixes = {os.fsencode(folder) + b"/" for folder in (build_dir, build_dir.resolve())}
 updates = []
-for name in sys.argv[3:]:
+for name in sys.argv[4:]:
     path = Path(name)
     data = path.read_bytes()
     sections = subprocess.check_output([sys.argv[1], "--wide", "--sections", name], text=True)
@@ -179,27 +186,44 @@ for name in sys.argv[3:]:
     start, end = int(offset, 16), int(offset, 16) + int(size, 16)
     if (data[:6] != b"\x7fELF\x01\x01" or data[18:20] != b"\x28\x00"
         or kind != "PROGBITS" or "W" in flags or "X" in flags):
-        raise SystemExit(f"Unexpected ARMv7 ELF layout in {path.name}")
+        raise SystemExit(
+            f"Unexpected ARMv7 ELF layout in {path.name}: "
+            f"class={data[4] if len(data) > 4 else 'missing'} "
+            f"data={data[5] if len(data) > 5 else 'missing'} "
+            f"machine={int.from_bytes(data[18:20], 'little') if len(data) >= 20 else 'missing'} "
+            f"rodata_type={kind} rodata_flags={flags} rodata_range={start}:{end} file_size={len(data)}"
+        )
 
     strings = data[start:end]
     hits = list(re.finditer(rb"(?<=\0)/[^\0]{1,300}/abort_message\.cpp(?=\0)", data))
     if hits:
-        hit = hits[0]
-        if (len(hits) != 1 or hashlib.sha256(hit[0]).hexdigest() != expected
-            or not start <= hit.start() < hit.end() < end):
-            raise SystemExit(f"Unexpected NDK diagnostic string in {path.name}")
-        # Preserve the original basename address in case a suffix was merged.
-        replacement = filename.ljust(len(hit[0]) - len(filename), b"\0") + filename
-        strings = strings[:hit.start()-start] + replacement + strings[hit.end()-start:]
+        for hit in hits:
+            actual = hashlib.sha256(hit[0]).hexdigest()
+            if actual != expected:
+                raise SystemExit(
+                    f"Unexpected NDK diagnostic string hash in {path.name}: "
+                    f"count={len(hits)} bytes={len(hit[0])} sha256={actual} expected_sha256={expected}"
+                )
+            if not start <= hit.start() < hit.end() < end:
+                raise SystemExit(
+                    f"NDK diagnostic string is outside read-only data in {path.name}: "
+                    f"count={len(hits)} start={hit.start()} end={hit.end()} rodata_range={start}:{end}"
+                )
+        # NDK libc++abi contains duplicate copies; rewrite each pinned copy without moving offsets.
+        for hit in reversed(hits):
+            replacement = filename.ljust(len(hit[0]) - len(filename), b"\0") + filename
+            strings = strings[:hit.start()-start] + replacement + strings[hit.end()-start:]
 
-    for prefix in prefixes:
-        replacement = b"build".ljust(len(prefix) - 1, b"_") + b"/"
-        metadata = rb"(?<![^\0])(?:--target-os=android |(?:Configuration: )?-Dprefix=)[^\0]+"
-        strings = re.sub(metadata, lambda match: match[0].replace(prefix, replacement), strings)
-        if prefix in data[:start] or prefix in strings or prefix in data[end:]:
-            raise SystemExit(f"Unrecognized build path in {path.name}")
     assert len(strings) == end - start
-    updates.append((path, data[:start] + strings + data[end:]))
+    data = data[:start] + strings + data[end:]
+    for prefix in prefixes:
+        # Strip survivors outside the known metadata strings too. The exact,
+        # fixed-width substitution cannot move ELF offsets or alter other bytes.
+        replacement = b"build".ljust(len(prefix) - 1, b"_") + b"/"
+        data = data.replace(prefix, replacement)
+        if prefix in data:
+            raise SystemExit(f"Unrecognized build path in {path.name}")
+    updates.append((path, data))
 for path, data in updates:
     path.write_bytes(data)
 PY

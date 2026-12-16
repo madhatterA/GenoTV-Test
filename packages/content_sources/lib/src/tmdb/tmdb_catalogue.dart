@@ -280,6 +280,7 @@ class TmdbCatalogue implements SourceProvider {
     title: t.title,
     kind: t.isTv ? MediaKind.episode : MediaKind.movie,
     artwork: _image(t.posterPath, TmdbImageSize.card),
+    imdbId: t.imdbId,
     tmdbId: t.id,
     year: t.year,
   );

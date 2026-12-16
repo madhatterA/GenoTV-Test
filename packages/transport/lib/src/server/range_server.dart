@@ -29,6 +29,7 @@ class RangeServer {
       <String, Set<void Function()>>{};
   final DemandRegistry _demands = DemandRegistry();
   bool _closed = false;
+  int _requestId = 0;
 
   static Future<RangeServer> start({AppLogger? logger}) async {
     HttpServer server;
@@ -73,7 +74,9 @@ class RangeServer {
     if (token == null) return;
     if (_streams.remove(token) != null) {
       final now = DateTime.now();
-      _recentlyClosed.removeWhere((_, at) => now.difference(at) > _lateReconnect);
+      _recentlyClosed.removeWhere(
+        (_, at) => now.difference(at) > _lateReconnect,
+      );
       _recentlyClosed[token] = now;
     }
     final active = _activeByToken.remove(token);
@@ -85,7 +88,8 @@ class RangeServer {
   }
 
   Future<void> _handle(HttpRequest request) {
-    final work = _serve(request);
+    final requestId = ++_requestId;
+    final work = _serve(request, requestId);
     _inFlight.add(work);
     unawaited(
       work.then(
@@ -94,8 +98,11 @@ class RangeServer {
           _inFlight.remove(work);
           _logger?.error(
             'Transport request failed',
-            error: error,
-            stack: stack,
+            error: {
+              'request': requestId,
+              'type': error.runtimeType.toString(),
+              'reason': 'cleanup',
+            },
           );
         },
       ),
@@ -103,7 +110,7 @@ class RangeServer {
     return work;
   }
 
-  Future<void> _serve(HttpRequest request) async {
+  Future<void> _serve(HttpRequest request, int requestId) async {
     // The source/cancellation error below remains responsible for reporting.
     unawaited(request.response.done.then((_) {}, onError: (Object _) {}));
     final token = _token(request.uri.pathSegments);
@@ -112,10 +119,17 @@ class RangeServer {
       request.response.statusCode = HttpStatus.notFound;
       await request.response.close();
       final closedAt = token == null ? null : _recentlyClosed[token];
-      if (closedAt != null && DateTime.now().difference(closedAt) <= _lateReconnect) {
-        _logger?.debug('Late request for a closed transport stream', data: request.uri);
+      if (closedAt != null &&
+          DateTime.now().difference(closedAt) <= _lateReconnect) {
+        _logger?.debug(
+          'Late request for a closed transport stream',
+          data: {'request': requestId},
+        );
       } else {
-        _logger?.warn('Unknown transport stream token', error: request.uri);
+        _logger?.warn(
+          'Unknown transport stream token',
+          error: {'request': requestId},
+        );
       }
       return;
     }
@@ -139,9 +153,7 @@ class RangeServer {
       size,
     );
     if (parsed.kind == RangeParseKind.unsatisfiable) {
-      final failure = TransportFailure.rangeUnsatisfiable(
-        cause: request.headers.value(HttpHeaders.rangeHeader),
-      );
+      const failure = TransportFailure.rangeUnsatisfiable();
       _logger?.warn('Unsatisfiable transport range', error: failure);
       request.response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
       request.response.headers.set('Content-Range', 'bytes */$size');
@@ -192,7 +204,11 @@ class RangeServer {
         await Future.any<void>([
           source
               .waitFor(ByteRange(start, min(start + rangeChunkSize - 1, end)))
-              .timeout(rangeWaitTimeout),
+              .timeout(rangeWaitTimeout)
+              .onError((Object error, StackTrace stack) {
+                sourceFailed = true;
+                Error.throwWithStackTrace(error, stack);
+              }),
           aborted.future,
         ]);
         if (aborted.isCompleted) throw const SparseSourceDisposed();
@@ -214,7 +230,7 @@ class RangeServer {
       sourceDemandReleased = true;
       source.releaseDemand(tokenObject);
       await response.close();
-    } catch (error, stack) {
+    } catch (error) {
       if (!sourceDemandReleased) {
         sourceDemandReleased = true;
         try {
@@ -238,7 +254,19 @@ class RangeServer {
           disconnected
               ? 'Transport client disconnected mid-response'
               : 'Transport source disposed mid-response',
-          data: <String, Object?>{'range': range.toString(), 'token': token},
+          data: <String, Object?>{
+            'range': range.toString(),
+            'request': requestId,
+            'reason': error is SparseSourceSuperseded
+                ? 'seek'
+                : _closed
+                ? 'shutdown'
+                : !_streams.containsKey(token)
+                ? 'unregistered'
+                : disconnected
+                ? 'client disconnected'
+                : 'unknown',
+          },
         );
         // The failed write also fails response.done; consume it here so it
         // cannot escape as an unhandled async error.
@@ -246,20 +274,25 @@ class RangeServer {
         if (error is SparseSourceDisposed) await _abort(response);
         return;
       }
-      final failure = error is TimeoutException
-          ? TransportFailure.httpUnreachable(cause: error, stack: stack)
-          : error is TransportFailure
-          ? error
-          : null;
+      // Exception messages, causes and URIs may contain stream credentials.
       _logger?.error(
         'Transport range response failed',
-        error: failure ?? error,
-        stack: stack,
+        error: {
+          'request': requestId,
+          'reason': error is TimeoutException
+              ? 'timeout'
+              : sourceFailed
+              ? 'upstream'
+              : 'unknown',
+          'type': error.runtimeType.toString(),
+          if (error is TransportFailure) 'code': error.code,
+        },
       );
       await _abort(response);
     } finally {
       activeForToken.remove(abortRequest);
-      if (activeForToken.isEmpty && identical(_activeByToken[token], activeForToken)) {
+      if (activeForToken.isEmpty &&
+          identical(_activeByToken[token], activeForToken)) {
         _activeByToken.remove(token);
       }
     }
@@ -339,10 +372,9 @@ class RangeServer {
         );
       }
       if (!writeDone) {
-        await write.then<void>((_) {}, onError: (Object _) {}).timeout(
-          const Duration(milliseconds: 200),
-          onTimeout: () {},
-        );
+        await write
+            .then<void>((_) {}, onError: (Object _) {})
+            .timeout(const Duration(milliseconds: 200), onTimeout: () {});
       }
     }
     if (cancelled) {
