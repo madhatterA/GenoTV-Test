@@ -199,6 +199,11 @@ ANDROID_ABIS = {
     "android-tv-32": {"armeabi-v7a"},
 }
 
+ANDROID_SPLIT_VERSION_OFFSETS = {
+    "android-tv-32": 1000,
+    "android-tv-64": 2000,
+}
+
 
 def check_android(
     path: pathlib.Path,
@@ -220,10 +225,14 @@ def check_android(
                 f"Android versionName ({name_match.group(1) if name_match else 'missing'}) did not match {expected_name}"
             )
         if expected_build:
+            allowed_codes = {expected_build}
+            split_offset = ANDROID_SPLIT_VERSION_OFFSETS.get(variant)
+            if split_offset is not None and expected_build.isdigit():
+                allowed_codes.add(str(split_offset + int(expected_build)))
             code_match = re.search(r"versionCode='([^']+)'", badging)
-            if not code_match or code_match.group(1) != expected_build:
+            if not code_match or code_match.group(1) not in allowed_codes:
                 raise RuntimeError(
-                    f"Android versionCode ({code_match.group(1) if code_match else 'missing'}) did not match {expected_build}"
+                    f"Android versionCode ({code_match.group(1) if code_match else 'missing'}) did not match {sorted(allowed_codes)}"
                 )
     expected_abis = ANDROID_ABIS.get(variant)
     if expected_abis is not None:

@@ -681,13 +681,46 @@ class VersionParityAuditTest(unittest.TestCase):
             "package: name='com.genotv.video_player' versionCode='16' versionName='0.4.1'\n"
             "native-code: 'arm64-v8a'\n"
         )
+        split64_badging = (
+            "package: name='com.genotv.video_player' versionCode='2021' versionName='0.4.4'\n"
+            "native-code: 'arm64-v8a'\n"
+        )
+        split32_badging = (
+            "package: name='com.genotv.video_player' versionCode='1021' versionName='0.4.4'\n"
+            "native-code: 'armeabi-v7a'\n"
+        )
+        phone_badging = (
+            "package: name='com.genotv.video_player' versionCode='21' versionName='0.4.4'\n"
+            "native-code: 'armeabi-v7a' 'arm64-v8a' 'x86_64'\n"
+        )
+        def fake_output(cmd, **_kwargs):
+            tool = Path(cmd[0]).name
+            if tool == "apksigner":
+                return "CN=GenoTV CI Ephemeral"
+            apk = Path(cmd[-1]).name
+            return {
+                "tv.apk": badging,
+                "tv64.apk": split64_badging,
+                "tv32.apk": split32_badging,
+                "phone.apk": phone_badging,
+            }[apk]
+
         with patch("tool.audit_release_artifact.locate_tool", side_effect=lambda name: name), patch(
             "tool.audit_release_artifact.subprocess.check_output",
-            side_effect=(badging, "CN=GenoTV CI Ephemeral", badging),
+            side_effect=fake_output,
         ):
             check_android(Path("tv.apk"), "android-tv-64", expected_version="0.4.1+16")
             with self.assertRaisesRegex(RuntimeError, "versionName"):
                 check_android(Path("tv.apk"), "android-tv-64", expected_version="0.4.3+16")
+            check_android(Path("phone.apk"), "android-phone", expected_version="0.4.4+21")
+            check_android(Path("tv64.apk"), "android-tv-64", expected_version="0.4.4+21")
+            check_android(Path("tv32.apk"), "android-tv-32", expected_version="0.4.4+21")
+            with self.assertRaisesRegex(RuntimeError, "versionCode"):
+                check_android(Path("tv64.apk"), "android-tv-64", expected_version="0.4.4+16")
+            with self.assertRaisesRegex(RuntimeError, "versionCode"):
+                check_android(Path("tv32.apk"), "android-tv-64", expected_version="0.4.4+21")
+            with self.assertRaisesRegex(RuntimeError, "versionCode"):
+                check_android(Path("tv64.apk"), "android-tv-32", expected_version="0.4.4+21")
 
 
 if __name__ == "__main__":
