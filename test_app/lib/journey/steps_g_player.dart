@@ -158,6 +158,20 @@ StepList _gList(bool torrent) => [
   }),
   _s('G4', 'Up/Down volume badge, M mutes', 'volume up/down, mute twice',
       '"Volume NN%" badge; "Muted" then restored', (c) async {
+    bool hudVisible() =>
+        c.d.reachable(k('progress-rail-track')) || c.d.reachable(k('play-pause'));
+    if (c.d.kind == 'desktop') {
+      final p = _p(c);
+      if (!p.currentState.isPlaying) {
+        await p.play();
+        await _until(c, () => p.currentState.isPlaying, timeout: 3, record: false);
+      }
+      if (hudVisible() && c.d.exists(k('video-surface'))) {
+        await c.d.activate(k('video-surface'));
+        await c.pause(400);
+      }
+      await _until(c, () => !hudVisible(), timeout: 7, record: false);
+    }
     await c.d.intent(JourneyIntent.volumeDown);
     await c.pause(300);
     final down = c.hasText('Volume');

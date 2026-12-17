@@ -382,10 +382,15 @@ class TmdbClient {
     }
 
     final genoMeta = _isGenoMeta;
-    // GenoMeta's trending results omit or only sparsely cover countries. Use
-    // its indexed country query for both movies and TV instead of opening up to
-    // 500 pages of title details locally.
-    final local = trending && !(genoMeta && countryCode != null);
+    // GenoMeta's trending results only cover a small unindexed slice; route any
+    // filtered trending query to /discover/$kind instead of scanning
+    // /trending/$kind/week page-by-page (e.g. Western TV chip, genres, years).
+    final hasTrendingFilter =
+        countryCode != null ||
+        genreIds.isNotEmpty ||
+        yearFrom != null ||
+        yearTo != null;
+    final local = trending && !(genoMeta && hasTrendingFilter);
     final normalizedKeywordName = keywordName?.trim().toLowerCase();
     if (keywordName != null && normalizedKeywordName!.isEmpty) {
       throw ArgumentError.value(keywordName, 'keywordName');
@@ -1095,33 +1100,38 @@ class TmdbClient {
     if (cancel?.isCancelled == true) {
       throw const RequestCancelledException();
     }
-    final guard = MetadataRetryGuard();
-    final json = await runZoned<Future<Object?>>(
-      () => _scheduler.run<Object?>(
-        host: uri.authority,
-        cancel: cancel,
-        isRetryable: (error) =>
-            !guard.handledByRoute && isTransientMetadataError(error),
-        retryAfterOf: metadataRetryAfter,
-        task: (attemptCancel) async {
-          if (fetchJson != null) {
-            return fetchJson!(uri);
-          }
-          if (cancel == null) {
-            return http.getJson(uri);
-          }
-          return http.getJsonWithCancel(
-            uri,
-            cancel: attemptCancel,
-            retryOnNetworkError: false,
-          );
+    final Object? json;
+    if (fetchJson != null) {
+      // Route-managed calls (MetadataRoutes) already run under their own
+      // ResilientHttpScheduler, retries, and backup-route fallback; do not wrap
+      // them in a second outer 8s scheduler timeout.
+      json = await fetchJson!(uri);
+    } else {
+      final guard = MetadataRetryGuard();
+      json = await runZoned<Future<Object?>>(
+        () => _scheduler.run<Object?>(
+          host: uri.authority,
+          cancel: cancel,
+          isRetryable: (error) =>
+              !guard.handledByRoute && isTransientMetadataError(error),
+          retryAfterOf: metadataRetryAfter,
+          task: (attemptCancel) async {
+            if (cancel == null) {
+              return http.getJson(uri);
+            }
+            return http.getJsonWithCancel(
+              uri,
+              cancel: attemptCancel,
+              retryOnNetworkError: false,
+            );
+          },
+        ),
+        zoneValues: <Object, Object?>{
+          metadataRetryGuardZoneKey: guard,
+          providerHttpNoInternalRetryZoneKey: true,
         },
-      ),
-      zoneValues: <Object, Object?>{
-        metadataRetryGuardZoneKey: guard,
-        providerHttpNoInternalRetryZoneKey: true,
-      },
-    );
+      );
+    }
     if (cancel?.isCancelled == true) {
       throw const RequestCancelledException();
     }

@@ -127,7 +127,10 @@ class ElementDriver implements JourneyDriver {
   Rect? _rect(Element e) {
     final ro = e.renderObject;
     if (ro is! RenderBox || !ro.attached || !ro.hasSize) return null;
-    return ro.localToGlobal(Offset.zero) & ro.size;
+    return Rect.fromPoints(
+      ro.localToGlobal(Offset.zero),
+      ro.localToGlobal(ro.size.bottomRight(Offset.zero)),
+    );
   }
 
   @override
@@ -1094,7 +1097,7 @@ class TouchDriver extends ElementDriver {
   static const _finger = 21;
   int _touch = 0;
 
-  Future<void> _tap(Offset p, {int holdMs = 40}) async {
+  Future<void> _tap(Offset p, {int holdMs = 40, int settleMs = 80}) async {
     final id = ++_touch + 1000;
     _send(PointerAddedEvent(
         timeStamp: _ts, kind: PointerDeviceKind.touch, device: _finger, position: p, viewId: _view.viewId));
@@ -1106,7 +1109,7 @@ class TouchDriver extends ElementDriver {
         timeStamp: _ts, kind: PointerDeviceKind.touch, device: _finger, pointer: id, position: p, viewId: _view.viewId));
     _send(PointerRemovedEvent(
         timeStamp: _ts, kind: PointerDeviceKind.touch, device: _finger, position: p, viewId: _view.viewId));
-    await pause(const Duration(milliseconds: 80));
+    await pause(Duration(milliseconds: settleMs));
   }
 
   Future<void> _swipe(Offset from, Offset to, {int steps = 10, int stepMs = 16}) async {
@@ -1187,7 +1190,7 @@ class TouchDriver extends ElementDriver {
   @override
   Future<void> activateTwice(Target target) async {
     final p = await _prepareTap(target);
-    await _tap(p, holdMs: 20);
+    await _tap(p, holdMs: 20, settleMs: 25);
     await _tap(p, holdMs: 20);
   }
 

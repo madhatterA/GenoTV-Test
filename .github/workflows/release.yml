@@ -6,7 +6,7 @@ on:
       version:
         description: Artifact label
         required: true
-        default: v0.4.4-alpha
+        default: v0.4.5-alpha
         type: string
       native-run-id:
         description: Reuse successful same-ref native artifacts from this workflow run (or comma-separated run IDs) when recipes match; failed or missing platforms rebuild
@@ -15,7 +15,7 @@ on:
       native-label:
         description: Artifact label inside native-run-id archives; verified copies are relabeled to version
         required: false
-        default: v0.4.3-alpha
+        default: v0.4.4-alpha
         type: string
       require-macos-native-reuse:
         description: Fail before macOS source compilation if its artifact from native-run-id cannot be reused
@@ -38,19 +38,10 @@ on:
         default: false
         type: boolean
       targets:
-        description: Platform targets to build
+        description: Comma-separated platform targets (all, apple, macos-windows, macos, windows, ios, tvos, android, android-phone, android-tv-64, android-tv-32; e.g. ios,android-tv-32)
         required: false
         default: all
-        type: choice
-        options:
-          - all
-          - android
-          - apple
-          - ios
-          - tvos
-          - macos
-          - windows
-          - macos-windows
+        type: string
       require-android-native-reuse:
         description: Fail before Android source compilation if its artifact from native-run-id cannot be reused
         required: false
@@ -73,8 +64,96 @@ env:
   DEFAULT_R2_PUBLIC_URL: 'https://pub-4d78ad69207b4443a6e9f16ac3a9d381.r2.dev'
 
 jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      macos: ${{ steps.resolve.outputs.macos }}
+      windows: ${{ steps.resolve.outputs.windows }}
+      ios: ${{ steps.resolve.outputs.ios }}
+      tvos: ${{ steps.resolve.outputs.tvos }}
+      android_native: ${{ steps.resolve.outputs.android_native }}
+      android_phone: ${{ steps.resolve.outputs.android_phone }}
+      android_tv_64: ${{ steps.resolve.outputs.android_tv_64 }}
+      android_tv_32: ${{ steps.resolve.outputs.android_tv_32 }}
+      android_variants: ${{ steps.resolve.outputs.android_variants }}
+    steps:
+      - name: Resolve requested targets
+        id: resolve
+        env:
+          TARGETS: ${{ inputs.targets }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os
+
+          raw = (os.environ.get('TARGETS') or 'all').strip().lower()
+          tokens = [t.strip() for t in raw.split(',') if t.strip()]
+          if not tokens:
+              tokens = ['all']
+
+          flags = {
+              'macos': False,
+              'windows': False,
+              'ios': False,
+              'tvos': False,
+              'android_phone': False,
+              'android_tv_64': False,
+              'android_tv_32': False,
+          }
+
+          for token in tokens:
+              if token == 'all':
+                  for key in flags:
+                      flags[key] = True
+              elif token == 'apple':
+                  flags['macos'] = flags['ios'] = flags['tvos'] = True
+              elif token == 'macos-windows':
+                  flags['macos'] = flags['windows'] = True
+              elif token == 'macos':
+                  flags['macos'] = True
+              elif token == 'windows':
+                  flags['windows'] = True
+              elif token == 'ios':
+                  flags['ios'] = True
+              elif token == 'tvos':
+                  flags['tvos'] = True
+              elif token == 'android':
+                  flags['android_phone'] = flags['android_tv_64'] = flags['android_tv_32'] = True
+              elif token == 'android-phone':
+                  flags['android_phone'] = True
+              elif token == 'android-tv-64':
+                  flags['android_tv_64'] = True
+              elif token == 'android-tv-32':
+                  flags['android_tv_32'] = True
+              else:
+                  raise SystemExit(
+                      f'Unsupported target token: {token!r}. '
+                      'Allowed: all, apple, macos-windows, macos, windows, ios, tvos, '
+                      'android, android-phone, android-tv-64, android-tv-32.'
+                  )
+
+          android_variants = [
+              variant
+              for variant, key in (
+                  ('android-phone', 'android_phone'),
+                  ('android-tv-64', 'android_tv_64'),
+                  ('android-tv-32', 'android_tv_32'),
+              )
+              if flags[key]
+          ]
+          flags['android_native'] = bool(android_variants)
+
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
+              for key, value in flags.items():
+                  out.write(f'{key}={"true" if value else "false"}\n')
+              out.write(f'android_variants={json.dumps(android_variants)}\n')
+          print('Planned targets:', json.dumps({**flags, 'android_variants': android_variants}))
+          PY
+
   macos:
-    if: ${{ inputs.targets == 'all' || inputs.targets == 'apple' || inputs.targets == 'macos' || inputs.targets == 'macos-windows' }}
+    needs: plan
+    if: ${{ needs.plan.outputs.macos == 'true' }}
     runs-on: macos-26
     timeout-minutes: 330
     steps:
@@ -164,19 +243,17 @@ jobs:
           path: GenoTV-native-macos.tar.gz*
           retention-days: 90
 
-  apple-mobile:
-    if: ${{ inputs.targets == 'all' || inputs.targets == 'apple' || inputs.targets == 'ios' || inputs.targets == 'tvos' }}
+  ios:
+    name: apple-mobile (ios)
+    needs: plan
+    if: ${{ needs.plan.outputs.ios == 'true' }}
     runs-on: macos-26
     timeout-minutes: 330
-    strategy:
-      fail-fast: false
-      matrix:
-        platform: ${{ fromJson(inputs.targets == 'ios' && '["ios"]' || (inputs.targets == 'tvos' && '["tvos"]' || '["ios","tvos"]')) }}
     env:
-      LIBMPV_PLATFORM: ${{ matrix.platform }}
-      LIBARIA2_PLATFORM: ${{ matrix.platform }}
-      LIBTORRENT_PLATFORM: ${{ matrix.platform }}
-      CAST_REMUX_PLATFORM: ${{ matrix.platform }}
+      LIBMPV_PLATFORM: ios
+      LIBARIA2_PLATFORM: ios
+      LIBTORRENT_PLATFORM: ios
+      CAST_REMUX_PLATFORM: ios
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Reuse matching native artifact
@@ -184,9 +261,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           NATIVE_RUN_ID: ${{ inputs['native-run-id'] }}
-          NATIVE_PLATFORM: ${{ matrix.platform }}
+          NATIVE_PLATFORM: ios
           NATIVE_LABEL: ${{ inputs['native-label'] }}
-          REQUIRE_NATIVE_REUSE: ${{ matrix.platform == 'ios' && inputs['require-ios-native-reuse'] || (matrix.platform == 'tvos' && inputs['require-tvos-native-reuse']) }}
+          REQUIRE_NATIVE_REUSE: ${{ inputs['require-ios-native-reuse'] }}
         shell: bash
         run: |
           args=(--reuse-native --platform "$NATIVE_PLATFORM" --label "$NATIVE_LABEL" --relabel "${{ inputs.version }}" --artifact-prefix "$ARTIFACT_PREFIX" --native-run-id "$NATIVE_RUN_ID")
@@ -213,19 +290,13 @@ jobs:
           cargo install cargo-c --version 0.10.24 --locked
           cargo cinstall --version
       - name: Install iOS Rust targets
-        if: matrix.platform == 'ios' && steps.native_reuse.outputs.hit != 'true'
+        if: steps.native_reuse.outputs.hit != 'true'
         run: |
           rustup target add --toolchain stable aarch64-apple-ios aarch64-apple-ios-sim
           installed_targets="$(rustup target list --toolchain stable --installed)"
           for target in aarch64-apple-ios aarch64-apple-ios-sim; do
             grep -Fqx "$target" <<< "$installed_targets"
           done
-      - name: Prepare tvOS Rust build-std
-        if: matrix.platform == 'tvos' && steps.native_reuse.outputs.hit != 'true'
-        run: |
-          rustup toolchain install nightly --profile minimal --component rust-src
-          rustup component list --toolchain nightly --installed | grep -q '^rust-src'
-          cargo +nightly cinstall --version
       - name: Fetch pinned aria2 source
         if: steps.native_reuse.outputs.hit != 'true'
         run: |
@@ -239,21 +310,14 @@ jobs:
         env:
           ARIA2_SOURCE: ${{ runner.temp }}/aria2
         run: |
-          if [[ "$LIBMPV_PLATFORM" == tvos ]]; then
-            # Match rustc's sysroot query to cargo's build-std toolchain so both tvOS slices remap std paths.
-            export RUSTUP_TOOLCHAIN=nightly
-          fi
           timeout 270m bash packages/playback/tool/build_libmpv_ios_metal.sh
-          if [[ "$LIBMPV_PLATFORM" == tvos ]]; then
-            python3 packages/playback/tool/package_tvos_frameworks.py
-          fi
           bash packages/cast/tool/build_remux_ios.sh
-          ARIA2_PREFIX="$GITHUB_WORKSPACE/packages/transport/$LIBMPV_PLATFORM/libs/libaria2" \
+          ARIA2_PREFIX="$GITHUB_WORKSPACE/packages/transport/ios/libs/libaria2" \
             bash packages/transport/tool/build_libaria2_ios.sh
-          test -f "packages/transport/$LIBMPV_PLATFORM/libs/libaria2/libaria2.xcframework/Info.plist"
+          test -f "packages/transport/ios/libs/libaria2/libaria2.xcframework/Info.plist"
           bash packages/transport/tool/build_libtorrent_ios.sh
       - name: Sanitize iOS framework source paths
-        if: matrix.platform == 'ios' && steps.native_reuse.outputs.hit != 'true'
+        if: steps.native_reuse.outputs.hit != 'true'
         run: |
           python3 - <<'PY'
           import pathlib, plistlib, shutil, subprocess
@@ -308,13 +372,12 @@ jobs:
         if: steps.native_reuse.outputs.hit != 'true'
         env:
           ARTIFACT_LABEL: ${{ inputs.version }}
-          NATIVE_PLATFORM: ${{ matrix.platform }}
+          NATIVE_PLATFORM: ios
         run: |
           python3 - <<'PY'
           import hashlib, json, os, pathlib, subprocess, tarfile
           root=pathlib.Path.cwd(); names=os.environ['NATIVE_PLATFORM']
-          video_frameworks='packages/media_kit_libs_tvos_video/tvos/Frameworks' if names == 'tvos' else 'packages/media_kit_libs_ios_video/ios/Frameworks'
-          paths=[video_frameworks,f'packages/transport/{names}/libs',f'packages/cast/{names}/libs']
+          paths=['packages/media_kit_libs_ios_video/ios/Frameworks',f'packages/transport/{names}/libs',f'packages/cast/{names}/libs']
           missing=[d for d in paths if not (root/d).is_dir()]
           if missing: raise SystemExit(f'Required native output directories missing: {", ".join(missing)}')
           groups={d:[p for p in (root/d).rglob('*') if p.is_file()] for d in paths}
@@ -340,12 +403,126 @@ jobs:
           PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ env.ARTIFACT_PREFIX }}-native-${{ matrix.platform }}-${{ inputs.version }}
-          path: GenoTV-native-${{ matrix.platform }}.tar.gz*
+          name: ${{ env.ARTIFACT_PREFIX }}-native-ios-${{ inputs.version }}
+          path: GenoTV-native-ios.tar.gz*
+          retention-days: 90
+
+  tvos:
+    name: apple-mobile (tvos)
+    needs: plan
+    if: ${{ needs.plan.outputs.tvos == 'true' }}
+    runs-on: macos-26
+    timeout-minutes: 330
+    env:
+      LIBMPV_PLATFORM: tvos
+      LIBARIA2_PLATFORM: tvos
+      LIBTORRENT_PLATFORM: tvos
+      CAST_REMUX_PLATFORM: tvos
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Reuse matching native artifact
+        id: native_reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NATIVE_RUN_ID: ${{ inputs['native-run-id'] }}
+          NATIVE_PLATFORM: tvos
+          NATIVE_LABEL: ${{ inputs['native-label'] }}
+          REQUIRE_NATIVE_REUSE: ${{ inputs['require-tvos-native-reuse'] }}
+        shell: bash
+        run: |
+          args=(--reuse-native --platform "$NATIVE_PLATFORM" --label "$NATIVE_LABEL" --relabel "${{ inputs.version }}" --artifact-prefix "$ARTIFACT_PREFIX" --native-run-id "$NATIVE_RUN_ID")
+          if [[ "${REQUIRE_NATIVE_REUSE:-false}" == true ]]; then args+=(--require-reuse); fi
+          python3 tool/audit_release_artifact.py "${args[@]}"
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        if: steps.native_reuse.outputs.hit != 'true'
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - name: Build tools
+        if: steps.native_reuse.outputs.hit != 'true'
+        run: |
+          brew install cmake ninja meson nasm pkg-config coreutils autoconf automake libtool gettext
+          mkdir -p "$RUNNER_TEMP/bin"
+          ln -sf "$(brew --prefix coreutils)/bin/gtimeout" "$RUNNER_TEMP/bin/timeout"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Install pinned cargo-c
+        if: steps.native_reuse.outputs.hit != 'true'
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          cargo install cargo-c --version 0.10.24 --locked
+          cargo cinstall --version
+      - name: Prepare tvOS Rust build-std
+        if: steps.native_reuse.outputs.hit != 'true'
+        run: |
+          rustup toolchain install nightly --profile minimal --component rust-src
+          rustup component list --toolchain nightly --installed | grep -q '^rust-src'
+          cargo +nightly cinstall --version
+      - name: Fetch pinned aria2 source
+        if: steps.native_reuse.outputs.hit != 'true'
+        run: |
+          git init "$RUNNER_TEMP/aria2"
+          git -C "$RUNNER_TEMP/aria2" remote add origin https://github.com/aria2/aria2.git
+          git -C "$RUNNER_TEMP/aria2" fetch --depth 1 origin 9e7273583f83e881e3ec067b523ba88724088d2f
+          test "$(git -C "$RUNNER_TEMP/aria2" rev-parse FETCH_HEAD)" = 9e7273583f83e881e3ec067b523ba88724088d2f
+          git -C "$RUNNER_TEMP/aria2" checkout --detach FETCH_HEAD
+      - name: Build pinned native libraries
+        if: steps.native_reuse.outputs.hit != 'true'
+        env:
+          ARIA2_SOURCE: ${{ runner.temp }}/aria2
+        run: |
+          # Match rustc's sysroot query to cargo's build-std toolchain so both tvOS slices remap std paths.
+          export RUSTUP_TOOLCHAIN=nightly
+          timeout 270m bash packages/playback/tool/build_libmpv_ios_metal.sh
+          python3 packages/playback/tool/package_tvos_frameworks.py
+          bash packages/cast/tool/build_remux_ios.sh
+          ARIA2_PREFIX="$GITHUB_WORKSPACE/packages/transport/tvos/libs/libaria2" \
+            bash packages/transport/tool/build_libaria2_ios.sh
+          test -f "packages/transport/tvos/libs/libaria2/libaria2.xcframework/Info.plist"
+          bash packages/transport/tool/build_libtorrent_ios.sh
+      - name: Audit and package native outputs
+        if: steps.native_reuse.outputs.hit != 'true'
+        env:
+          ARTIFACT_LABEL: ${{ inputs.version }}
+          NATIVE_PLATFORM: tvos
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, subprocess, tarfile
+          root=pathlib.Path.cwd(); names=os.environ['NATIVE_PLATFORM']
+          paths=['packages/media_kit_libs_tvos_video/tvos/Frameworks',f'packages/transport/{names}/libs',f'packages/cast/{names}/libs']
+          missing=[d for d in paths if not (root/d).is_dir()]
+          if missing: raise SystemExit(f'Required native output directories missing: {", ".join(missing)}')
+          groups={d:[p for p in (root/d).rglob('*') if p.is_file()] for d in paths}
+          empty=[d for d in paths if not groups[d]]
+          if empty: raise SystemExit(f'Required native output directories empty: {", ".join(empty)}')
+          files=[p for d in paths for p in groups[d]]
+          markers=[b'/Users/',b'/home/runner/',b'/_work/',b'C:\\Users\\']+[os.environ[k].encode() for k in ('HOME','GITHUB_WORKSPACE','RUNNER_TEMP') if os.environ.get(k)]
+          labels=['users-home-prefix','runner-home-prefix','worktree-prefix','windows-user-prefix']+[f'environment-{k}' for k in ('HOME','GITHUB_WORKSPACE','RUNNER_TEMP') if os.environ.get(k)]
+          hits=[]
+          for p in files:
+            data=p.read_bytes(); matched=[f'{label}={data.count(marker)}' for label,marker in zip(labels,markers) if marker in data]
+            if matched: hits.append(f'{p.relative_to(root).as_posix()} [{", ".join(matched)}]')
+          if hits: raise SystemExit(f'Privacy scan failed for {len(hits)} native files: {"; ".join(hits)}')
+          recipe=subprocess.check_output(['git','ls-files','packages/playback/tool','packages/transport/tool','packages/cast/tool','packages/playback/native','packages/transport/src','packages/cast/native'],text=True).splitlines()
+          tree=hashlib.sha256(''.join(f'{n}:{hashlib.sha256((root/n).read_bytes()).hexdigest()}\n' for n in recipe if (root/n).is_file()).encode()).hexdigest()
+          manifest={'platform':names,'label':os.environ['ARTIFACT_LABEL'],'source_commit':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),'recipe_tree_sha256':tree,'files':{p.relative_to(root).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in files}}
+          pathlib.Path('MANIFEST.json').write_text(json.dumps(manifest,indent=2)+'\n')
+          archive=f'GenoTV-native-{names}.tar.gz'
+          with tarfile.open(archive,'w:gz') as tar:
+            for d in paths: tar.add(root/d,arcname=d)
+            tar.add('MANIFEST.json')
+          pathlib.Path(archive+'.sha256').write_text(hashlib.sha256(pathlib.Path(archive).read_bytes()).hexdigest()+f'  {archive}\n')
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.ARTIFACT_PREFIX }}-native-tvos-${{ inputs.version }}
+          path: GenoTV-native-tvos.tar.gz*
           retention-days: 90
 
   android:
-    if: ${{ inputs.targets == 'all' || inputs.targets == 'android' }}
+    needs: plan
+    if: ${{ needs.plan.outputs.android_native == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 330
     steps:
@@ -424,7 +601,8 @@ jobs:
           retention-days: 90
 
   windows:
-    if: ${{ inputs.targets == 'all' || inputs.targets == 'windows' || inputs.targets == 'macos-windows' }}
+    needs: plan
+    if: ${{ needs.plan.outputs.windows == 'true' }}
     runs-on: windows-2025
     timeout-minutes: 330
     steps:
@@ -500,21 +678,371 @@ jobs:
           retention-days: 90
 
   ios-app:
-    needs: apple-mobile
-    if: ${{ !cancelled() && (needs.apple-mobile.result == 'success' || needs.apple-mobile.result == 'failure') && (inputs.targets == 'all' || inputs.targets == 'apple' || inputs.targets == 'ios') }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: ios
-            runner: macos-26
-            native: ios
-    runs-on: ${{ matrix.runner }}
+    needs: [plan, ios]
+    if: ${{ !cancelled() && needs.plan.outputs.ios == 'true' && needs.ios.result == 'success' }}
+    runs-on: macos-26
     timeout-minutes: 180
-    steps: &package-steps
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ env.ARTIFACT_PREFIX }}-native-ios-${{ inputs.version }}
+          path: native-artifact
+      - name: Verify and restore native artifact
+        shell: bash
+        env:
+          ARTIFACT_LABEL: ${{ inputs.version }}
+        run: |
+          archive="native-artifact/GenoTV-native-ios.tar.gz"
+          python3 tool/audit_release_artifact.py --verify-native --allow-android-recipe-delta \
+            --platform ios --label "$ARTIFACT_LABEL" "$archive"
+          bash tool/stage_release_app.sh "$archive"
+      - name: Restore missing pinned Apple aria2 output
+        shell: bash
+        env:
+          TARGET: ios
+        run: |
+          set -euo pipefail
+          prefix="packages/transport/$TARGET/libs/libaria2"
+          if [[ -f "$GENOTV_BUILD_ROOT/$prefix/libaria2.xcframework/Info.plist" ]]; then
+            exit 0
+          fi
+          # Legacy native archives omitted aria2 when its recipe used a
+          # working-directory-relative prefix. Rebuild only that missing pinned
+          # library and retain every verified output from the native artifact.
+          brew install autoconf automake libtool
+          aria2_source="$RUNNER_TEMP/aria2-$TARGET"
+          git init "$aria2_source"
+          git -C "$aria2_source" remote add origin https://github.com/aria2/aria2.git
+          git -C "$aria2_source" fetch --depth 1 origin 9e7273583f83e881e3ec067b523ba88724088d2f
+          test "$(git -C "$aria2_source" rev-parse FETCH_HEAD)" = 9e7273583f83e881e3ec067b523ba88724088d2f
+          git -C "$aria2_source" checkout --detach FETCH_HEAD
+          ARIA2_SOURCE="$aria2_source" ARIA2_PREFIX="$GENOTV_BUILD_ROOT/$prefix" \
+            LIBARIA2_PLATFORM="$TARGET" bash "$GENOTV_BUILD_ROOT/packages/transport/tool/build_libaria2_ios.sh"
+          test -f "$GENOTV_BUILD_ROOT/$prefix/libaria2.xcframework/$TARGET-arm64/libaria2.a"
+          test -f "$GENOTV_BUILD_ROOT/$prefix/libaria2.xcframework/$TARGET-arm64-simulator/libaria2.a"
+          python3 - <<'PY'
+          import os
+          import pathlib
+          from tool.audit_release_artifact import environment_markers, file_findings
+
+          root = pathlib.Path(os.environ['GENOTV_BUILD_ROOT']) / 'packages/transport' / os.environ['TARGET'] / 'libs/libaria2'
+          markers = environment_markers()
+          findings = [p.relative_to(root).as_posix() for p in root.rglob('*')
+                      if p.is_file() and file_findings(p.relative_to(root).as_posix(), p, markers)]
+          if findings:
+              raise SystemExit(f'Privacy scan failed for rebuilt aria2 files: {findings}')
+          PY
+      - name: Check version parity and build iOS package
+        shell: bash
+        env:
+          TEST_BUILD: ${{ inputs['test-build'] }}
+          ARTIFACT_VERSION: ${{ inputs.version }}
+          GENOTV_R2_PUBLIC_URL: ${{ vars.GENOTV_R2_PUBLIC_URL }}
+        run: |
+          set -euo pipefail
+          output="$PWD"
+          APP_VERSION="$(sed -n 's/^version: *//p' app/pubspec.yaml | head -1 | tr -d '\r ')"
+          if [[ -z "$APP_VERSION" ]]; then
+            echo "missing version in app/pubspec.yaml" >&2
+            exit 1
+          fi
+          parity_args=(
+            --check-version-parity
+            --repo-root "$output"
+            --expected-app-version "$APP_VERSION"
+            --require-app-version
+          )
+          if [[ "${TEST_BUILD:-false}" == "true" ]]; then
+            parity_args+=(--require-test-app)
+          fi
+          python3 tool/audit_release_artifact.py "${parity_args[@]}"
+          BUILD_NAME="${APP_VERSION%%+*}"
+          BUILD_NUMBER="${APP_VERSION##*+}"
+          if [[ "$BUILD_NUMBER" == "$APP_VERSION" || -z "$BUILD_NUMBER" ]]; then
+            BUILD_NUMBER="1"
+          fi
+          DEFINES=(--dart-define=GENOTV_APP_VERSION="$APP_VERSION")
+          APP_DIR="app"
+          if [[ "${TEST_BUILD:-false}" == "true" ]]; then
+            APP_DIR="test_app"
+            git archive HEAD test_app | tar -xf - -C "$GENOTV_BUILD_ROOT"
+            DEFINES+=(--dart-define=GENOTV_DEBUG_LOG=true)
+            R2_URL="$(printf '%s' "${GENOTV_R2_PUBLIC_URL:-}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+            if [[ -z "$R2_URL" ]]; then
+              R2_URL="$DEFAULT_R2_PUBLIC_URL"
+            fi
+            if [[ -n "$R2_URL" ]]; then
+              DEFINES+=(--dart-define=GENOTV_R2_PUBLIC_URL="$R2_URL")
+            fi
+          fi
+          BUILD_FLAGS=(--build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER")
+          cd "$GENOTV_BUILD_ROOT"
+          (cd "$APP_DIR" && flutter pub get --enforce-lockfile && flutter build ios --release --no-pub --no-codesign "${BUILD_FLAGS[@]}" "${DEFINES[@]}")
+          mkdir Payload
+          cp -R "$APP_DIR"/build/ios/iphoneos/Runner.app Payload/
+          python3 "$output/tool/prepare_apple_release.py" Payload/Runner.app
+          zip -qry "$output/${ARTIFACT_PREFIX}-${ARTIFACT_VERSION}-ios-unsigned.ipa" Payload
+          PACKAGE="${ARTIFACT_PREFIX}-${ARTIFACT_VERSION}-ios-unsigned.ipa"
+          echo "PACKAGE=$PACKAGE" >> "$GITHUB_ENV"
+          echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
+      - name: Audit final package before upload
+        shell: bash
+        run: python3 tool/audit_release_artifact.py --platform ios --artifact-prefix "$ARTIFACT_PREFIX" --expected-version "$APP_VERSION" "$PACKAGE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.ARTIFACT_PREFIX }}-${{ inputs.version }}-ios
+          path: ${{ env.PACKAGE }}
+          if-no-files-found: error
+          retention-days: 30
+
+  tvos-app:
+    needs: [plan, tvos]
+    if: ${{ !cancelled() && needs.plan.outputs.tvos == 'true' && needs.tvos.result == 'success' }}
+    runs-on: macos-26
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ env.ARTIFACT_PREFIX }}-native-tvos-${{ inputs.version }}
+          path: native-artifact
+      - name: Verify and restore native artifact
+        shell: bash
+        env:
+          ARTIFACT_LABEL: ${{ inputs.version }}
+        run: |
+          archive="native-artifact/GenoTV-native-tvos.tar.gz"
+          python3 tool/audit_release_artifact.py --verify-native --allow-android-recipe-delta \
+            --platform tvos --label "$ARTIFACT_LABEL" "$archive"
+          bash tool/stage_release_app.sh "$archive"
+      - name: Restore missing pinned Apple aria2 output
+        shell: bash
+        env:
+          TARGET: tvos
+        run: |
+          set -euo pipefail
+          prefix="packages/transport/$TARGET/libs/libaria2"
+          if [[ -f "$GENOTV_BUILD_ROOT/$prefix/libaria2.xcframework/Info.plist" ]]; then
+            exit 0
+          fi
+          brew install autoconf automake libtool
+          aria2_source="$RUNNER_TEMP/aria2-$TARGET"
+          git init "$aria2_source"
+          git -C "$aria2_source" remote add origin https://github.com/aria2/aria2.git
+          git -C "$aria2_source" fetch --depth 1 origin 9e7273583f83e881e3ec067b523ba88724088d2f
+          test "$(git -C "$aria2_source" rev-parse FETCH_HEAD)" = 9e7273583f83e881e3ec067b523ba88724088d2f
+          git -C "$aria2_source" checkout --detach FETCH_HEAD
+          ARIA2_SOURCE="$aria2_source" ARIA2_PREFIX="$GENOTV_BUILD_ROOT/$prefix" \
+            LIBARIA2_PLATFORM="$TARGET" bash "$GENOTV_BUILD_ROOT/packages/transport/tool/build_libaria2_ios.sh"
+          test -f "$GENOTV_BUILD_ROOT/$prefix/libaria2.xcframework/$TARGET-arm64/libaria2.a"
+          test -f "$GENOTV_BUILD_ROOT/$prefix/libaria2.xcframework/$TARGET-arm64-simulator/libaria2.a"
+          python3 - <<'PY'
+          import os
+          import pathlib
+          from tool.audit_release_artifact import environment_markers, file_findings
+
+          root = pathlib.Path(os.environ['GENOTV_BUILD_ROOT']) / 'packages/transport' / os.environ['TARGET'] / 'libs/libaria2'
+          markers = environment_markers()
+          findings = [p.relative_to(root).as_posix() for p in root.rglob('*')
+                      if p.is_file() and file_findings(p.relative_to(root).as_posix(), p, markers)]
+          if findings:
+              raise SystemExit(f'Privacy scan failed for rebuilt aria2 files: {findings}')
+          PY
+      - name: Prepare tvOS Flutter tool
+        shell: bash
+        run: |
+          git init "$RUNNER_TEMP/flutter-tvos"
+          git -C "$RUNNER_TEMP/flutter-tvos" remote add origin https://github.com/fluttertv/flutter-tvos.git
+          git -C "$RUNNER_TEMP/flutter-tvos" fetch --depth 1 origin 8241f95b140b36396a249e7c4597f13c1532df66
+          git -C "$RUNNER_TEMP/flutter-tvos" checkout --detach FETCH_HEAD
+          echo "$RUNNER_TEMP/flutter-tvos/bin" >> "$GITHUB_PATH"
+      - name: Check version parity and build tvOS package
+        shell: bash
+        env:
+          TEST_BUILD: ${{ inputs['test-build'] }}
+          ARTIFACT_VERSION: ${{ inputs.version }}
+          GENOTV_R2_PUBLIC_URL: ${{ vars.GENOTV_R2_PUBLIC_URL }}
+        run: |
+          set -euo pipefail
+          output="$PWD"
+          APP_VERSION="$(sed -n 's/^version: *//p' app/pubspec.yaml | head -1 | tr -d '\r ')"
+          if [[ -z "$APP_VERSION" ]]; then
+            echo "missing version in app/pubspec.yaml" >&2
+            exit 1
+          fi
+          parity_args=(
+            --check-version-parity
+            --repo-root "$output"
+            --expected-app-version "$APP_VERSION"
+            --require-app-version
+          )
+          if [[ "${TEST_BUILD:-false}" == "true" ]]; then
+            parity_args+=(--require-test-app)
+          fi
+          python3 tool/audit_release_artifact.py "${parity_args[@]}"
+          BUILD_NAME="${APP_VERSION%%+*}"
+          BUILD_NUMBER="${APP_VERSION##*+}"
+          if [[ "$BUILD_NUMBER" == "$APP_VERSION" || -z "$BUILD_NUMBER" ]]; then
+            BUILD_NUMBER="1"
+          fi
+          DEFINES=(--dart-define=GENOTV_APP_VERSION="$APP_VERSION")
+          APP_DIR="app"
+          if [[ "${TEST_BUILD:-false}" == "true" ]]; then
+            APP_DIR="test_app"
+            git archive HEAD test_app | tar -xf - -C "$GENOTV_BUILD_ROOT"
+            DEFINES+=(--dart-define=GENOTV_DEBUG_LOG=true)
+            R2_URL="$(printf '%s' "${GENOTV_R2_PUBLIC_URL:-}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+            if [[ -z "$R2_URL" ]]; then
+              R2_URL="$DEFAULT_R2_PUBLIC_URL"
+            fi
+            if [[ -n "$R2_URL" ]]; then
+              DEFINES+=(--dart-define=GENOTV_R2_PUBLIC_URL="$R2_URL")
+            fi
+            DEFINES+=(--dart-define=GENOTV_DRIVER=tv)
+          fi
+          BUILD_FLAGS=(--build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER")
+          cd "$GENOTV_BUILD_ROOT"
+          (cd "$APP_DIR" && flutter-tvos pub get --enforce-lockfile && flutter-tvos build tvos --release --no-pub --no-codesign "${BUILD_FLAGS[@]}" "${DEFINES[@]}")
+          mkdir Payload
+          cp -R "$APP_DIR"/build/tvos/Release-appletvos/Runner.app Payload/
+          python3 "$output/tool/prepare_apple_release.py" Payload/Runner.app
+          zip -qry "$output/${ARTIFACT_PREFIX}-${ARTIFACT_VERSION}-tvos-unsigned.ipa" Payload
+          PACKAGE="${ARTIFACT_PREFIX}-${ARTIFACT_VERSION}-tvos-unsigned.ipa"
+          echo "PACKAGE=$PACKAGE" >> "$GITHUB_ENV"
+          echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
+      - name: Audit final package before upload
+        shell: bash
+        run: python3 tool/audit_release_artifact.py --platform tvos --artifact-prefix "$ARTIFACT_PREFIX" --expected-version "$APP_VERSION" "$PACKAGE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.ARTIFACT_PREFIX }}-${{ inputs.version }}-tvos
+          path: ${{ env.PACKAGE }}
+          if-no-files-found: error
+          retention-days: 30
+
+  macos-app:
+    needs: [plan, macos]
+    if: ${{ !cancelled() && needs.plan.outputs.macos == 'true' && needs.macos.result == 'success' }}
+    runs-on: macos-26
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ env.ARTIFACT_PREFIX }}-native-macos-${{ inputs.version }}
+          path: native-artifact
+      - name: Verify and restore native artifact
+        shell: bash
+        env:
+          ARTIFACT_LABEL: ${{ inputs.version }}
+        run: |
+          archive="native-artifact/GenoTV-native-macos.tar.gz"
+          python3 tool/audit_release_artifact.py --verify-native --allow-android-recipe-delta \
+            --platform macos --label "$ARTIFACT_LABEL" "$archive"
+          bash tool/stage_release_app.sh "$archive"
+      - name: Check macOS app native inputs
+        shell: bash
+        run: |
+          cd "$GENOTV_BUILD_ROOT"
+          for dylib in packages/transport/macos/libs/libtransport_{lt,aria2}_shim.dylib \
+                       packages/cast/macos/libs/libcast_remux.dylib; do
+            test -s "$dylib"
+            lipo "$dylib" -verify_arch arm64
+          done
+      - name: Check version parity and build macOS package
+        shell: bash
+        env:
+          TEST_BUILD: ${{ inputs['test-build'] }}
+          ARTIFACT_VERSION: ${{ inputs.version }}
+          GENOTV_R2_PUBLIC_URL: ${{ vars.GENOTV_R2_PUBLIC_URL }}
+        run: |
+          set -euo pipefail
+          output="$PWD"
+          APP_VERSION="$(sed -n 's/^version: *//p' app/pubspec.yaml | head -1 | tr -d '\r ')"
+          if [[ -z "$APP_VERSION" ]]; then
+            echo "missing version in app/pubspec.yaml" >&2
+            exit 1
+          fi
+          parity_args=(
+            --check-version-parity
+            --repo-root "$output"
+            --expected-app-version "$APP_VERSION"
+            --require-app-version
+          )
+          if [[ "${TEST_BUILD:-false}" == "true" ]]; then
+            parity_args+=(--require-test-app)
+          fi
+          python3 tool/audit_release_artifact.py "${parity_args[@]}"
+          BUILD_NAME="${APP_VERSION%%+*}"
+          BUILD_NUMBER="${APP_VERSION##*+}"
+          if [[ "$BUILD_NUMBER" == "$APP_VERSION" || -z "$BUILD_NUMBER" ]]; then
+            BUILD_NUMBER="1"
+          fi
+          DEFINES=(--dart-define=GENOTV_APP_VERSION="$APP_VERSION")
+          APP_DIR="app"
+          if [[ "${TEST_BUILD:-false}" == "true" ]]; then
+            APP_DIR="test_app"
+            git archive HEAD test_app | tar -xf - -C "$GENOTV_BUILD_ROOT"
+            DEFINES+=(--dart-define=GENOTV_DEBUG_LOG=true)
+            R2_URL="$(printf '%s' "${GENOTV_R2_PUBLIC_URL:-}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+            if [[ -z "$R2_URL" ]]; then
+              R2_URL="$DEFAULT_R2_PUBLIC_URL"
+            fi
+            if [[ -n "$R2_URL" ]]; then
+              DEFINES+=(--dart-define=GENOTV_R2_PUBLIC_URL="$R2_URL")
+            fi
+          fi
+          BUILD_FLAGS=(--build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER")
+          cd "$GENOTV_BUILD_ROOT"
+          flutter config --enable-macos-desktop --enable-macos-arm64-only
+          (cd "$APP_DIR" && flutter pub get --enforce-lockfile && GENOTV_MACOS_NATIVE_ARCHIVE_VERIFIED=1 flutter build macos --release --no-pub "${BUILD_FLAGS[@]}" "${DEFINES[@]}")
+          mkdir dmg-root
+          if [[ "${TEST_BUILD:-false}" == "true" ]]; then
+            cp -R "$APP_DIR"/build/macos/Build/Products/Release/GenoTVTest.app dmg-root/
+            DMG_VOLNAME="GenoTV Test"
+          else
+            cp -R "$APP_DIR"/build/macos/Build/Products/Release/*.app dmg-root/
+            DMG_VOLNAME="GenoTV"
+          fi
+          ln -s /Applications dmg-root/Applications
+          hdiutil create -quiet -ov -fs HFS+ -format UDZO -volname "$DMG_VOLNAME" -srcfolder dmg-root "$output/${ARTIFACT_PREFIX}-${ARTIFACT_VERSION}-macos.dmg"
+          PACKAGE="${ARTIFACT_PREFIX}-${ARTIFACT_VERSION}-macos.dmg"
+          echo "PACKAGE=$PACKAGE" >> "$GITHUB_ENV"
+          echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
+      - name: Audit final package before upload
+        shell: bash
+        run: python3 tool/audit_release_artifact.py --platform macos-dmg --artifact-prefix "$ARTIFACT_PREFIX" --expected-version "$APP_VERSION" "$PACKAGE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.ARTIFACT_PREFIX }}-${{ inputs.version }}-macos
+          path: ${{ env.PACKAGE }}
+          if-no-files-found: error
+          retention-days: 30
+
+  windows-app:
+    needs: [plan, windows]
+    if: ${{ !cancelled() && needs.plan.outputs.windows == 'true' && needs.windows.result == 'success' }}
+    runs-on: windows-2025
+    timeout-minutes: 180
+    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Ensure unzip is available for flutter-action on Windows
-        if: runner.os == 'Windows'
         shell: bash
         run: |
           set -euo pipefail
@@ -598,87 +1126,26 @@ jobs:
           cache: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ${{ env.ARTIFACT_PREFIX }}-native-${{ matrix.native }}-${{ inputs.version }}
+          name: ${{ env.ARTIFACT_PREFIX }}-native-windows-${{ inputs.version }}
           path: native-artifact
       - name: Verify and restore native artifact
         shell: bash
         env:
           ARTIFACT_LABEL: ${{ inputs.version }}
         run: |
-          archive="native-artifact/GenoTV-native-${{ matrix.native }}.tar.gz"
-          py=python3
-          if [[ "${{ runner.os }}" == Windows ]]; then py=python; fi
-          "$py" tool/audit_release_artifact.py --verify-native --allow-android-recipe-delta \
-            --platform "${{ matrix.native }}" --label "$ARTIFACT_LABEL" "$archive"
+          archive="native-artifact/GenoTV-native-windows.tar.gz"
+          python tool/audit_release_artifact.py --verify-native --allow-android-recipe-delta \
+            --platform windows --label "$ARTIFACT_LABEL" "$archive"
           bash tool/stage_release_app.sh "$archive"
-      - name: Check macOS app native inputs
-        if: matrix.target == 'macos'
-        shell: bash
-        run: |
-          cd "$GENOTV_BUILD_ROOT"
-          for dylib in packages/transport/macos/libs/libtransport_{lt,aria2}_shim.dylib \
-                       packages/cast/macos/libs/libcast_remux.dylib; do
-            test -s "$dylib"
-            lipo "$dylib" -verify_arch arm64
-          done
-      - name: Restore missing pinned Apple aria2 output
-        if: matrix.target == 'ios' || matrix.target == 'tvos'
+      - name: Check version parity and build Windows package
         shell: bash
         env:
-          TARGET: ${{ matrix.target }}
-        run: |
-          set -euo pipefail
-          prefix="packages/transport/$TARGET/libs/libaria2"
-          if [[ -f "$GENOTV_BUILD_ROOT/$prefix/libaria2.xcframework/Info.plist" ]]; then
-            exit 0
-          fi
-          # Legacy native archives omitted aria2 when its recipe used a
-          # working-directory-relative prefix. Rebuild only that missing pinned
-          # library and retain every verified output from the native artifact.
-          brew install autoconf automake libtool
-          aria2_source="$RUNNER_TEMP/aria2-$TARGET"
-          git init "$aria2_source"
-          git -C "$aria2_source" remote add origin https://github.com/aria2/aria2.git
-          git -C "$aria2_source" fetch --depth 1 origin 9e7273583f83e881e3ec067b523ba88724088d2f
-          test "$(git -C "$aria2_source" rev-parse FETCH_HEAD)" = 9e7273583f83e881e3ec067b523ba88724088d2f
-          git -C "$aria2_source" checkout --detach FETCH_HEAD
-          ARIA2_SOURCE="$aria2_source" ARIA2_PREFIX="$GENOTV_BUILD_ROOT/$prefix" \
-            LIBARIA2_PLATFORM="$TARGET" bash "$GENOTV_BUILD_ROOT/packages/transport/tool/build_libaria2_ios.sh"
-          test -f "$GENOTV_BUILD_ROOT/$prefix/libaria2.xcframework/$TARGET-arm64/libaria2.a"
-          test -f "$GENOTV_BUILD_ROOT/$prefix/libaria2.xcframework/$TARGET-arm64-simulator/libaria2.a"
-          python3 - <<'PY'
-          import os
-          import pathlib
-          from tool.audit_release_artifact import environment_markers, file_findings
-
-          root = pathlib.Path(os.environ['GENOTV_BUILD_ROOT']) / 'packages/transport' / os.environ['TARGET'] / 'libs/libaria2'
-          markers = environment_markers()
-          findings = [p.relative_to(root).as_posix() for p in root.rglob('*')
-                      if p.is_file() and file_findings(p.relative_to(root).as_posix(), p, markers)]
-          if findings:
-              raise SystemExit(f'Privacy scan failed for rebuilt aria2 files: {findings}')
-          PY
-      - name: Prepare tvOS Flutter tool
-        if: matrix.target == 'tvos'
-        shell: bash
-        run: |
-          git init "$RUNNER_TEMP/flutter-tvos"
-          git -C "$RUNNER_TEMP/flutter-tvos" remote add origin https://github.com/fluttertv/flutter-tvos.git
-          git -C "$RUNNER_TEMP/flutter-tvos" fetch --depth 1 origin 8241f95b140b36396a249e7c4597f13c1532df66
-          git -C "$RUNNER_TEMP/flutter-tvos" checkout --detach FETCH_HEAD
-          echo "$RUNNER_TEMP/flutter-tvos/bin" >> "$GITHUB_PATH"
-      - name: Check version parity and build app package
-        shell: bash
-        env:
-          TARGET: ${{ matrix.target }}
           TEST_BUILD: ${{ inputs['test-build'] }}
           ARTIFACT_VERSION: ${{ inputs.version }}
           GENOTV_R2_PUBLIC_URL: ${{ vars.GENOTV_R2_PUBLIC_URL }}
         run: |
           set -euo pipefail
           output="$PWD"
-          py=python3
-          if [[ "${{ runner.os }}" == Windows ]]; then py=python; fi
           APP_VERSION="$(sed -n 's/^version: *//p' app/pubspec.yaml | head -1 | tr -d '\r ')"
           if [[ -z "$APP_VERSION" ]]; then
             echo "missing version in app/pubspec.yaml" >&2
@@ -693,7 +1160,7 @@ jobs:
           if [[ "${TEST_BUILD:-false}" == "true" ]]; then
             parity_args+=(--require-test-app)
           fi
-          "$py" tool/audit_release_artifact.py "${parity_args[@]}"
+          python tool/audit_release_artifact.py "${parity_args[@]}"
           BUILD_NAME="${APP_VERSION%%+*}"
           BUILD_NUMBER="${APP_VERSION##*+}"
           if [[ "$BUILD_NUMBER" == "$APP_VERSION" || -z "$BUILD_NUMBER" ]]; then
@@ -712,51 +1179,16 @@ jobs:
             if [[ -n "$R2_URL" ]]; then
               DEFINES+=(--dart-define=GENOTV_R2_PUBLIC_URL="$R2_URL")
             fi
-            if [[ "$TARGET" == "tvos" ]]; then
-              DEFINES+=(--dart-define=GENOTV_DRIVER=tv)
-            fi
           fi
           BUILD_FLAGS=(--build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER")
           cd "$GENOTV_BUILD_ROOT"
-          case "$TARGET" in
-            macos)
-              flutter config --enable-macos-desktop --enable-macos-arm64-only
-              (cd "$APP_DIR" && flutter pub get --enforce-lockfile && GENOTV_MACOS_NATIVE_ARCHIVE_VERIFIED=1 flutter build macos --release --no-pub "${BUILD_FLAGS[@]}" "${DEFINES[@]}")
-              mkdir dmg-root
-              if [[ "${TEST_BUILD:-false}" == "true" ]]; then
-                cp -R "$APP_DIR"/build/macos/Build/Products/Release/GenoTVTest.app dmg-root/
-                DMG_VOLNAME="GenoTV Test"
-              else
-                cp -R "$APP_DIR"/build/macos/Build/Products/Release/*.app dmg-root/
-                DMG_VOLNAME="GenoTV"
-              fi
-              ln -s /Applications dmg-root/Applications
-              hdiutil create -quiet -ov -fs HFS+ -format UDZO -volname "$DMG_VOLNAME" -srcfolder dmg-root "$output/${ARTIFACT_PREFIX}-${ARTIFACT_VERSION}-macos.dmg"
-              PACKAGE="${ARTIFACT_PREFIX}-${ARTIFACT_VERSION}-macos.dmg" ;;
-            ios)
-              (cd "$APP_DIR" && flutter pub get --enforce-lockfile && flutter build ios --release --no-pub --no-codesign "${BUILD_FLAGS[@]}" "${DEFINES[@]}")
-              mkdir Payload
-              cp -R "$APP_DIR"/build/ios/iphoneos/Runner.app Payload/
-              python3 "$output/tool/prepare_apple_release.py" Payload/Runner.app
-              zip -qry "$output/${ARTIFACT_PREFIX}-${ARTIFACT_VERSION}-ios-unsigned.ipa" Payload
-              PACKAGE="${ARTIFACT_PREFIX}-${ARTIFACT_VERSION}-ios-unsigned.ipa" ;;
-            tvos)
-              (cd "$APP_DIR" && flutter-tvos pub get --enforce-lockfile && flutter-tvos build tvos --release --no-pub --no-codesign "${BUILD_FLAGS[@]}" "${DEFINES[@]}")
-              mkdir Payload
-              cp -R "$APP_DIR"/build/tvos/Release-appletvos/Runner.app Payload/
-              python3 "$output/tool/prepare_apple_release.py" Payload/Runner.app
-              zip -qry "$output/${ARTIFACT_PREFIX}-${ARTIFACT_VERSION}-tvos-unsigned.ipa" Payload
-              PACKAGE="${ARTIFACT_PREFIX}-${ARTIFACT_VERSION}-tvos-unsigned.ipa" ;;
-            windows)
-              (cd "$APP_DIR" && flutter pub get --enforce-lockfile && flutter build windows --release --no-pub "${BUILD_FLAGS[@]}" "${DEFINES[@]}")
-              PACKAGE="${ARTIFACT_PREFIX}-${ARTIFACT_VERSION}-windows-setup.exe" ;;
-          esac
+          (cd "$APP_DIR" && flutter pub get --enforce-lockfile && flutter build windows --release --no-pub "${BUILD_FLAGS[@]}" "${DEFINES[@]}")
+          PACKAGE="${ARTIFACT_PREFIX}-${ARTIFACT_VERSION}-windows-setup.exe"
           echo "PACKAGE=$PACKAGE" >> "$GITHUB_ENV"
           echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
           echo "BUILD_NAME=$BUILD_NAME" >> "$GITHUB_ENV"
           echo "APP_DIR=$APP_DIR" >> "$GITHUB_ENV"
       - name: Build Windows installer
-        if: matrix.target == 'windows'
         shell: pwsh
         run: |
           $isTest = "$env:APP_DIR" -eq "test_app"
@@ -804,71 +1236,25 @@ jobs:
           if (-not (Test-Path $compiler)) { throw "Inno Setup compiler is not available on this runner" }
           & $compiler "/Qp" $scriptPath
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
-      - name: Audit final package before upload
-        if: matrix.target != 'windows'
-        shell: bash
-        run: |
-          if [[ "${{ matrix.target }}" == macos ]]; then
-            python3 tool/audit_release_artifact.py --platform macos-dmg --artifact-prefix "$ARTIFACT_PREFIX" --expected-version "$APP_VERSION" "$PACKAGE"
-          else
-            python3 tool/audit_release_artifact.py --platform "${{ matrix.target }}" --artifact-prefix "$ARTIFACT_PREFIX" --expected-version "$APP_VERSION" "$PACKAGE"
-          fi
       - name: Audit installed Windows installer
-        if: matrix.target == 'windows'
         shell: pwsh
         run: python tool/audit_release_artifact.py --platform windows-installer --artifact-prefix "$env:ARTIFACT_PREFIX" --source-directory "$env:GENOTV_BUILD_ROOT/$env:APP_DIR/build/windows/x64/runner/Release" $env:PACKAGE
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ env.ARTIFACT_PREFIX }}-${{ inputs.version }}-${{ matrix.target }}
+          name: ${{ env.ARTIFACT_PREFIX }}-${{ inputs.version }}-windows
           path: ${{ env.PACKAGE }}
           if-no-files-found: error
           retention-days: 30
 
-  tvos-app:
-    needs: apple-mobile
-    if: ${{ !cancelled() && (needs.apple-mobile.result == 'success' || needs.apple-mobile.result == 'failure') && (inputs.targets == 'all' || inputs.targets == 'apple' || inputs.targets == 'tvos') }}
+  android-apps:
+    needs: [plan, android]
+    if: ${{ !cancelled() && needs.plan.outputs.android_native == 'true' && needs.android.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - target: tvos
-            runner: macos-26
-            native: tvos
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 180
-    steps: *package-steps
-
-  macos-app:
-    if: ${{ inputs.targets == 'all' || inputs.targets == 'apple' || inputs.targets == 'macos' || inputs.targets == 'macos-windows' }}
-    needs: macos
-    strategy:
-      matrix:
-        include:
-          - target: macos
-            runner: macos-26
-            native: macos
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 180
-    steps: *package-steps
-
-  windows-app:
-    if: ${{ inputs.targets == 'all' || inputs.targets == 'windows' || inputs.targets == 'macos-windows' }}
-    needs: windows
-    strategy:
-      matrix:
-        include:
-          - target: windows
-            runner: windows-2025
-            native: windows
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 180
-    steps: *package-steps
-
-  android-apps:
-    if: ${{ inputs.targets == 'all' || inputs.targets == 'android' }}
-    needs: android
-    runs-on: ubuntu-24.04
-    timeout-minutes: 180
+        variant: ${{ fromJson(needs.plan.outputs.android_variants) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
@@ -929,9 +1315,10 @@ jobs:
           printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=genotv-ci\nkeyPassword=%s\n' \
             "$signing_store" "$signing_password" "$signing_password" > "$signing_properties"
           printf 'ORG_GRADLE_PROJECT_keyProps=%s\n' "$signing_properties" >> "$GITHUB_ENV"
-      - name: Check version parity and build Android phone and TV packages
+      - name: Check version parity and build Android package (${{ matrix.variant }})
         shell: bash
         env:
+          VARIANT: ${{ matrix.variant }}
           TEST_BUILD: ${{ inputs['test-build'] }}
           ARTIFACT_VERSION: ${{ inputs.version }}
           GENOTV_R2_PUBLIC_URL: ${{ vars.GENOTV_R2_PUBLIC_URL }}
@@ -1000,36 +1387,35 @@ jobs:
               sleep "$((attempt * 15))"
             done
           }
-          build_apk android-arm,android-arm64,android-x64
-          cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/${ARTIFACT_PREFIX}-${ARTIFACT_VERSION}-android-phone.apk"
-          build_apk android-arm64 --split-per-abi "${TV_DEFINES[@]}"
-          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "$GITHUB_WORKSPACE/${ARTIFACT_PREFIX}-${ARTIFACT_VERSION}-android-tv-64.apk"
-          build_apk android-arm --split-per-abi "${TV_DEFINES[@]}"
-          cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk "$GITHUB_WORKSPACE/${ARTIFACT_PREFIX}-${ARTIFACT_VERSION}-android-tv-32.apk"
-      - name: Audit all Android packages before upload
+          case "$VARIANT" in
+            android-phone)
+              build_apk android-arm,android-arm64,android-x64
+              cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/${ARTIFACT_PREFIX}-${ARTIFACT_VERSION}-android-phone.apk"
+              ;;
+            android-tv-64)
+              build_apk android-arm64 --split-per-abi "${TV_DEFINES[@]}"
+              cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "$GITHUB_WORKSPACE/${ARTIFACT_PREFIX}-${ARTIFACT_VERSION}-android-tv-64.apk"
+              ;;
+            android-tv-32)
+              build_apk android-arm --split-per-abi "${TV_DEFINES[@]}"
+              cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk "$GITHUB_WORKSPACE/${ARTIFACT_PREFIX}-${ARTIFACT_VERSION}-android-tv-32.apk"
+              ;;
+            *)
+              echo "Unsupported Android variant: $VARIANT" >&2
+              exit 1
+              ;;
+          esac
+      - name: Audit Android package before upload (${{ matrix.variant }})
         shell: bash
         env:
+          VARIANT: ${{ matrix.variant }}
           ARTIFACT_VERSION: ${{ inputs.version }}
         run: |
-          for apk in "${ARTIFACT_PREFIX}-${ARTIFACT_VERSION}"-android-{phone,tv-64,tv-32}.apk; do
-            suffix="${apk#${ARTIFACT_PREFIX}-${ARTIFACT_VERSION}-}"
-            python3 tool/audit_release_artifact.py --platform "${suffix%.apk}" --artifact-prefix "$ARTIFACT_PREFIX" --expected-version "$APP_VERSION" "$apk"
-          done
+          apk="${ARTIFACT_PREFIX}-${ARTIFACT_VERSION}-${VARIANT}.apk"
+          python3 tool/audit_release_artifact.py --platform "$VARIANT" --artifact-prefix "$ARTIFACT_PREFIX" --expected-version "$APP_VERSION" "$apk"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ env.ARTIFACT_PREFIX }}-${{ inputs.version }}-android-phone
-          path: ${{ env.ARTIFACT_PREFIX }}-${{ inputs.version }}-android-phone.apk
-          if-no-files-found: error
-          retention-days: 30
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ env.ARTIFACT_PREFIX }}-${{ inputs.version }}-android-tv-64
-          path: ${{ env.ARTIFACT_PREFIX }}-${{ inputs.version }}-android-tv-64.apk
-          if-no-files-found: error
-          retention-days: 30
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ env.ARTIFACT_PREFIX }}-${{ inputs.version }}-android-tv-32
-          path: ${{ env.ARTIFACT_PREFIX }}-${{ inputs.version }}-android-tv-32.apk
+          name: ${{ env.ARTIFACT_PREFIX }}-${{ inputs.version }}-${{ matrix.variant }}
+          path: ${{ env.ARTIFACT_PREFIX }}-${{ inputs.version }}-${{ matrix.variant }}.apk
           if-no-files-found: error
           retention-days: 30

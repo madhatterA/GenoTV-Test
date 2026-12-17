@@ -37,9 +37,12 @@ class SourceCache {
       spec.kind == SourceKind.torrentMagnet ||
       spec.kind == SourceKind.torrentFile;
 
-  /// Older than 24 h with any direct link, or older than 7 days.
+  /// Older than 24 h with any direct link, or older than 7 days. Empty lists
+  /// are never treated as valid cached results (prevents 7-day empty poisoning).
   static bool _expired(Duration age, List<SourceSpec> specs) =>
-      age > retention || (age > directRetention && !specs.every(_torrent));
+      specs.isEmpty ||
+      age > retention ||
+      (age > directRetention && !specs.every(_torrent));
 
   /// A saved file is the plain list (older versions) or `{specs, health}`.
   List<SourceSpec> _decode(String raw) => [
@@ -230,9 +233,11 @@ class CachedSourceProvider implements SourceProvider {
   @override
   Future<List<SourceSpec>> resolve(MediaItem item) async {
     final saved = await cache.read(id, item);
-    if (saved != null) return saved;
+    if (saved != null && saved.isNotEmpty) return saved;
     final specs = await inner.resolve(item);
-    await cache.write(id, item, specs);
+    if (specs.isNotEmpty) {
+      await cache.write(id, item, specs);
+    }
     return specs;
   }
 

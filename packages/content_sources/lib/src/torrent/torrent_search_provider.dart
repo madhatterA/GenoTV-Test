@@ -44,15 +44,15 @@ class TorrentSearchProvider implements SourceProvider {
       }),
     );
     final failures = outcomes.where((o) => o.error != null).toList();
-    if (failures.length == outcomes.length && failures.isNotEmpty) {
-      throw failures.first.error!;
-    }
     final seen = <String>{};
     final merged = <TorrentResult>[
       for (final outcome in outcomes)
         for (final result in outcome.results)
           if (result.seeders >= 1 && seen.add(result.infoHash)) result,
     ];
+    if (merged.isEmpty && failures.isNotEmpty) {
+      throw failures.first.error!;
+    }
     // Stable sort: quality rank desc, then seeders desc.
     merged.sort((a, b) {
       final byQuality = text

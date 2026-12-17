@@ -237,27 +237,48 @@ void main() {
   test(
     'discover and trending fall back to stale cache on 503 after TTL expiry',
     () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+
       var now = DateTime.utc(2026, 12, 16, 12);
       var fail = false;
       var calls = 0;
-      final client = TmdbClient(
-        http: ProviderHttp(),
-        clock: () => now,
-        scheduler: ResilientHttpScheduler.metadata(
-          now: () => now,
-          sleep: (_) async {},
-        ),
-        fetchJson: (uri) async {
-          calls++;
-          if (fail) throw const ContentSourceFailure.unavailable(503);
-          return {
+      server.listen((r) async {
+        calls++;
+        if (fail) {
+          r.response.statusCode = 503;
+          await r.response.close();
+          return;
+        }
+        r.response.headers.contentType = ContentType.json;
+        r.response.write(
+          jsonEncode({
             'page': 1,
             'total_pages': 1,
             'results': [
               {'id': 42, 'title': 'Cached Hit'},
             ],
-          };
-        },
+          }),
+        );
+        await r.response.close();
+      });
+
+      final route = 'http://127.0.0.1:${server.port}$cataloguePath';
+      final table = RouteTable(now: () => now)..define(metaTarget, [route]);
+      final http = ProviderHttp(null, BackupRouter(proxyUriOf: (_) => null));
+      addTearDown(http.close);
+      final routes = MetadataRoutes(
+        table,
+        http,
+        scheduler: ResilientHttpScheduler.metadata(
+          now: () => now,
+          sleep: (_) async {},
+        ),
+      );
+      final client = TmdbClient(
+        http: http,
+        clock: () => now,
+        fetchJson: routes.getJson,
       );
 
       final first = await client.trending(isTv: false);

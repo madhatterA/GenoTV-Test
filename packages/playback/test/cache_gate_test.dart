@@ -21,7 +21,7 @@ void main() {
 
   test('pauses only when the buffered data runs out', () {
     final g = CacheGate();
-    expect(step(g, 0.4), CacheGateAction.pause);
+    expect(step(g, 0.2), CacheGateAction.pause);
     expect(g.holding, isTrue);
   });
 

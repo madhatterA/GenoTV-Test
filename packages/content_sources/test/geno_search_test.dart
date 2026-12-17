@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:content_sources/content_sources.dart';
 import 'package:core/core.dart';
@@ -160,14 +161,20 @@ void main() {
   );
 
   test('search retries transient 503 with bounded cap of 3 total attempts', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
     var calls = 0;
+    server.listen((req) async {
+      calls++;
+      req.response.statusCode = 503;
+      await req.response.close();
+    });
+    final http = ProviderHttp(null, BackupRouter());
+    addTearDown(http.close);
     final client = TmdbClient(
-      http: ProviderHttp(null, BackupRouter()),
+      http: http,
+      baseUrl: Uri.parse('http://127.0.0.1:${server.port}/api/catalogue'),
       scheduler: ResilientHttpScheduler.metadata(sleep: (_) async {}),
-      fetchJson: (_) async {
-        calls++;
-        throw const ContentSourceFailure.unavailable(503);
-      },
     );
 
     await expectLater(

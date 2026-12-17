@@ -149,4 +149,68 @@ void main() {
     expect(await cache.clear(), size);
     expect(await cache.bytes(), 0);
   });
+
+  test(
+    'empty resolve results are never cached and previously poisoned empty files are treated as a miss',
+    () async {
+      final dir = Directory.systemTemp.createTempSync('source_cache_empty_');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final cache = SourceCache(dir, MemoryLogger());
+      final inner = _ToggleProvider();
+      final provider = CachedSourceProvider(inner, cache);
+
+      // First call returns empty list -> must NOT write to disk.
+      inner.returnEmpty = true;
+      expect(await provider.resolve(movie), isEmpty);
+      expect(dir.listSync().whereType<File>(), isEmpty);
+
+      // Second call re-invokes inner provider instead of hitting cache.
+      inner.returnEmpty = false;
+      final recovered = await provider.resolve(movie);
+      expect(inner.calls, 2);
+      expect(recovered, hasLength(1));
+
+      // Simulate a previously poisoned empty list written to disk on an older build.
+      await cache.write(inner.id, movie, const []);
+      expect(await cache.read(inner.id, movie), isNull);
+      expect(dir.listSync().whereType<File>(), isEmpty);
+
+      // CachedSourceProvider also treats a pre-existing poisoned empty file as a miss.
+      await cache.write(inner.id, movie, const []);
+      final refreshed = await provider.resolve(movie);
+      expect(inner.calls, 3);
+      expect(refreshed, hasLength(1));
+    },
+  );
+}
+
+final class _ToggleProvider implements SourceProvider {
+  int calls = 0;
+  bool returnEmpty = false;
+
+  @override
+  String get id => 'torrents';
+  @override
+  String get displayName => 'Torrents';
+  @override
+  Future<MediaPage> browse(BrowseQuery query) async =>
+      MediaPage(items: [], hasMore: false);
+  @override
+  Future<MediaPage> search(String query, {int limit = 50}) async =>
+      MediaPage(items: [], hasMore: false);
+  @override
+  Future<List<SourceSpec>> resolve(MediaItem item) async {
+    calls++;
+    if (returnEmpty) return const [];
+    return <SourceSpec>[
+      SourceSpec(
+        kind: SourceKind.torrentMagnet,
+        uri: Uri.parse('magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'),
+        label: 'Movie 1080p',
+      ),
+    ];
+  }
+
+  @override
+  Future<void> dispose() async {}
 }

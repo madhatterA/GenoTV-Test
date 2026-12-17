@@ -71,6 +71,16 @@ class AppPageRoute<T> extends PageRoute<T> {
     Widget child,
   ) {
     if (_tv) return child;
+    final guarded = AnimatedBuilder(
+      animation: animation,
+      builder: (_, child) => IgnorePointer(
+        ignoring:
+            animation.status == AnimationStatus.forward &&
+            animation.value < 0.85,
+        child: child,
+      ),
+      child: child,
+    );
     // iPhone: the platform's interactive back swipe from the left edge (the
     // gesture strip is 20 px wide, so poster rows are not stolen).
     if (AdaptiveBehavior.isIosPhone(context) &&
@@ -80,7 +90,7 @@ class AppPageRoute<T> extends PageRoute<T> {
         context,
         animation,
         secondaryAnimation,
-        child,
+        guarded,
       );
     }
     final curved = CurvedAnimation(
@@ -88,7 +98,7 @@ class AppPageRoute<T> extends PageRoute<T> {
       curve: RivuletMotion.easeOut,
       reverseCurve: RivuletMotion.easeOut,
     );
-    final fade = FadeTransition(opacity: curved, child: child);
+    final fade = FadeTransition(opacity: curved, child: guarded);
     if (MediaQuery.disableAnimationsOf(context)) return fade;
     final width = MediaQuery.sizeOf(context).width;
     return SlideTransition(

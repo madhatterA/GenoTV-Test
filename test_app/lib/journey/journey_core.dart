@@ -320,9 +320,11 @@ class JourneyContext {
     FrameWatch? watch,
     bool? isTv,
     SettingsStore? settingsStore,
+    List<({String id, String name})>? playProviderNames,
   }) : watch = watch ?? FrameWatch(),
        _isTvOverride = isTv,
-       _settingsStoreOverride = settingsStore {
+       _settingsStoreOverride = settingsStore,
+       _playProviderNamesOverride = playProviderNames {
     if (app != null) this.app = app;
   }
   final JourneyDriver driver;
@@ -331,6 +333,7 @@ class JourneyContext {
   late AppComposition app;
   final bool? _isTvOverride;
   final SettingsStore? _settingsStoreOverride;
+  final List<({String id, String name})>? _playProviderNamesOverride;
   final FrameRecorder frames;
   final FrameWatch watch;
   final String hostNote;
@@ -340,6 +343,11 @@ class JourneyContext {
 
   /// Settings store for the run (defaults to [app.settingsStore]).
   SettingsStore get settingsStore => _settingsStoreOverride ?? app.settingsStore;
+
+  /// Provider ids and display names for play-flow lookup (defaults to [app.playProviders]).
+  List<({String id, String name})> get playProviderNames =>
+      _playProviderNamesOverride ??
+      [for (final p in app.playProviders) (id: p.id, name: p.name)];
 
   /// Flutter framework errors (overflow, exceptions) seen so far.
   final flutterErrors = <String>[];

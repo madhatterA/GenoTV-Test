@@ -1,7 +1,7 @@
 name: video_player
 description: Runner app and composition root. Owned by Part 07.
 publish_to: 'none'
-version: 0.4.4+21
+version: 0.4.5+22
 
 environment:
   sdk: ^3.13.3

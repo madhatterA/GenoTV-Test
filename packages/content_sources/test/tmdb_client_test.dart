@@ -2,6 +2,8 @@ import 'dart:io';
 import 'dart:convert';
 
 import 'package:content_sources/content_sources.dart';
+import 'package:core/core.dart'
+    show BoundedRetryPolicy, ResilientHttpScheduler, cataloguePath;
 import 'package:flutter_test/flutter_test.dart';
 
 String _fixture(String name) =>
@@ -188,4 +190,83 @@ void main() {
       tv: 0,
     ));
   });
+
+  test(
+    'GenoMeta filtered trending queries route to /discover instead of scanning /trending',
+    () async {
+      final seen = <Uri>[];
+      final geno = TmdbClient(
+        http: ProviderHttp(),
+        baseUrl: Uri.parse('https://meta.example$cataloguePath'),
+        fetchJson: (uri) async {
+          seen.add(uri);
+          return {
+            'page': 1,
+            'total_pages': 1,
+            'results': [
+              {'id': 10, 'name': 'Western Show', 'title': 'Western Movie'},
+            ],
+          };
+        },
+      );
+
+      // C2-tv: Western TV chip (genre 37) with trending: true -> /discover/tv
+      await geno.titlePage(isTv: true, trending: true, genreIds: [37]);
+      expect(seen.last.path, '$cataloguePath/discover/tv');
+      expect(seen.last.queryParameters['with_genres'], '37');
+
+      // Year-filtered trending movie -> /discover/movie
+      await geno.titlePage(isTv: false, trending: true, yearFrom: 2020);
+      expect(seen.last.path, '$cataloguePath/discover/movie');
+      expect(seen.last.queryParameters['primary_release_date.gte'], '2020-01-01');
+
+      // yearTo-filtered trending TV -> /discover/tv
+      await geno.titlePage(isTv: true, trending: true, yearTo: 2022);
+      expect(seen.last.path, '$cataloguePath/discover/tv');
+      expect(seen.last.queryParameters['first_air_date.lte'], '2022-12-31');
+
+      // Country-filtered trending TV -> /discover/tv
+      await geno.titlePage(isTv: true, trending: true, countryCode: 'US');
+      expect(seen.last.path, '$cataloguePath/discover/tv');
+      expect(seen.last.queryParameters['with_origin_country'], 'US');
+
+      // Unfiltered trending stays on /trending/tv/week
+      await geno.titlePage(isTv: true, trending: true);
+      expect(seen.last.path, '$cataloguePath/trending/tv/week');
+    },
+  );
+
+  test(
+    'fetchJson bypasses outer TmdbClient scheduler timeout so MetadataRoutes retries/fallback survive',
+    () async {
+      var calls = 0;
+      final tightScheduler = ResilientHttpScheduler.metadata(
+        policy: BoundedRetryPolicy(
+          maxRetries: 0,
+          attemptTimeout: const Duration(milliseconds: 50),
+          wallTimeout: const Duration(milliseconds: 50),
+        ),
+      );
+      final geno = TmdbClient(
+        http: ProviderHttp(),
+        baseUrl: Uri.parse('https://meta.example$cataloguePath'),
+        scheduler: tightScheduler,
+        fetchJson: (uri) async {
+          calls++;
+          // Simulate MetadataRoutes retry + backup fallback taking longer than
+          // the outer scheduler's 50ms attemptTimeout.
+          await Future<void>.delayed(const Duration(milliseconds: 120));
+          return {
+            'genres': [
+              {'id': 37, 'name': 'Western'},
+            ],
+          };
+        },
+      );
+
+      final genres = await geno.genres(isTv: true);
+      expect(calls, 1);
+      expect(genres.single.name, 'Western');
+    },
+  );
 }

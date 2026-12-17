@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:contracts/contracts.dart';
 
@@ -89,11 +90,57 @@ enum CacheGateAction { none, pause, resume }
 bool demuxerReachedEof(String state) =>
     RegExp(r'"eof(-cached)?"\s*:\s*true').hasMatch(state);
 
+/// True when mpv's `demuxer-cache-state` indicates the forward demuxer buffer
+/// is already full (either `fw-bytes` reached 85% of [maxForwardBytes], or the
+/// cache reader went idle without underrun while positive footage is buffered).
+/// Releases the cache gate on high-bitrate streams whose entire `demuxer-max-bytes`
+/// holds less than `resumeAt` of duration (e.g. 6.4 MiB = 981 ms at 4K60).
+bool demuxerCacheFull(
+  String state,
+  int maxForwardBytes, {
+  Duration? ahead,
+}) {
+  if (state.isEmpty) return false;
+  final Object? decoded;
+  try {
+    decoded = jsonDecode(state);
+  } on FormatException {
+    return false;
+  }
+  if (decoded is! Map) return false;
+  final fwBytes = (decoded['fw-bytes'] as num?)?.toInt();
+  if (maxForwardBytes > 0 &&
+      fwBytes != null &&
+      fwBytes >= (maxForwardBytes * 0.85).floor()) {
+    return true;
+  }
+  final idle = decoded['idle'] == true;
+  final underrun = decoded['underrun'] == true;
+  if (idle && !underrun) {
+    if (ahead != null) return ahead > Duration.zero;
+    final cacheDuration = (decoded['cache-duration'] as num?)?.toDouble();
+    if (cacheDuration != null) return cacheDuration > 0;
+    if (fwBytes != null) return fwBytes > 0;
+  }
+  return false;
+}
+
 class CacheGate {
   CacheGate({
-    this.pauseBelow = const Duration(seconds: 1),
+    Duration pauseBelow = const Duration(milliseconds: 250),
     this.resumeAt = const Duration(seconds: 30),
-  });
+  }) : pauseBelow = _clampPauseBelow(pauseBelow, resumeAt);
+
+  static Duration _clampPauseBelow(Duration pauseBelow, Duration resumeAt) {
+    if (resumeAt <= Duration.zero) return Duration.zero;
+    final nonNegative = pauseBelow < Duration.zero ? Duration.zero : pauseBelow;
+    final maxPause = resumeAt ~/ 3;
+    if (nonNegative > maxPause) return maxPause;
+    if (nonNegative >= resumeAt) {
+      return Duration(microseconds: resumeAt.inMicroseconds - 1);
+    }
+    return nonNegative;
+  }
 
   final Duration pauseBelow;
   final Duration resumeAt;
@@ -113,19 +160,20 @@ class CacheGate {
     required Duration ahead,
     required bool atEnd,
     required bool wantsPlay,
+    bool cacheFull = false,
   }) {
     if (_holding) {
       if (!wantsPlay) {
         _holding = false;
         return CacheGateAction.none;
       }
-      if (atEnd || ahead >= resumeAt) {
+      if (atEnd || cacheFull || ahead >= resumeAt) {
         _holding = false;
         return CacheGateAction.resume;
       }
       return CacheGateAction.none;
     }
-    if (wantsPlay && !atEnd && ahead < pauseBelow) {
+    if (wantsPlay && !atEnd && !cacheFull && ahead < pauseBelow) {
       _holding = true;
       return CacheGateAction.pause;
     }

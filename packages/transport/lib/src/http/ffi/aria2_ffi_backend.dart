@@ -481,70 +481,92 @@ final class Aria2FfiBackend implements Aria2Backend {
     RandomAccessFile? out,
   ) async {
     final total = job.totalBytes!;
-    // One read to the end of the file: the origin lane serves it in bounded pieces, the bytes the player waits
-    // for ahead of read-ahead. Returning from the loop drops the rest of the read.
-    final chunks = OriginLane.read(
-      job.spec.uri,
-      options: job.options,
-      headers: originHeaders(job.spec, job.options),
-      start: run.position,
-      abort: run.abort,
-      endInclusive: boundedTransfers
-          ? math.min(total - 1, run.start + OriginLane.firstPiece - 1)
-          : total - 1,
-      priority: (_) => LanePriority.demand,
-      limit: () => downloadLimit(job.options),
-      logger: _logger,
-      onAnswer: job.recordAnswer,
-    );
-    await for (final chunk in chunks) {
-      if (run.cancelled || job.closing) return;
-      if (run.position == run.start) {
-        _logger?.debug(
-          'read-through first byte',
-          data: {
-            'generation': run.generation,
-            'offset': run.position,
-            'ms': run.watch.elapsedMilliseconds,
-          },
-        );
-      }
-      job.timing?.markOnce('first origin byte (read-through)');
-      if (job.ram case final ram?) {
-        ram.write(run.position, chunk);
-      } else {
-        if (job.diskFrozen) return;
-        beforeDiskWrite?.call('readThrough', run.position);
-        await out!.setPosition(run.position);
-        if (run.cancelled || job.diskFrozen) return;
-        await out.writeFrom(chunk);
-        if (run.cancelled) return;
-      }
-      final written = ByteRange(run.position, run.position + chunk.length - 1);
-      run.position += chunk.length;
-      job.copied = job.copied.add(written);
-      job.evicted = subtractRange(job.evicted, written);
-      job.failures = 0;
-      job.outage = null;
-      job.waitUntil = null;
-      job.changes.add(job.copied);
-      await _saveCoverageIfDue(job);
-      final pos = run.position;
-      if (pos >= total) return;
-      final ahead = ByteRange(
-        pos,
-        (pos + _overtakeProbe - 1).clamp(pos, total - 1),
+    while (!run.cancelled && !job.closing && run.position < total) {
+      final beforePos = run.position;
+      final capEnd = math.min(total - 1, run.start + _throughCap - 1);
+      final desired = job.desired;
+      final inWindow =
+          desired != null &&
+          run.position >= desired.start &&
+          run.position <= desired.endInclusive;
+      // One read across the active ahead window (or _throughMin outside it): the origin lane serves it
+      // in bounded pieces, the bytes the player waits for ahead of read-ahead. Returning from the loop
+      // drops the rest of the read.
+      final endInclusive = !boundedTransfers
+          ? total - 1
+          : inWindow
+          ? math.min(capEnd, desired.endInclusive)
+          : math.min(total - 1, run.start + _throughMin - 1);
+      if (run.position > endInclusive) return;
+      final chunks = OriginLane.read(
+        job.spec.uri,
+        options: job.options,
+        headers: originHeaders(job.spec, job.options),
+        start: run.position,
+        abort: run.abort,
+        endInclusive: endInclusive,
+        priority: (_) => LanePriority.demand,
+        limit: () => downloadLimit(job.options),
+        logger: _logger,
+        onAnswer: job.recordAnswer,
       );
-      if (job.copied.containsRange(ahead)) {
-        _logger?.info('read-through ended at $pos: aria2 is ahead');
-        return;
+      await for (final chunk in chunks) {
+        if (run.cancelled || job.closing) return;
+        if (run.position == run.start) {
+          _logger?.debug(
+            'read-through first byte',
+            data: {
+              'generation': run.generation,
+              'offset': run.position,
+              'ms': run.watch.elapsedMilliseconds,
+            },
+          );
+        }
+        job.timing?.markOnce('first origin byte (read-through)');
+        if (job.ram case final ram?) {
+          ram.write(run.position, chunk);
+        } else {
+          if (job.diskFrozen) return;
+          beforeDiskWrite?.call('readThrough', run.position);
+          await out!.setPosition(run.position);
+          if (run.cancelled || job.diskFrozen) return;
+          await out.writeFrom(chunk);
+          if (run.cancelled) return;
+        }
+        final written = ByteRange(run.position, run.position + chunk.length - 1);
+        run.position += chunk.length;
+        job.copied = job.copied.add(written);
+        job.evicted = subtractRange(job.evicted, written);
+        job.failures = 0;
+        job.outage = null;
+        job.waitUntil = null;
+        job.changes.add(job.copied);
+        await _saveCoverageIfDue(job);
+        final pos = run.position;
+        if (pos >= total) return;
+        final ahead = ByteRange(
+          pos,
+          (pos + _overtakeProbe - 1).clamp(pos, total - 1),
+        );
+        if (job.copied.containsRange(ahead)) {
+          _logger?.info('read-through ended at $pos: aria2 is ahead');
+          return;
+        }
+        if (pos - run.start >= _throughCap) return;
+        // The cache limit's ahead window (the governor sets it) bounds what may be fetched, but a read-through
+        // outside it (a container index near the file end) always takes a [_throughMin] chunk, otherwise it
+        // would end after one small read and restart for the next one.
+        final limit = job.desired?.endInclusive;
+        if (limit != null && pos > limit && pos - run.start >= _throughMin) {
+          return;
+        }
       }
-      if (pos - run.start >= _throughCap) return;
-      // The cache limit's ahead window (the governor sets it) bounds what may be fetched, but a read-through
-      // outside it (a container index near the file end) always takes a [_throughMin] chunk, otherwise it
-      // would end after one small read and restart for the next one.
-      final limit = job.desired?.endInclusive;
-      if (limit != null && pos > limit && pos - run.start >= _throughMin) {
+      if (!boundedTransfers || run.position <= beforePos) return;
+      final nextDesired = job.desired;
+      if (nextDesired == null ||
+          run.position < nextDesired.start ||
+          run.position > nextDesired.endInclusive ||
+          run.position - run.start >= _throughCap) {
         return;
       }
     }

@@ -136,6 +136,10 @@ final class MediaKitPlaybackController
 
   /// mpv's demuxer has the file up to its end (see [buffering.demuxerReachedEof]).
   bool _demuxerEof = false;
+
+  /// mpv's demuxer forward cache is full (see [buffering.demuxerCacheFull]).
+  bool _demuxerCacheFull = false;
+  int _demuxerMaxForwardBytes = 0;
   Timer? _gateTimer;
   final AppLogger _logger;
   final Uri Function(Uri uri)? resolveUri;
@@ -656,14 +660,33 @@ final class MediaKitPlaybackController
     } catch (error, stack) {
       _logger.warn('cache-pause-wait unreadable', error: error, stack: stack);
     }
+    _demuxerMaxForwardBytes = 0;
+    try {
+      final rawMax = await native.getProperty('demuxer-max-bytes');
+      _demuxerMaxForwardBytes = double.tryParse(rawMax)?.floor() ?? 0;
+    } catch (error, stack) {
+      _logger.warn('demuxer-max-bytes unreadable', error: error, stack: stack);
+    }
+    _demuxerEof = false;
+    _demuxerCacheFull = false;
+    final resumeAt = Duration(milliseconds: (wait * 1000).round());
     _gateTimer?.cancel();
     _gate = buffering.CacheGate(
-      resumeAt: Duration(milliseconds: (wait * 1000).round()),
+      pauseBelow: const Duration(milliseconds: 250),
+      resumeAt: resumeAt,
     );
     _gateTimer = Timer.periodic(
       const Duration(milliseconds: 500),
       (_) => unawaited(_readDemuxerEofAndEvaluate(native)),
     );
+  }
+
+  int get _effectiveDemuxerMaxForwardBytes {
+    final profileRaw = _cacheProfile?.properties['demuxer-max-bytes'];
+    final profileBytes =
+        profileRaw == null ? null : double.tryParse(profileRaw)?.floor();
+    if (profileBytes != null && profileBytes > 0) return profileBytes;
+    return _demuxerMaxForwardBytes;
   }
 
   /// A file that ends before its stated duration (cut off, partly
@@ -674,8 +697,13 @@ final class MediaKitPlaybackController
     if (_gate == null || _disposed) return;
     try {
       markNative('mpv getProperty');
-      _demuxerEof = buffering.demuxerReachedEof(
-        await native.getProperty('demuxer-cache-state'),
+      final state = await native.getProperty('demuxer-cache-state');
+      _demuxerEof = buffering.demuxerReachedEof(state);
+      final ahead = _engineBuffer - _current.position;
+      _demuxerCacheFull = buffering.demuxerCacheFull(
+        state,
+        _effectiveDemuxerMaxForwardBytes,
+        ahead: ahead,
       );
     } catch (error, stack) {
       _logger.warn('demuxer-cache-state unreadable', error: error, stack: stack);
@@ -687,6 +715,9 @@ final class MediaKitPlaybackController
     _gateTimer?.cancel();
     _gateTimer = null;
     _gate = null;
+    _demuxerEof = false;
+    _demuxerCacheFull = false;
+    _demuxerMaxForwardBytes = 0;
   }
 
   void _evaluateGate() {
@@ -709,6 +740,7 @@ final class MediaKitPlaybackController
       ahead: ahead,
       atEnd: atEnd,
       wantsPlay: _current.isPlaying,
+      cacheFull: _demuxerCacheFull,
     )) {
       case buffering.CacheGateAction.pause:
         unawaited(_player.pause());

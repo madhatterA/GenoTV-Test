@@ -51,21 +51,37 @@ StepList stepsN() => [
         r.response.write('{"ok":true}');
         r.response.close();
       });
+      final badRoute = 'http://127.0.0.1:${bad.port}/3';
+      final goodRoute = 'http://127.0.0.1:${good.port}/3';
       final table = RouteTable()
-        ..define(metaTarget, [
-          'http://127.0.0.1:${bad.port}/3',
-          'http://127.0.0.1:${good.port}/3',
-        ]);
+        ..define(metaTarget, [badRoute, goodRoute])
+        ..confirm(metaTarget, badRoute);
       final http = ProviderHttp(null, BackupRouter(proxyUriOf: (_) => null));
       try {
-        final routes = MetadataRoutes(table, http);
-        await routes.getJson(Uri.parse('https://meta.genotv.net/3/movie/1'));
-        await routes.getJson(Uri.parse('https://meta.genotv.net/omdb/?i=tt1'));
-        c.check(
-          rejected == 1 && paths.join(',') == '/3/movie/1,/omdb/',
-          'metadata or score fallback failed',
+        final routes = MetadataRoutes(
+          table,
+          http,
+          retryPolicy: BoundedRetryPolicy(maxRetries: 0),
         );
-        return 'both requests used the working server route';
+        final expectedPaths = <String>[];
+        for (var i = 1; i <= table.failureThreshold; i++) {
+          await routes.getJson(Uri.parse('https://meta.genotv.net/3/movie/$i'));
+          expectedPaths.add('/3/movie/$i');
+        }
+        c.check(
+          rejected == table.failureThreshold &&
+              table.circuitStateOf(metaTarget, badRoute) ==
+                  RouteCircuitState.open,
+          'bad metadata route did not trip after ${table.failureThreshold} failures (rejected=$rejected, circuit=${table.circuitStateOf(metaTarget, badRoute).name})',
+        );
+        await routes.getJson(Uri.parse('https://meta.genotv.net/omdb/?i=tt1'));
+        expectedPaths.add('/omdb/');
+        c.check(
+          rejected == table.failureThreshold &&
+              paths.join(',') == expectedPaths.join(','),
+          'tripped metadata route was not skipped or score fallback failed (rejected=$rejected, paths=${paths.join(',')})',
+        );
+        return 'tripped after ${table.failureThreshold} failures; subsequent score request skipped bad route';
       } finally {
         http.close();
         await bad.close(force: true);
@@ -77,8 +93,8 @@ StepList stepsN() => [
     id: 'N2',
     section: 'N',
     title: 'Picture route fallback',
-    action: 'Load two pictures from local fixtures',
-    expectation: 'The failed route is skipped for the second picture',
+    action: 'Load pictures through a failing primary route and a working backup',
+    expectation: 'Circuit opens at failureThreshold and subsequent picture skips the bad route',
     run: (c) async {
       final bad = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       final good = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -95,28 +111,40 @@ StepList stepsN() => [
         r.response.add([1, 2, 3]);
         r.response.close();
       });
+      final badRoute = 'http://127.0.0.1:${bad.port}';
+      final goodRoute = 'http://127.0.0.1:${good.port}';
       final table = RouteTable()
-        ..define(imgTarget, [
-          'http://127.0.0.1:${bad.port}',
-          'http://127.0.0.1:${good.port}',
-        ]);
+        ..define(imgTarget, [badRoute, goodRoute])
+        ..confirm(imgTarget, badRoute);
+      final policy = BoundedRetryPolicy(maxRetries: 0);
       final client = HttpClient();
       try {
-        await RoutedNetworkImage.fetchTmdb(
-          client,
-          '/t/p/w92/a.jpg',
-          table: table,
+        for (var i = 0; i < table.failureThreshold; i++) {
+          await RoutedNetworkImage.fetchTmdb(
+            client,
+            '/t/p/w92/trip_$i.jpg',
+            table: table,
+            policy: policy,
+          );
+        }
+        c.check(
+          rejected == table.failureThreshold &&
+              table.circuitStateOf(imgTarget, badRoute) ==
+                  RouteCircuitState.open,
+          'bad picture route did not trip after ${table.failureThreshold} failures (rejected=$rejected, circuit=${table.circuitStateOf(imgTarget, badRoute).name})',
         );
         await RoutedNetworkImage.fetchTmdb(
           client,
-          '/t/p/w92/b.jpg',
+          '/t/p/w92/after_trip.jpg',
           table: table,
+          policy: policy,
         );
         c.check(
-          rejected == 1 && received == 2,
-          'picture route was not remembered',
+          rejected == table.failureThreshold &&
+              received == table.failureThreshold + 1,
+          'tripped picture route was not skipped (rejected=$rejected, received=$received)',
         );
-        return 'both pictures used the working route';
+        return 'tripped after ${table.failureThreshold} failures; subsequent picture skipped bad route';
       } finally {
         client.close(force: true);
         await bad.close(force: true);

@@ -5,6 +5,9 @@ import 'dart:typed_data';
 import 'package:contracts/fakes/fake_repositories.dart';
 import 'package:core/core.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:transport/src/cache/cache_budget.dart';
+import 'package:transport/src/cache/cache_governor.dart';
+import 'package:transport/src/open_timing.dart';
 import 'package:transport/transport.dart';
 
 const _mib = 1024 * 1024;
@@ -324,4 +327,274 @@ void main() {
     },
     timeout: const Timeout(Duration(seconds: 40)),
   );
+
+  test(
+    'boundedTransfers read-through streams continuously up to active ahead window',
+    () async {
+      const size = 12 * _mib;
+      const windowEnd = 6 * _mib - 1;
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final requestedRanges = <(int, int)>[];
+      server.listen((req) async {
+        final match = RegExp(r'bytes=(\d+)-(\d+)')
+            .firstMatch(req.headers.value('range') ?? '');
+        final start = match == null ? 0 : int.parse(match[1]!);
+        final end = match == null
+            ? size - 1
+            : int.parse(match[2]!).clamp(start, size - 1);
+        requestedRanges.add((start, end));
+        req.response.statusCode = HttpStatus.partialContent;
+        req.response.headers.set('accept-ranges', 'bytes');
+        req.response.headers.set('content-range', 'bytes $start-$end/$size');
+        req.response.contentLength = end - start + 1;
+        for (var at = start; at <= end; at += 64 * 1024) {
+          req.response.add(_bytes(at, (end - at + 1).clamp(0, 64 * 1024)));
+        }
+        await req.response.close().catchError((Object _) => req.response);
+      });
+      final log = MemoryLogger();
+      final backend = Aria2FfiBackend(
+        logger: log,
+        boundedTransfers: true,
+        stopSpeculativeReads: () => true,
+      );
+      addTearDown(backend.stop);
+      final file = File('${cache.path}/bounded-through');
+      final id = await backend.addDownload(
+        SourceSpec(
+          kind: SourceKind.httpUrl,
+          uri: Uri.parse('http://127.0.0.1:${server.port}/bounded.bin'),
+        ),
+        file.path,
+        totalBytes: size,
+        initialWindow: ByteRange(0, windowEnd),
+        head: _bytes(0, _mib),
+      );
+      addTearDown(() => backend.remove(id));
+      // Pause aria2 window so only read-through delivers 1 MiB..6 MiB.
+      await backend.changeWindow(
+        id,
+        ByteRange(0, windowEnd),
+        updateAhead: true,
+      );
+      await backend.readThrough(id, _mib);
+      final deadline = DateTime.now().add(const Duration(seconds: 5));
+      while (!(await backend.status(id)).available
+              .containsRange(ByteRange(_mib, windowEnd)) &&
+          DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      final status = await backend.status(id);
+      expect(
+        status.available.containsRange(ByteRange(_mib, windowEnd)),
+        isTrue,
+        reason: 'single bounded read-through must fill up to active ahead window, not stop at 1 MiB',
+      );
+      expect(
+        log.records.where((r) => r.message.startsWith('read-through started')),
+        hasLength(1),
+      );
+      expect(
+        requestedRanges.every((r) => r.$2 <= windowEnd),
+        isTrue,
+        reason: 'bounded read-through must honor cache window upper bound: $requestedRanges',
+      );
+    },
+  );
+
+  test(
+    'HttpSparseSource avoids 1s cooldown stall when prior read-through advances cleanly',
+    () async {
+      final file = File('${cache.path}/no-cooldown.partial');
+      await file.writeAsBytes(Uint8List(4 * _mib));
+      final backend = _SteppingThroughBackend();
+      final source = HttpSparseSource(
+        file: file,
+        totalBytes: 4 * _mib,
+        backend: backend,
+        jobId: 'job-1',
+        readThroughDelay: Duration.zero,
+        stallTimeout: const Duration(seconds: 5),
+      )..startMonitoring();
+      addTearDown(source.dispose);
+
+      final clock = Stopwatch()..start();
+      await source.waitFor(ByteRange(0, 2 * _mib - 1)).timeout(
+        const Duration(seconds: 2),
+      );
+      expect(backend.readThroughOffsets, [0, _mib]);
+      expect(
+        clock.elapsedMilliseconds,
+        lessThan(600),
+        reason: 'must not stall on 1s _sinceThrough cooldown after clean read-through progress',
+      );
+    },
+  );
+
+  test(
+    'CacheGovernor re-anchors head promptly when stream seek diverges from seek hint',
+    () async {
+      const total = 200 * _mib;
+      final dir = await Directory.systemTemp.createTemp('governor-reanchor-');
+      addTearDown(() => dir.delete(recursive: true));
+      final budget = CacheBudget(
+        dir: dir,
+        fs: FsNative(),
+        logger: MemoryLogger(),
+        state: null,
+        openNames: () => {},
+        openKeys: () => {},
+      )..limit = 32 * _mib;
+      final heads = <int>[];
+      final governor = CacheGovernor(
+        budget: budget,
+        totalBytes: () => total,
+        available: RangeSet.empty,
+        evictBatchBytes: _mib,
+        evict: (_) async {},
+        limitAhead: (head, _) async => heads.add(head),
+        logger: MemoryLogger(),
+      );
+      addTearDown(governor.dispose);
+
+      // Control-plane linear estimate lands at 100 MiB.
+      await governor.seekTo(100 * _mib);
+      expect(governor.playHead, 100 * _mib);
+
+      // MKV Cue jumps 7 MiB earlier to 93 MiB; after just 256 KiB delivered,
+      // head must re-anchor promptly instead of waiting for 1 MiB+.
+      const reader = Object();
+      governor.readAt(reader, 93 * _mib);
+      governor.readAt(reader, 93 * _mib + 256 * 1024);
+      expect(governor.playHead, 93 * _mib + 256 * 1024);
+
+      // Also verify HttpSparseSource immediately re-anchors on divergent seek read
+      // before any bytes arrive.
+      final file = File('${cache.path}/reanchor.partial');
+      await file.writeAsBytes(Uint8List(1024));
+      final backend = _SteppingThroughBackend();
+      final source = HttpSparseSource(
+        file: file,
+        totalBytes: total,
+        backend: backend,
+        jobId: 'job-2',
+        readThroughDelay: const Duration(seconds: 10),
+      );
+      addTearDown(source.dispose);
+      source.enableCacheLimit(
+        budget: budget,
+        fs: FsNative(),
+        logger: MemoryLogger(),
+      );
+      await source.seekHint(100 * _mib);
+      backend.windowMoves.clear();
+      final waiting = source.waitFor(ByteRange(93 * _mib, 93 * _mib + 65535));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      backend.completeRange(ByteRange(93 * _mib, 93 * _mib + 65535));
+      source.updateAvailability(backend.available);
+      await waiting.timeout(const Duration(seconds: 2));
+      expect(
+        backend.windowMoves.any((m) => m.updateAhead && m.range.start == 93 * _mib),
+        isTrue,
+        reason: 'divergent seek read must re-anchor CacheGovernor ahead window to 93 MiB: ${backend.windowMoves}',
+      );
+    },
+  );
+}
+
+final class _SteppingThroughBackend implements Aria2Backend {
+  final StreamController<RangeSet> _changes = StreamController<RangeSet>.broadcast();
+  RangeSet available = RangeSet.empty();
+  final List<int> readThroughOffsets = <int>[];
+  final List<({ByteRange range, bool updateAhead})> windowMoves = [];
+
+  void completeRange(ByteRange range) {
+    available = available.add(range);
+    if (!_changes.isClosed) _changes.add(available);
+  }
+
+  @override
+  Future<void> start() async {}
+
+  @override
+  Future<String> addDownload(
+    SourceSpec spec,
+    String outPath, {
+    int? totalBytes,
+    ByteRange? initialWindow,
+    TransportOptions options = const TransportOptions(),
+    OpenTiming? timing,
+    int? ramRingBytes,
+    void Function()? onDiskFull,
+    Uint8List? head,
+    String? validator,
+  }) async => 'job-1';
+
+  @override
+  Aria2RamStore? ramStore(String jobId) => null;
+
+  @override
+  Future<Aria2RamStore> moveToRam(
+    String jobId,
+    int ringBytes, {
+    int? resumeFrom,
+    Future<void> Function()? onContinuityProven,
+    RequestCancelToken? abort,
+  }) => throw UnimplementedError();
+
+  @override
+  Future<void> updateOptions(TransportOptions options) async {}
+
+  @override
+  Future<BackendStatus> status(String jobId) async =>
+      BackendStatus(totalBytes: 4 * _mib, available: available);
+
+  @override
+  int reservedBytes(String jobId) => 0;
+
+  @override
+  Set<String> get activeWindowPaths => const {};
+
+  @override
+  Stream<RangeSet> availabilityChanges(String jobId) => _changes.stream;
+
+  @override
+  Future<void> changeWindow(
+    String jobId,
+    ByteRange range, {
+    bool updateAhead = false,
+    bool copyAll = false,
+  }) async {
+    windowMoves.add((range: range, updateAhead: updateAhead));
+  }
+
+  @override
+  Future<void> setPaused(String jobId, {required bool paused}) async {}
+
+  @override
+  Future<void> forget(String jobId, ByteRange range) async {}
+
+  @override
+  Future<void> remove(String jobId) async {
+    await _changes.close();
+  }
+
+  @override
+  Future<void> readThrough(String jobId, int offset) async {
+    readThroughOffsets.add(offset);
+    // Cleanly deliver 1 MiB per read-through call.
+    completeRange(ByteRange(offset, offset + _mib - 1));
+  }
+
+  @override
+  Future<void> restart(String jobId, int offset) async {}
+
+  @override
+  String describe(String jobId) => 'fake';
+
+  @override
+  Future<void> stop() async {
+    await _changes.close();
+  }
 }

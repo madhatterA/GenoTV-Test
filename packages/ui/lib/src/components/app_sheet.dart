@@ -73,6 +73,43 @@ class _AppSheetRoute<T> extends PopupRoute<T> {
   @override
   String get barrierLabel => label;
 
+  bool get _entranceInFlight {
+    final anim = animation;
+    return anim != null &&
+        anim.status == AnimationStatus.forward &&
+        anim.value < 0.85;
+  }
+
+  void _handleBarrierDismiss() {
+    if (_entranceInFlight) return;
+    navigator?.maybePop();
+  }
+
+  @override
+  Widget buildModalBarrier() {
+    if (barrierColor.a != 0 && !offstage) {
+      final color = animation!.drive(
+        ColorTween(
+          begin: barrierColor.withValues(alpha: 0),
+          end: barrierColor,
+        ).chain(CurveTween(curve: barrierCurve)),
+      );
+      return AnimatedModalBarrier(
+        color: color,
+        dismissible: barrierDismissible,
+        semanticsLabel: barrierLabel,
+        barrierSemanticsDismissible: semanticsDismissible,
+        onDismiss: _handleBarrierDismiss,
+      );
+    }
+    return ModalBarrier(
+      dismissible: barrierDismissible,
+      semanticsLabel: barrierLabel,
+      barrierSemanticsDismissible: semanticsDismissible,
+      onDismiss: _handleBarrierDismiss,
+    );
+  }
+
   @override
   Widget buildPage(
     BuildContext context,

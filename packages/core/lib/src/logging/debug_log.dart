@@ -26,11 +26,11 @@ bool get debugLoggingOn => genotvDebugLog || verboseLoggingRuntime;
 
 /// Default version fallback matching `version:` in `app/pubspec.yaml`
 /// (single source of truth).
-const String defaultGenotvAppVersion = '0.4.4+21';
+const String defaultGenotvAppVersion = '0.4.5+22';
 
 const String _rawGenotvAppVersion = String.fromEnvironment(
   'GENOTV_APP_VERSION',
-  defaultValue: '0.4.4+21',
+  defaultValue: '0.4.5+22',
 );
 
 /// Version + build shown in the log file name; override with

@@ -205,7 +205,7 @@ Future<ProviderOutcome> openProvider(JourneyContext c, String name, {double time
   await showProviderList(c);
   final sw = Stopwatch()..start();
   // Two-pane layouts also show the name in the stream rows ("1080p CCloud"): pick the provider's own row.
-  final entry = c.app.playProviders.where((p) => p.name == name);
+  final entry = c.playProviderNames.where((p) => p.name == name);
   // Two-pane layouts keep the previous provider's rows on screen right after the tap (TEST-08):
   // wait for them to change before reading the new list.
   final stale = c.d.textsWithin(k('stream-row-0')).join(' ');
@@ -217,19 +217,42 @@ Future<ProviderOutcome> openProvider(JourneyContext c, String name, {double time
     }
   }
   final done = [k('stream-row-0'), k('play-source-failed'), k('source-retry'), k('stream-refresh')];
-  Target hit;
   try {
-    (hit, _) = await c.waitAny(done, timeout: timeout, record: false);
+    await c.waitAny(done, timeout: timeout, record: false);
   } on StepFail {
     return ProviderOutcome(name, 0, 'no answer in ${timeout}s', sw.elapsedMilliseconds / 1000, null);
   }
   await c.pause(400);
+  int streamRowCount() => c.d
+      .keysWithPrefix('stream-row-')
+      .where((e) => RegExp(r'^stream-row-\d+$').hasMatch(e))
+      .length;
+  var rows = streamRowCount();
+  if (rows > 0) return ProviderOutcome(name, rows, null, sw.elapsedMilliseconds / 1000, null);
+  if (!c.d.exists(k('play-source-failed')) && c.d.exists(k('stream-refresh'))) {
+    await c.d.activate(k('stream-refresh'));
+    await c.pause(200);
+    try {
+      await c.waitAny(done, timeout: timeout, record: false);
+    } on StepFail {
+      return ProviderOutcome(name, 0, 'no answer after refresh in ${timeout}s', sw.elapsedMilliseconds / 1000, null);
+    }
+    await c.pause(400);
+    rows = streamRowCount();
+    if (rows > 0) return ProviderOutcome(name, rows, null, sw.elapsedMilliseconds / 1000, null);
+  }
   final secs = sw.elapsedMilliseconds / 1000;
-  final rows = c.d.keysWithPrefix('stream-row-').where((e) => RegExp(r'^stream-row-\d+$').hasMatch(e)).length;
-  if (rows > 0 && hit.value == 'stream-row-0') return ProviderOutcome(name, rows, null, secs, null);
-  final names = {for (final p in c.app.playProviders) p.name};
-  final inPanel = c.d.exists(k('play-source-failed')) ? c.d.textsWithin(k('play-source-failed')) : const <String>[];
-  final panel = inPanel.isNotEmpty ? inPanel : c.d.visibleTexts().skip(1);
+  final names = {for (final p in c.playProviderNames) p.name};
+  final panel = <String>[
+    if (c.d.exists(k('play-source-failed')))
+      ...c.d.textsWithin(k('play-source-failed'))
+    else if (c.d.exists(k('play-source-streams')))
+      ...c.d.textsWithin(k('play-source-streams'))
+    else if (c.d.exists(k('play-source-pick-provider')))
+      ...c.d.textsWithin(k('play-source-pick-provider'))
+    else if (c.d.exists(k('play-source-loading')))
+      ...c.d.textsWithin(k('play-source-loading')),
+  ];
   final texts = panel.where((s) => s.length > 3 && !names.contains(s)).take(4).join(' / ');
   String? retried;
   if (c.d.exists(k('source-retry'))) {

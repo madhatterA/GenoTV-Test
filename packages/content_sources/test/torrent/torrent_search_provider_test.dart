@@ -107,4 +107,39 @@ void main() {
     expect(p.id, 'torrents');
     expect(p.displayName, 'Torrents');
   });
+
+  test(
+    'partial failure with empty surviving results rethrows failure instead of returning []',
+    () async {
+      await expectLater(
+        provider([
+          (_) async => throw const ContentSourceFailure.unavailable(429),
+          (_) async => const [],
+        ]).resolve(_item),
+        throwsA(
+          isA<ContentSourceFailure>().having(
+            (f) => f.code,
+            'code',
+            'provider.unavailable',
+          ),
+        ),
+      );
+
+      // Zero-seeder results are filtered out; with another scraper failing,
+      // merged is empty so the failure must still surface.
+      await expectLater(
+        provider([
+          (_) async => throw const ContentSourceFailure.unavailable(429),
+          (_) async => [_r(_a, 'BB 1080p dead', 0, 'TGx')],
+        ]).resolve(_item),
+        throwsA(
+          isA<ContentSourceFailure>().having(
+            (f) => f.code,
+            'code',
+            'provider.unavailable',
+          ),
+        ),
+      );
+    },
+  );
 }

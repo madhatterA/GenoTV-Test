@@ -10,7 +10,13 @@ import 'dart:io';
 import 'package:core/core.dart' show appLanguageSetting, settingById;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show rootBundle;
-import 'package:ui/ui.dart' show AppDestination;
+import 'package:ui/ui.dart'
+    show
+        AdaptiveBehavior,
+        AppDestination,
+        FormFactor,
+        RivuletSpacing,
+        topControlsTop;
 import 'package:video_player/composition.dart';
 
 import 'catalog.dart';
@@ -436,11 +442,21 @@ class TestPage extends StatelessWidget {
       final bad = run.results.where(
         (r) => r.verdict == Verdict.fail || r.verdict == Verdict.slow,
       );
+      final isDesktop =
+          AdaptiveBehavior.formFactorOf(context) == FormFactor.desktop;
+      final topPadding = isDesktop
+          ? 24.0
+          : topControlsTop(context) +
+                AdaptiveBehavior.sizesOf(context).menuPillHeight +
+                RivuletSpacing.s16;
+      final bottomPadding = 24.0 + MediaQuery.paddingOf(context).bottom;
       var n = 0;
-      return ListView(
-        key: const ValueKey<String>('selftest-page'),
-        padding: const EdgeInsets.all(24),
-        children: [
+      return Material(
+        type: MaterialType.transparency,
+        child: ListView(
+          key: const ValueKey<String>('selftest-page'),
+          padding: EdgeInsets.fromLTRB(24, topPadding, 24, bottomPadding),
+          children: [
           Text('Device test', style: theme.headlineSmall),
           const SizedBox(height: 12),
           Align(
@@ -543,6 +559,7 @@ class TestPage extends StatelessWidget {
             ),
           ],
         ],
+        ),
       );
     },
   );

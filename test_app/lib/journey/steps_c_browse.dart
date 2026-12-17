@@ -107,13 +107,28 @@ StepList stepsC() => [
         final sw = Stopwatch()..start();
         await openDestination(c, p);
         await c.waitAny(destinationMarkers[p]!, timeout: 8, record: false);
-        if (p != 'genres') await _settleGrid(c);
+        if (p == 'genres') {
+          for (
+            var i = 0;
+            i < 100 &&
+                c.d.keysWithPrefix('genre-tile-').isEmpty &&
+                !c.d.exists(k('title-page-retry'));
+            i++
+          ) {
+            await c.pause(100);
+          }
+        } else {
+          await _settleGrid(c);
+        }
         c.measured = sw.elapsedMilliseconds / 1000;
         c.check(
           !c.d.exists(k('title-page-retry')),
           'page shows an error with Retry',
         );
-        return 'items ${c.d.keysWithPrefix('grid-item-').length}';
+        final count = p == 'genres'
+            ? c.d.keysWithPrefix('genre-tile-').length
+            : c.d.keysWithPrefix('grid-item-').length;
+        return 'items $count';
       },
       2,
     ),

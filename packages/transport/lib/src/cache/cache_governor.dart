@@ -152,6 +152,13 @@ class CacheGovernor implements CacheClient {
   /// position; shorter reads (index probes at the file end) do not move it.
   static const int _primaryAfter = 1024 * 1024;
 
+  /// After a control-plane seek hint, a stream read that lands near the hint
+  /// (e.g. an MKV Cue jump earlier than the linear byte estimate) re-anchors
+  /// [_head] promptly once this much is delivered.
+  static const int _seekReanchorAfter = 256 * 1024;
+  static const int _seekReanchorBehind = 48 * 1024 * 1024;
+  static const int _seekReanchorAhead = 64 * 1024 * 1024;
+
   /// Around each active reader, data that is never evicted.
   static const int _readerBehind = 1024 * 1024;
   static const int _readerAhead = 8 * 1024 * 1024;
@@ -161,6 +168,7 @@ class CacheGovernor implements CacheClient {
 
   final Map<Object, ({int start, int pos})> _readers = {};
   int _head = 0;
+  int? _pendingSeekHead;
 
   /// Where playback really is: the file start until a reader has sustained a
   /// read, then that reader's position. Seek hints and short probes move
@@ -189,12 +197,24 @@ class CacheGovernor implements CacheClient {
   void readAt(Object reader, int position) {
     final start = _readers[reader]?.start ?? position;
     _readers[reader] = (start: start, pos: position);
-    if (position - start >= _primaryAfter) {
+    final delivered = position - start;
+    final pendingSeek = _pendingSeekHead;
+    if (pendingSeek != null &&
+        delivered >= _seekReanchorAfter &&
+        position >= pendingSeek - _seekReanchorBehind &&
+        position <= pendingSeek + _seekReanchorAhead &&
+        (position - _head).abs() >= _step) {
       _head = position;
+      _pendingSeekHead = null;
+      httpWindow?.seek(position, held: false);
+      httpWindow?.read(position);
+    } else if (delivered >= _primaryAfter) {
+      _head = position;
+      _pendingSeekHead = null;
       httpWindow?.read(position);
     }
     // Sustained reading (not an index probe at the file end) is real playback.
-    if (position - start >= _readerAhead) {
+    if (delivered >= _readerAhead) {
       _anchor = position;
       _anchorSustained = true;
     }
@@ -206,6 +226,7 @@ class CacheGovernor implements CacheClient {
   /// Playback moved to [offset] (control-plane seek).
   Future<void> seekTo(int offset) async {
     _head = offset;
+    _pendingSeekHead = offset;
     if (httpWindow != null && inRam) {
       // The old anchor must not pin an abandoned seek window. Readers
       // still using that position keep their own pins.

@@ -536,6 +536,7 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
   static const _hintBehind = 48 * 1024 * 1024;
   static const _hintAhead = 64 * 1024 * 1024;
   static const _hintLife = Duration(seconds: 15);
+  static const _reanchorDelta = 1024 * 1024;
 
   /// Start of the read just refused as superseded. ffmpeg reconnects at that same byte; refusing the
   /// reconnect too turned a one-time "end this read" into a hard EOF (bug_history 2026-11-11 P14).
@@ -550,6 +551,11 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
     }
     if (range.start >= hint - _hintBehind && range.start <= hint + _hintAhead) {
       _hintOffset = null;
+      if ((range.start - hint).abs() >= _reanchorDelta) {
+        _logicalOffset = range.start;
+        readWindow?.seek(range.start, held: false);
+        if (_governor != null) unawaited(_governor!.seekTo(range.start));
+      }
       return false;
     }
     return !_available.containsRange(range);
@@ -558,6 +564,7 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
   // Time since a byte last arrived at the waiting reader's first missing byte, and what was restarted.
   final Stopwatch _idle = Stopwatch();
   final Stopwatch _sinceThrough = Stopwatch();
+  int? _lastThroughOffset;
   int _progressMark = 0;
   int _restarts = 0;
 
@@ -632,8 +639,14 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
         await backend.restart(id, offset);
         return;
       }
-      if (_idle.elapsed >= readThroughDelay &&
-          (!_sinceThrough.isRunning || _sinceThrough.elapsed >= const Duration(seconds: 1))) {
+      final throughAdvanced =
+          _lastThroughOffset != null && offset != _lastThroughOffset;
+      final throughReady =
+          !_sinceThrough.isRunning ||
+          _sinceThrough.elapsed >= const Duration(seconds: 1) ||
+          throughAdvanced;
+      if (_idle.elapsed >= readThroughDelay && throughReady) {
+        _lastThroughOffset = offset;
         _sinceThrough
           ..reset()
           ..start();
@@ -758,6 +771,7 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
     );
     final reader = _ReaderHandle(range.start);
     _readers.add(reader);
+    _governor?.readAt(reader, range.start);
     try {
       var offset = range.start;
       while (offset <= range.endInclusive) {
@@ -889,6 +903,10 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
     final start = offset.clamp(0, size - 1);
     final gen = ++_seekGeneration;
     _logicalOffset = start;
+    _lastThroughOffset = null;
+    _sinceThrough
+      ..stop()
+      ..reset();
     // A seek into bytes already held needs no new connection: the player's other reads (its read-ahead)
     // stay. Superseding them anyway ended playback early, the reconnect was superseded too (bug_history
     // 2026-11-08 G8b). Only a seek to missing bytes ends the reads it left behind.

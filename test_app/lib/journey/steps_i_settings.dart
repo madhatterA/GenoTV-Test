@@ -66,7 +66,9 @@ Future<String> exerciseSettingsSection(JourneyContext c, String section) async {
       final def = settingById(id);
       final en = lookupAppStrings(const Locale('en'));
       final box = c.d.rectOf(k(row));
-      Target? button(String label) {
+      Target? button(String action, String label) {
+        final direct = k('stepper-$id-$action');
+        if (c.d.exists(direct)) return direct;
         for (final key in c.d.keysWithPrefix('')) {
           if (!key.endsWith('-$label')) continue;
           final r = c.d.rectOf(k(key));
@@ -77,8 +79,8 @@ Future<String> exerciseSettingsSection(JourneyContext c, String section) async {
 
       double stored() => double.tryParse(c.settingsStore.read(id) ?? def.defaultValue) ?? 0;
       final before = stored();
-      final down = button(en.settings_decrease);
-      final up = button(en.settings_increase);
+      final down = button('decrease', en.settings_decrease);
+      final up = button('increase', en.settings_increase);
       if (down == null || up == null) {
         problems.add('$id has no -/+ buttons');
         continue;
