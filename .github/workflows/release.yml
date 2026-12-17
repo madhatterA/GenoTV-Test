@@ -52,6 +52,11 @@ on:
         required: false
         default: true
         type: boolean
+      apple-runner:
+        description: macOS Apple Silicon runner label for Apple app builds and native rebuilds (macos-26 or macos-15)
+        required: false
+        default: macos-26
+        type: string
 
 permissions:
   contents: read
@@ -77,11 +82,19 @@ jobs:
       android_tv_64: ${{ steps.resolve.outputs.android_tv_64 }}
       android_tv_32: ${{ steps.resolve.outputs.android_tv_32 }}
       android_variants: ${{ steps.resolve.outputs.android_variants }}
+      apple_runner: ${{ steps.resolve.outputs.apple_runner }}
+      macos_native_runner: ${{ steps.resolve.outputs.macos_native_runner }}
+      ios_native_runner: ${{ steps.resolve.outputs.ios_native_runner }}
+      tvos_native_runner: ${{ steps.resolve.outputs.tvos_native_runner }}
     steps:
       - name: Resolve requested targets
         id: resolve
         env:
           TARGETS: ${{ inputs.targets }}
+          APPLE_RUNNER: ${{ inputs['apple-runner'] }}
+          REQUIRE_MACOS_REUSE: ${{ inputs['require-macos-native-reuse'] }}
+          REQUIRE_IOS_REUSE: ${{ inputs['require-ios-native-reuse'] }}
+          REQUIRE_TVOS_REUSE: ${{ inputs['require-tvos-native-reuse'] }}
         shell: bash
         run: |
           python3 - <<'PY'
@@ -144,17 +157,46 @@ jobs:
           ]
           flags['android_native'] = bool(android_variants)
 
+          apple_runner = (os.environ.get('APPLE_RUNNER') or 'macos-26').strip()
+          if apple_runner not in {'macos-26', 'macos-15'}:
+              raise SystemExit(
+                  f'Unsupported apple-runner: {apple_runner!r}. Allowed: macos-26, macos-15.'
+              )
+          native_runners = {
+              'macos_native_runner': (
+                  'ubuntu-24.04'
+                  if (os.environ.get('REQUIRE_MACOS_REUSE') or '').strip().lower() == 'true'
+                  else apple_runner
+              ),
+              'ios_native_runner': (
+                  'ubuntu-24.04'
+                  if (os.environ.get('REQUIRE_IOS_REUSE') or '').strip().lower() == 'true'
+                  else apple_runner
+              ),
+              'tvos_native_runner': (
+                  'ubuntu-24.04'
+                  if (os.environ.get('REQUIRE_TVOS_REUSE') or '').strip().lower() == 'true'
+                  else apple_runner
+              ),
+          }
+
           with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
               for key, value in flags.items():
                   out.write(f'{key}={"true" if value else "false"}\n')
               out.write(f'android_variants={json.dumps(android_variants)}\n')
-          print('Planned targets:', json.dumps({**flags, 'android_variants': android_variants}))
+              out.write(f'apple_runner={apple_runner}\n')
+              for key, value in native_runners.items():
+                  out.write(f'{key}={value}\n')
+          print(
+              'Planned targets:',
+              json.dumps({**flags, 'android_variants': android_variants, 'apple_runner': apple_runner, **native_runners}),
+          )
           PY
 
   macos:
     needs: plan
     if: ${{ needs.plan.outputs.macos == 'true' }}
-    runs-on: macos-26
+    runs-on: ${{ needs.plan.outputs.macos_native_runner }}
     timeout-minutes: 330
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -247,7 +289,7 @@ jobs:
     name: apple-mobile (ios)
     needs: plan
     if: ${{ needs.plan.outputs.ios == 'true' }}
-    runs-on: macos-26
+    runs-on: ${{ needs.plan.outputs.ios_native_runner }}
     timeout-minutes: 330
     env:
       LIBMPV_PLATFORM: ios
@@ -411,7 +453,7 @@ jobs:
     name: apple-mobile (tvos)
     needs: plan
     if: ${{ needs.plan.outputs.tvos == 'true' }}
-    runs-on: macos-26
+    runs-on: ${{ needs.plan.outputs.tvos_native_runner }}
     timeout-minutes: 330
     env:
       LIBMPV_PLATFORM: tvos
@@ -680,7 +722,7 @@ jobs:
   ios-app:
     needs: [plan, ios]
     if: ${{ !cancelled() && needs.plan.outputs.ios == 'true' && needs.ios.result == 'success' }}
-    runs-on: macos-26
+    runs-on: ${{ needs.plan.outputs.apple_runner }}
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -804,7 +846,7 @@ jobs:
   tvos-app:
     needs: [plan, tvos]
     if: ${{ !cancelled() && needs.plan.outputs.tvos == 'true' && needs.tvos.result == 'success' }}
-    runs-on: macos-26
+    runs-on: ${{ needs.plan.outputs.apple_runner }}
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -934,7 +976,7 @@ jobs:
   macos-app:
     needs: [plan, macos]
     if: ${{ !cancelled() && needs.plan.outputs.macos == 'true' && needs.macos.result == 'success' }}
-    runs-on: macos-26
+    runs-on: ${{ needs.plan.outputs.apple_runner }}
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
