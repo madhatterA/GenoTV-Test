@@ -116,6 +116,23 @@ final _p01Defs = engineSettingDefs.where(
 /// mpv prints a video filter in its canonical form (`format=fmt=nv12`).
 String _canonical(String value) => value.replaceAll('fmt=', '');
 
+// Local playback keeps the file itself as the seekable source. No network
+// read-ahead or cache-pause wait is requested for this fixture.
+String _localExpected(String key, String requested) {
+  switch (key) {
+    case 'cache-secs':
+    case 'demuxer-readahead-secs':
+      return '0';
+    case 'cache-pause-wait':
+      return '1';
+    case 'demuxer-max-bytes':
+      const forward = defaultDirectCacheBytes * 4 ~/ 5;
+      return int.parse(requested) > forward ? '$forward' : requested;
+    default:
+      return requested;
+  }
+}
+
 bool _same(String expected, String actual) {
   expected = _canonical(expected);
   actual = _canonical(actual);
@@ -222,6 +239,22 @@ void main() {
           {_timeout, _cachePreset},
         );
         expect(engineOptionsFor(_values(), scope: const {}), isEmpty);
+      },
+    );
+
+    test(
+      'tvOS enables videotoolbox hwdec and resets rendering settings at open',
+      () {
+        final values = _values();
+        final scope = changedEngineSettings(values, os: 'tvos');
+        expect(scope, containsAll(renderingEngineSettings()));
+        expect(scope, containsAll({_timeout, _cachePreset}));
+        final options = engineOptionsFor(values, scope: scope, os: 'tvos');
+        expect(options['hwdec'], 'videotoolbox');
+        expect(options['vd-lavc-software-fallback'], 'yes');
+        expect(options, contains('tone-mapping'));
+        expect(options, contains('deband'));
+        expect(options, contains('video-sync'));
       },
     );
 
@@ -343,6 +376,46 @@ void main() {
   });
 
   group('mpv read-back', () {
+    test('network playback honors lower settings and bounds large presets on a reused engine', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final bytes = await clip.readAsBytes();
+      server.listen((request) async {
+        request.response
+          ..headers.contentType = ContentType('video', 'mp4')
+          ..contentLength = bytes.length
+          ..add(bytes);
+        await request.response.close();
+      });
+      final (controller, backend) = _headless();
+      final uri = Uri.parse('http://127.0.0.1:${server.port}/clip.mp4');
+      try {
+        final settings = await _with('playback.cachePreset', 'Balanced');
+        await settings.write(settingById('playback.readAhead'), 5.0);
+        await settings.write(settingById('streaming.prebuffer'), 5.0);
+        await settings.write(settingById('streaming.bufferSize'), 16.0);
+        await controller.open(uri, engineOptions: engineOptionsFor(settings, scope: changedEngineSettings(settings)));
+        expect(await backend.getProperty('cache-on-disk'), 'no');
+        expect(await backend.getProperty('cache'), 'yes');
+        expect(int.parse(await backend.getProperty('demuxer-max-bytes')), 16 * 1024 * 1024);
+        for (final name in ['cache-secs', 'demuxer-readahead-secs', 'cache-pause-wait']) {
+          expect(double.parse(await backend.getProperty(name)), 5, reason: name);
+        }
+        final large = await _with('playback.cachePreset', 'Large');
+        await controller.open(uri, engineOptions: engineOptionsFor(large, scope: changedEngineSettings(large)));
+        expect(double.parse(await backend.getProperty('cache-secs')), 10);
+        expect(double.parse(await backend.getProperty('demuxer-readahead-secs')), 10);
+        expect(int.parse(await backend.getProperty('demuxer-max-bytes')), defaultDirectCacheBytes ~/ 5);
+        expect(double.parse(await backend.getProperty('cache-pause-wait')), 1);
+        await controller.open(clip.uri);
+        expect(double.parse(await backend.getProperty('cache-secs')), 0);
+        expect(double.parse(await backend.getProperty('demuxer-readahead-secs')), 0);
+        expect(await backend.getProperty('cache-on-disk'), 'no');
+      } finally {
+        await controller.dispose();
+        await server.close(force: true);
+      }
+    });
+
     // Every value the UI offers for a mapped setting must be accepted by the
     // bundled mpv, not only the one value `_cases` checks.
     test('every choice of every mapped def is accepted by real mpv', () async {
@@ -360,14 +433,15 @@ void main() {
             await controller.open(clip.uri, engineOptions: options);
             for (final entry in options.entries) {
               final actual = await backend.getProperty(entry.key);
-              final ok = _same(entry.value, actual);
+              final expected = _localExpected(entry.key, entry.value);
+              final ok = _same(expected, actual);
               _rows.add(
                 '| ${def.id} (choice) | $value | ${entry.key} | '
-                '${entry.value} | $actual | ${ok ? 'PASS' : 'FAIL'} |',
+                '$expected | $actual | ${ok ? 'PASS' : 'FAIL'} |',
               );
               expect(
                 actual,
-                predicate<String>((a) => _same(entry.value, a)),
+                predicate<String>((a) => _same(expected, a)),
                 reason: '${def.id}=$value ${entry.key}',
               );
             }
@@ -394,7 +468,7 @@ void main() {
           for (final MapEntry(:key, :value) in c.expected.entries) {
             final expected = key == 'hwdec' && value == 'auto' && Platform.isMacOS
                 ? 'videotoolbox'
-                : value;
+                : _localExpected(key, value);
             final actual = await backend.getProperty(key);
             final ok = _same(expected, actual);
             _rows.add(

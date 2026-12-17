@@ -264,7 +264,7 @@ void main() {
     collector.collect(
       playback: {
         'url': 'https://user:secret@example.test/video.mkv?token=secret',
-        'path': '/Users/fixture_user/private/video.mkv',
+        'path': '/Users/name/private/video.mkv',
       },
     );
     final text = collector.toReportText();

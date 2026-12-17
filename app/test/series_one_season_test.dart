@@ -15,6 +15,7 @@ class _Http extends ProviderHttp {
     Uri uri, {
     Map<String, String> headers = const {},
     bool allowNotFound = false,
+    bool redactLastPathSegment = false,
   }) async {
     final path = uri.path;
     tmdb.add(path);

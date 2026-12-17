@@ -18,6 +18,12 @@ final class BackDispatcher extends ChangeNotifier {
 
   bool dispatch() {
     if (_handlers.isEmpty) return false;
-    return _handlers.last();
+    final snapshot = List<BackHandler>.of(_handlers, growable: false);
+    for (var i = snapshot.length - 1; i >= 0; i--) {
+      final handler = snapshot[i];
+      if (!_handlers.contains(handler)) continue;
+      if (handler()) return true;
+    }
+    return false;
   }
 }

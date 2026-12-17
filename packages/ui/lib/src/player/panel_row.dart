@@ -100,7 +100,9 @@ class _PanelRowState extends State<PanelRow> {
             return KeyEventResult.ignored;
           }
           if (event.logicalKey == LogicalKeyboardKey.enter ||
+              event.logicalKey == LogicalKeyboardKey.numpadEnter ||
               event.logicalKey == LogicalKeyboardKey.select ||
+              event.logicalKey == LogicalKeyboardKey.gameButtonA ||
               event.logicalKey == LogicalKeyboardKey.space) {
             widget.onTap!();
             return KeyEventResult.handled;

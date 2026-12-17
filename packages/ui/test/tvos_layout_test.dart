@@ -1,7 +1,5 @@
-import 'package:contracts/contracts.dart' hide PlatformCapabilities;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:phosphor_flutter/phosphor_flutter.dart';
 import 'package:ui/ui.dart';
 
 import 'support/state_screen_registry.dart' show browseGridItems;
@@ -18,9 +16,10 @@ Widget _tvApp(Widget home, {required bool scaled}) => MaterialApp(
 
 void main() {
   // Apple TV reports 1920x1080 plus a safe area; Android TV 960x540 without.
+  // Both unify onto the 1280x720 TV canvas via TvScale.
   for (final (w, h, scaled, safe) in [
     (1920.0, 1080.0, true, 60.0),
-    (960.0, 540.0, false, 0.0),
+    (960.0, 540.0, true, 0.0),
   ]) {
     testWidgets('Movies: title and menu pill stay above the filter chips '
         '(${w.toInt()} wide, safe area $safe)', (tester) async {
@@ -64,8 +63,9 @@ void main() {
       final pill = AppShellScope.pillRectOf(
         tester.element(find.byType(PageHeader)),
       );
+      final scale = scaled ? TvScale.factorFor(w) : 1.0;
       expect(title.bottom, lessThanOrEqualTo(chips.top));
-      expect(pill.bottom, lessThanOrEqualTo(chips.top));
+      expect(pill.bottom * scale, lessThanOrEqualTo(chips.top));
     });
   }
 

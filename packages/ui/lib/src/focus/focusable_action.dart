@@ -178,8 +178,8 @@ class FocusableAction extends StatefulWidget {
 
 class _FocusableActionState extends State<FocusableAction>
     with SingleTickerProviderStateMixin {
-  late final bool _ownsFocusNode = widget.focusNode == null;
-  late final FocusNode _focusNode = widget.focusNode ?? FocusNode();
+  late bool _ownsFocusNode;
+  late FocusNode _focusNode;
   late final AnimationController _scale = AnimationController(
     vsync: this,
     lowerBound: RivuletFocusMetrics.standard.pressScale,
@@ -189,6 +189,30 @@ class _FocusableActionState extends State<FocusableAction>
   bool _focused = false;
   bool _pressed = false;
   bool _hovered = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _ownsFocusNode = widget.focusNode == null;
+    _focusNode = widget.focusNode ?? FocusNode();
+    _focused = _focusNode.hasFocus;
+  }
+
+  @override
+  void didUpdateWidget(FocusableAction oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.focusNode != widget.focusNode) {
+      if (_ownsFocusNode) {
+        _focusNode.dispose();
+      }
+      _ownsFocusNode = widget.focusNode == null;
+      _focusNode = widget.focusNode ?? FocusNode();
+      _focused = _focusNode.hasFocus;
+      if (!_focused && _pressed) {
+        _setPressed(false);
+      }
+    }
+  }
 
   @override
   void dispose() {
@@ -268,11 +292,17 @@ class _FocusableActionState extends State<FocusableAction>
           autofocus: widget.autofocus,
           canRequestFocus: widget.enabled && widget.canRequestFocus,
           skipTraversal: widget.skipTraversal,
-          onFocusChange: (focused) => setState(() => _focused = focused),
+          onFocusChange: (focused) {
+            setState(() => _focused = focused);
+            if (!focused && _pressed) {
+              _setPressed(false);
+            }
+          },
           onKeyEvent: (node, event) {
             if (!widget.enabled) return KeyEventResult.ignored;
             final isSelect =
                 event.logicalKey == LogicalKeyboardKey.enter ||
+                event.logicalKey == LogicalKeyboardKey.numpadEnter ||
                 event.logicalKey == LogicalKeyboardKey.select ||
                 event.logicalKey == LogicalKeyboardKey.space;
             if (!isSelect) return KeyEventResult.ignored;
@@ -323,7 +353,9 @@ KeyEventResult Function(FocusNode, KeyEvent) activateOnSelect(
 ) => (node, event) {
   final isSelect =
       event.logicalKey == LogicalKeyboardKey.enter ||
-      event.logicalKey == LogicalKeyboardKey.select;
+      event.logicalKey == LogicalKeyboardKey.numpadEnter ||
+      event.logicalKey == LogicalKeyboardKey.select ||
+      event.logicalKey == LogicalKeyboardKey.space;
   if (!isSelect || onActivate == null) return KeyEventResult.ignored;
   if (event is KeyUpEvent) onActivate();
   return KeyEventResult.handled;

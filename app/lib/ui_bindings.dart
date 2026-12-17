@@ -183,7 +183,9 @@ final class _PlaybackRouteViewState extends State<PlaybackRouteView> {
         (_) => widget.onStarted?.call(),
       );
     }
-    if (failure != null && _opened) {
+    final inPlayerFailure =
+        failure != null && _opened && failure is PlaybackFailure && controller != null;
+    if (failure != null && _opened && !inPlayerFailure) {
       return ErrorView(
         failure: failure,
         logger: widget.logger,
@@ -213,76 +215,52 @@ final class _PlaybackRouteViewState extends State<PlaybackRouteView> {
             source: snapshot?.source,
             playback: snapshot?.playback,
           ),
-          failure: failure,
+          failure: inPlayerFailure ? null : failure,
           onRetry: _retry,
           onBack: () => unawaited(Navigator.of(context).maybePop()),
         ),
-        player: controller == null || failure != null
+        player: controller == null || (failure != null && !inPlayerFailure)
             ? null
             : _player(controller),
       ),
     );
   }
 
-  Widget _player(PlaybackController controller) =>
-      // Flutter hands remote media keys to the focused view and never on to the
-      // system session, so the skip keys the player screen leaves unhandled are
-      // applied here with the session's own skip amounts.
-      Focus(
-        canRequestFocus: false,
-        skipTraversal: true,
-        onKeyEvent: (_, event) {
-          if (event is! KeyDownEvent) return KeyEventResult.ignored;
-          final key = event.logicalKey;
-          final position = controller.currentState.position;
-          if (key == LogicalKeyboardKey.mediaFastForward ||
-              key == LogicalKeyboardKey.mediaTrackNext) {
-            unawaited(controller.seek(position + const Duration(seconds: 30)));
-          } else if (key == LogicalKeyboardKey.mediaRewind ||
-              key == LogicalKeyboardKey.mediaTrackPrevious) {
-            final back = position - const Duration(seconds: 10);
-            unawaited(
-              controller.seek(back < Duration.zero ? Duration.zero : back),
-            );
-          } else {
-            return KeyEventResult.ignored;
-          }
-          return KeyEventResult.handled;
-        },
-        child: PlayerScreen(
-          key: const ValueKey<String>('composed-player-screen'),
-          controller: controller,
-          videoSurface: widget.createVideoSurface(),
-          audioOutput: _session.audioOutput,
-          stats: _statsSource(),
-          sourceStatus: _session.snapshot.source,
-          cast: _cast,
-          onAddSubtitleFiles:
-              widget.pickSubtitles ??
-              () => pickSubtitleFiles(strings: AppStrings.of(context)),
-          onSearchSubtitles: widget.onlineSubtitles == null
-              ? null
-              : () => widget.onlineSubtitles!.find(
-                  widget.media,
-                  fileName: _playingFileName(),
-                ),
-          onFetchSubtitle: widget.onlineSubtitles == null
-              ? null
-              : (r) => widget.onlineSubtitles!.fetch(r, widget.media),
-          onKeepDownloading: widget.source.kind == SourceKind.httpUrl
-              ? _keepDownloading
-              : null,
-          onChangeSource: widget.onChangeSource == null
-              ? null
-              : () {
-                  Navigator.of(context).pop();
-                  widget.onChangeSource!();
-                },
-          markers: widget.markers,
-          defaultSubtitleScale: widget.defaultSubtitleScale,
-          setSystemUiMode: widget.setSystemUiMode,
-        ),
-      );
+  Widget _player(PlaybackController controller) => PlayerScreen(
+    key: const ValueKey<String>('composed-player-screen'),
+    controller: controller,
+    videoSurface: widget.createVideoSurface(),
+    backDispatcher: AppShellScope.maybeOf(context),
+    audioOutput: _session.audioOutput,
+    stats: _statsSource(),
+    sourceStatus: _session.snapshot.source,
+    cast: _cast,
+    onRetry: () => unawaited(_retry()),
+    onAddSubtitleFiles:
+        widget.pickSubtitles ??
+        () => pickSubtitleFiles(strings: AppStrings.of(context)),
+    onSearchSubtitles: widget.onlineSubtitles == null
+        ? null
+        : () => widget.onlineSubtitles!.find(
+            widget.media,
+            fileName: _playingFileName(),
+          ),
+    onFetchSubtitle: widget.onlineSubtitles == null
+        ? null
+        : (r) => widget.onlineSubtitles!.fetch(r, widget.media),
+    onKeepDownloading: widget.source.kind == SourceKind.httpUrl
+        ? _keepDownloading
+        : null,
+    onChangeSource: widget.onChangeSource == null
+        ? null
+        : () {
+            Navigator.of(context).pop();
+            widget.onChangeSource!();
+          },
+    markers: widget.markers,
+    defaultSubtitleScale: widget.defaultSubtitleScale,
+    setSystemUiMode: widget.setSystemUiMode,
+  );
 
   /// Keeps the playing HTTP stream downloading after the player closes. Null when it worked (the player is
   /// closing); else the reason it did not.

@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../cache/cache_budget.dart';
 import '../cache/cache_governor.dart';
+import '../cache/fs_native.dart' show FsNative, FsNativeException;
 import '../cache/storage_policy.dart' show isDiskFullErrno;
 import '../server/sparse_source.dart';
 import 'alert_router.dart';
@@ -23,6 +24,17 @@ const int _enomem = 12;
 /// not how much is requested: with the whole file wanted, rarest-first spreads the
 /// bandwidth over the file and the play head waits (bug_history 2026-11-08, F6d).
 const int torrentRequestWindowBytes = 64 * 1024 * 1024;
+
+/// Bounded forward read-ahead cap for sparse sliding torrent disk windows
+/// (`min(diskWindow * 0.75, 256 MiB)`).
+const int torrentMaxForwardWindowBytes = 256 * 1024 * 1024;
+
+/// Trailing back-window cap behind the play head (`min(diskWindow * 0.20, 128 MiB)`).
+const int torrentMaxBackWindowBytes = 128 * 1024 * 1024;
+
+/// Pinned container header / footer byte sizes (MP4 `moov` / MKV `Cues`).
+const int torrentPinnedHeadBytes = 4 * 1024 * 1024;
+const int torrentPinnedTailBytes = 2 * 1024 * 1024;
 
 /// End (exclusive) of the wanted window: [windowPieces] from the first missing
 /// piece at or after [headPiece], never past [budgetEnd]. It slides as pieces
@@ -82,11 +94,35 @@ class TorrentSparseSource implements SparseSource, TransportStatsProvider {
   bool _disposed = false;
   CacheGovernor? _governor;
   AppLogger? _logger;
+  FsNative? _fs;
+  String? _filePath;
+  bool _sparseMarked = false;
+  bool _minimalRamRing = false;
+  int? _pinnedTailFirstPiece;
   // Download-ahead room the cache limit leaves; null without a limit.
   int? _aheadBytes;
   // Ranges whose disk blocks were freed and not written since.
   // First piece not downloaded because it lies beyond the ahead window.
   int _dormantStart = 0;
+
+  @visibleForTesting
+  int? get currentAheadBytes => _aheadBytes;
+
+  @visibleForTesting
+  bool get sparseMarked => _sparseMarked;
+
+  void _ensureSparse() {
+    if (_sparseMarked || inRam) return;
+    final path = _filePath;
+    final fs = _fs;
+    if (path == null || fs == null || !File(path).existsSync()) return;
+    try {
+      fs.setSparse(path);
+      _sparseMarked = true;
+    } on FsNativeException catch (error) {
+      _logger?.debug('setSparse skipped for $path: $error');
+    }
+  }
   // Pieces forgotten by eviction (priority 0 until wanted again).
   final Set<int> _evictedPieces = <int>{};
   // Every byte this torrent has had since it opened, evicted or not: the
@@ -137,6 +173,7 @@ class TorrentSparseSource implements SparseSource, TransportStatsProvider {
     required CacheBudget budget,
     required AppLogger logger,
     required String filePath,
+    int? diskWindow,
     TorrentRam? ram,
     TorrentRam? ramFallback,
     Future<void> Function()? onDiskFull,
@@ -148,17 +185,33 @@ class TorrentSparseSource implements SparseSource, TransportStatsProvider {
     final native = _nativeTorrent;
     if (native == null) return;
     _logger = logger;
+    _fs = budget.fs;
+    _filePath = filePath;
+    _sparseMarked = false;
     _onDiskFull = onDiskFull;
     _onMovedToRam = onMovedToRam;
     _ramFallback = ram ?? ramFallback;
     _criticalPressure = criticalPressure;
     final fs = budget.fs;
+    final effectiveDiskLimit = diskWindow == null
+        ? budget.limit
+        : math.min(budget.limit, diskWindow);
+    final tailPinBytes = ram != null
+        ? 0
+        : math.min(torrentPinnedTailBytes, effectiveDiskLimit ~/ 8);
+    _pinnedTailFirstPiece = tailPinBytes > 0 && totalBytes > tailPinBytes
+        ? mapper.pieceForFileOffset(totalBytes - tailPinBytes)
+        : null;
+    if (ram == null) _ensureSparse();
     // libtorrent creates the file when the metadata arrives.
-    Future<int> measure(String path, {int offset = 0, int? length}) async =>
-        await File(path).exists()
-        ? fs.allocatedBytes(path, offset: offset, length: length)
-        : 0;
+    Future<int> measure(String path, {int offset = 0, int? length}) async {
+      if (!await File(path).exists()) return 0;
+      _ensureSparse();
+      return fs.allocatedBytes(path, offset: offset, length: length);
+    }
+
     _dormantStart = mapper.lastPiece + 1;
+    _minimalRamRing = ram != null && ram.ringBytes <= 4 * mapper.pieceLength;
     _governor = ram != null
         ? CacheGovernor(
             budget: budget,
@@ -184,10 +237,22 @@ class TorrentSparseSource implements SparseSource, TransportStatsProvider {
             allocatedIn: (range) =>
                 measure(filePath, offset: range.start, length: range.length),
             measuredUsed: () => measure(filePath),
-            // Each eviction re-adds the torrent, so it runs in big steps (64 MiB).
+            diskWindow: diskWindow,
+            backWindowBytes: math.min(
+              effectiveDiskLimit ~/ 5,
+              torrentMaxBackWindowBytes,
+            ),
+            maxAheadBytes: math.min(
+              (effectiveDiskLimit * 3) ~/ 4,
+              torrentMaxForwardWindowBytes,
+            ),
+            pinnedHeadBytes: torrentPinnedHeadBytes,
+            pinnedTailBytes: torrentPinnedTailBytes,
+            enforceAllocatedCeiling: true,
+            // Each eviction re-adds the torrent, so it runs in bounded steps.
             evictBatchBytes: math.max(
               mapper.pieceLength,
-              math.min(64 * 1024 * 1024, budget.limit ~/ 8),
+              math.min(64 * 1024 * 1024, effectiveDiskLimit ~/ 8),
             ),
             evict: _evict,
             limitAhead: _limitAhead,
@@ -248,10 +313,15 @@ class TorrentSparseSource implements SparseSource, TransportStatsProvider {
     return held < 0 ? 0 : held;
   }
 
-  // A re-add per eviction: big steps, a quarter of the ring.
-  int _ramBatch(int ring) => math.max(mapper.pieceLength, ring ~/ 4);
-  RamLimits _ramLimits(int ring) =>
-      RamLimits(limit: ring, backWindow: ring ~/ 5);
+  // Minimal 2-4 piece RAM rings release piece-by-piece behind the play head;
+  // larger RAM rings keep a 20% rewind window and batch by a quarter ring.
+  int _ramBatch(int ring) => ring <= 4 * mapper.pieceLength
+      ? mapper.pieceLength
+      : math.max(mapper.pieceLength, ring ~/ 4);
+  RamLimits _ramLimits(int ring) => RamLimits(
+    limit: ring,
+    backWindow: ring <= 4 * mapper.pieceLength ? 0 : ring ~/ 5,
+  );
 
   /// The torrent lives in memory (not just from a disk-full move).
   bool get inRam => _governor?.inRam ?? false;
@@ -267,6 +337,8 @@ class TorrentSparseSource implements SparseSource, TransportStatsProvider {
     final governor = _governor!;
     final ram = _ramFallback!;
     _noteDownloaded();
+    _minimalRamRing = ram.ringBytes <= 4 * mapper.pieceLength;
+    _pinnedTailFirstPiece = null;
     native.moveToRam(ram.ringBytes);
     governor.enterRam(
       ram: _ramLimits(ram.ringBytes),
@@ -315,7 +387,11 @@ class TorrentSparseSource implements SparseSource, TransportStatsProvider {
     }
     if (boundary < _dormantStart) {
       for (var piece = boundary; piece < _dormantStart; piece++) {
-        if (missing(piece) && !_demandedPieces.contains(piece)) {
+        final isPinnedTail =
+            aheadBytes > 0 &&
+            _pinnedTailFirstPiece != null &&
+            piece >= _pinnedTailFirstPiece!;
+        if (missing(piece) && !_demandedPieces.contains(piece) && !isPinnedTail) {
           native.setPiecePriority(piece, 0);
         }
       }
@@ -643,6 +719,7 @@ class TorrentSparseSource implements SparseSource, TransportStatsProvider {
     );
     _changes.add(null);
     if (kind == TorrentAlertKind.pieceFinished) {
+      if (!inRam) _ensureSparse();
       // The window's last piece slides it on at once; poke() may skip it (200 ms throttle).
       if (_windowDone()) {
         _governor?.reevaluate();
@@ -673,8 +750,19 @@ class TorrentSparseSource implements SparseSource, TransportStatsProvider {
             throw StateError('short torrent read: $chunk');
           }
           yield bytes;
+          final previousPiece = mapper.pieceForFileOffset(
+            offset.clamp(0, totalBytes - 1).toInt(),
+          );
           offset = end + 1;
           _governor?.readAt(reader, offset);
+          if (_minimalRamRing &&
+              offset < totalBytes &&
+              mapper.pieceForFileOffset(offset.clamp(0, totalBytes - 1).toInt()) >
+                  previousPiece) {
+            // Minimal 2-4 piece RAM ring: release completed pieces behind the
+            // play head as soon as playback finishes reading them.
+            _governor?.reevaluate();
+          }
         }
       } finally {
         _logger?.debug(

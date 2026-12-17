@@ -81,6 +81,10 @@ class _Origin {
         return '#EXTM3U\n#EXTINF:1,\nhuge0.ts\n#EXTINF:1,\nsmall.ts\n#EXT-X-ENDLIST\n';
       case '/final/dir/pl.m3u8':
         return '#EXTM3U\n#EXTINF:1,\nrel.ts\n#EXT-X-ENDLIST\n';
+      case '/rotating.m3u8':
+        liveReads++;
+        return '#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:$liveReads\n#EXTINF:1,\nl$liveReads.ts\n'
+            '#EXT-X-DISCONTINUITY\n#EXTINF:1,\nl${liveReads + 1}.ts\n';
       case '/live.m3u8':
         liveReads++;
         return '#EXTM3U\n${List.generate(liveReads, (i) => '#EXTINF:1,\nl$i.ts\n').join()}';
@@ -110,6 +114,9 @@ class _Origin {
           await Future<void>.delayed(const Duration(seconds: 4));
           res.contentLength = 10;
           res.add(List.filled(10, 1));
+        } else if (path == '/oversized.m3u8') {
+          res.headers.set('content-encoding', 'gzip');
+          res.add(gzip.encode(List.filled(1024 * 1024 + 1, 32)));
         } else if (path == '/hls/v/key.bin') {
           res.statusCode = HttpStatus.notFound;
         } else {
@@ -272,6 +279,73 @@ void main() {
     expect(_uris(await _lines(handle.playbackUri)), hasLength(1));
     expect(_uris(await _lines(handle.playbackUri)), hasLength(2));
     await handle.dispose();
+  });
+
+  test('HLS rotation expires stale URLs while keeping the overlapping boundary', () async {
+    final handle = await open('/rotating.m3u8');
+    var files = _uris(await _lines(handle.playbackUri));
+    for (var i = 0; i < 6; i++) {
+      final refreshed = await _lines(handle.playbackUri);
+      expect(refreshed, contains('#EXT-X-DISCONTINUITY'));
+      final next = _uris(refreshed);
+      expect(next.first, files.last);
+      expect((await _get(Uri.parse(files.first))).$1, 404);
+      expect((await _get(Uri.parse(next.first))).$2, _Origin.body('/l${i + 2}.ts'));
+      files = next;
+    }
+    await handle.dispose();
+  });
+
+  test('HLS reserves once, then releases with the final reader', () async {
+    final grants = PlaybackLedger();
+    await source.dispose();
+    source = StreamSourceImpl(logger: logger, cacheDir: source.cacheDir, playbackGrants: grants);
+    final first = await open('/live.m3u8');
+    final charged = grants.promisedRam;
+    expect(charged, greaterThan(0));
+    expect(grants.promisedDisk, 0);
+    final second = await open('/live.m3u8');
+    expect(grants.promisedRam, charged);
+    await first.dispose();
+    expect(grants.promisedRam, charged);
+    await second.dispose();
+    expect(grants.promisedRam, 0);
+  });
+
+  test('HLS refuses a compressed playlist over the decoded limit', () async {
+    final handle = await open('/oversized.m3u8');
+    expect((await _get(handle.playbackUri)).$1, 502);
+    await handle.dispose();
+  });
+
+  test('HLS refuses measured exhaustion before the first request', () async {
+    final grants = PlaybackLedger();
+    await source.dispose();
+    source = StreamSourceImpl(
+      logger: logger,
+      cacheDir: source.cacheDir,
+      playbackGrants: grants,
+      residentBytes: () => 1 << 60,
+    );
+    await expectLater(open('/live.m3u8'), throwsA(isA<TransportFailure>()));
+    expect(grants.promisedRam, 0);
+    expect(origin.paths, isEmpty);
+  });
+
+  test('HLS keeps RAM charged while an active segment finishes', () async {
+    final grants = PlaybackLedger()..reportPressure();
+    await source.dispose();
+    source = StreamSourceImpl(logger: logger, cacheDir: source.cacheDir, playbackGrants: grants);
+    final handle = await open('/huge.m3u8');
+    final files = _uris(await _lines(handle.playbackUri));
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+    final response = await (await client.getUrl(Uri.parse(files.first))).close();
+    await handle.dispose();
+    expect(grants.promisedRam, inInclusiveRange(HlsProxy.minimumRam, 36 * 1024 * 1024));
+    expect(await response.fold<int>(0, (n, chunk) => n + chunk.length), 128 * 1024 * 1024);
+    await source.dispose();
+    expect(grants.promisedRam, 0);
   });
 
   test('a failing key answers 502 and its URL is never logged', () async {

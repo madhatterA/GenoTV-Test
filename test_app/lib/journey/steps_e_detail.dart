@@ -9,6 +9,48 @@ JourneyStep _s(String id, String title, String action, String expect,
 
 Future<int> _likedCount(JourneyContext c) async => (await c.app.favouritesRepository.all()).length;
 
+/// Waits until `detail-section-cast` has finished loading and rendered a valid
+/// `cast-member-<id>` card (scrolling down if the shelf starts below the fold).
+Future<String> waitForCastMember(
+  JourneyContext c, {
+  double timeout = 12,
+}) async {
+  final numericCast = RegExp(r'^cast-member-\d+$');
+  final anyCast = RegExp(r'^cast-member-.+$');
+  String? pick() {
+    if (!c.d.exists(k('detail-section-cast'))) return null;
+    final keys = c.d.keysWithPrefix('cast-member-');
+    for (final key in keys) {
+      if (numericCast.hasMatch(key)) return key;
+    }
+    for (final key in keys) {
+      if (anyCast.hasMatch(key)) return key;
+    }
+    return null;
+  }
+
+  final sw = Stopwatch()..start();
+  var scrolls = 0;
+  while (sw.elapsedMilliseconds < timeout * 1000) {
+    final hit = pick();
+    if (hit != null) {
+      await c.d.ensureVisible(k(hit));
+      return hit;
+    }
+    if (!c.d.exists(k('detail-section-cast')) &&
+        scrolls < 4 &&
+        sw.elapsedMilliseconds >= (scrolls + 1) * 1500) {
+      scrolls++;
+      await c.d.scroll(Dir.down, ticks: 6);
+    }
+    await c.pause(200);
+  }
+  if (!c.d.exists(k('detail-section-cast'))) {
+    throw StepFail('no detail-section-cast rendered within ${timeout}s');
+  }
+  throw StepFail('no cast members listed');
+}
+
 StepList stepsE() => [
   _s('E1', 'Open a movie from Home', 'tap the first poster of Trending Movies',
       'title, poster, overview, buttons within 2 s', (c) async {
@@ -108,10 +150,8 @@ StepList stepsE() => [
   _s('E5', 'Cast person page', 'tap the first cast member',
       'person page with photo and credits', (c) async {
     await c.openHomeTitle();
-    await c.pause(2500);
-    final cast = c.d.keysWithPrefix('cast-member-');
-    if (cast.isEmpty) throw StepFail('no cast members listed');
-    await c.d.activate(k(cast.first));
+    final castKey = await waitForCastMember(c);
+    await c.d.activate(k(castKey));
     await c.waitFor(k('person-detail-page'), timeout: 8);
     final p = c.d.exists(k('person-portrait'));
     await c.d.back();

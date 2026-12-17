@@ -181,4 +181,111 @@ void main() {
       matchesGoldenFile('goldens/genres_icon.png'),
     );
   });
+
+  group('N09 AppShell PopupRoute guard', () {
+    for (final mode in const <({String name, Size size, bool tv})>[
+      (name: 'wide desktop', size: Size(1400, 900), tv: false),
+      (name: 'narrow desktop', size: Size(800, 600), tv: false),
+      (name: 'tv', size: Size(1280, 720), tv: true),
+    ]) {
+      testWidgets(
+        '${mode.name}: directional and menu keys stay inside open showAppDialog',
+        (tester) async {
+          await setLogicalSize(tester, mode.size);
+          final shellKey = GlobalKey<AppShellState>();
+          await tester.pumpWidget(
+            MaterialApp(
+              localizationsDelegates: const [AppStrings.delegate],
+              theme: AppTheme.dark(tv: mode.tv),
+              home: AdaptiveBehavior(
+                capabilities: mode.tv
+                    ? const PlatformCapabilities.directionalPad()
+                    : const PlatformCapabilities(),
+                child: AppShell(
+                  key: shellKey,
+                  activeId: 'home',
+                  destinations: [
+                    AppDestination(
+                      id: 'home',
+                      label: 'Home',
+                      icon: Icons.home_filled,
+                      builder: (context) => Scaffold(
+                        body: Center(
+                          child: ElevatedButton(
+                            key: const ValueKey<String>('open-dialog'),
+                            autofocus: true,
+                            onPressed: () => showAppChoiceDialog<String>(
+                              context: context,
+                              title: 'Pick one',
+                              options: const {'a': 'Option A', 'b': 'Option B'},
+                              current: 'a',
+                            ),
+                            child: const Text('Open dialog'),
+                          ),
+                        ),
+                      ),
+                    ),
+                    AppDestination(
+                      id: 'movies',
+                      label: 'Movies',
+                      icon: Icons.movie,
+                      builder: (_) => const SizedBox.shrink(),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          await tester.tap(find.byKey(const ValueKey<String>('open-dialog')));
+          await tester.pumpAndSettle();
+          expect(find.text('Option A'), findsOneWidget);
+
+          for (final key in const <LogicalKeyboardKey>[
+            LogicalKeyboardKey.arrowLeft,
+            LogicalKeyboardKey.arrowRight,
+            LogicalKeyboardKey.arrowUp,
+            LogicalKeyboardKey.arrowDown,
+            LogicalKeyboardKey.keyM,
+            LogicalKeyboardKey.contextMenu,
+          ]) {
+            await tester.sendKeyEvent(key);
+            await tester.pump();
+            expect(shellKey.currentState!.menuOpen, isFalse);
+            final focused = FocusManager.instance.primaryFocus;
+            expect(
+              focused?.context?.findAncestorStateOfType<DesktopSidebarState>(),
+              isNull,
+              reason: '$key must not escape dialog into DesktopSidebar',
+            );
+            expect(
+              focused?.debugLabel,
+              isNot('menu-pill'),
+              reason: '$key must not escape dialog into menu-pill',
+            );
+            expect(
+              focused?.debugLabel,
+              isNot('shell-edge-catcher'),
+              reason: '$key must not hit shell-edge-catcher while dialog open',
+            );
+          }
+
+          if (mode.tv) {
+            final edgeCatcher = tester
+                .widgetList<Focus>(find.byType(Focus))
+                .firstWhere(
+                  (f) => f.focusNode?.debugLabel == 'shell-edge-catcher',
+                );
+            expect(edgeCatcher.focusNode!.canRequestFocus, isFalse);
+          }
+
+          // Escape dismisses the dialog cleanly.
+          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+          await tester.pumpAndSettle();
+          expect(find.text('Option A'), findsNothing);
+        },
+      );
+    }
+  });
 }

@@ -13,9 +13,11 @@ import 'package:phosphor_flutter/phosphor_flutter.dart';
 
 import '../components/focus_button.dart';
 import '../components/orb_loader.dart';
+import '../focus/focusable_action.dart';
 import '../theme/rivulet_tokens.dart';
 import 'info_insights_panels.dart';
 import 'panel_row.dart';
+import 'player_panel_host.dart';
 import 'track_panel.dart';
 import 'player_state_views.dart';
 
@@ -87,7 +89,7 @@ class UiSubtitleSearch {
   final List<String> notSignedIn;
 }
 
-class SubtitleSourcesPanel extends StatelessWidget {
+class SubtitleSourcesPanel extends StatefulWidget {
   const SubtitleSourcesPanel({
     required this.sources,
     required this.onBack,
@@ -97,27 +99,66 @@ class SubtitleSourcesPanel extends StatelessWidget {
   final VoidCallback onBack;
 
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      FocusButton(
-        key: const ValueKey('subtitle-sources-back'),
-        variant: FocusButtonVariant.row,
-        label: AppStrings.of(context).player_backToSubtitles,
-        onActivate: onBack,
-      ),
-      Expanded(
-        child: ListView(
-          children: [
-            if (sources.isEmpty)
-              AppText(AppStrings.of(context).player_noSubtitleSources)
-            else
-              for (final source in sources) AppText(source.name),
-          ],
+  State<SubtitleSourcesPanel> createState() => _SubtitleSourcesPanelState();
+}
+
+class _SubtitleSourcesPanelState extends State<SubtitleSourcesPanel> {
+  final FocusNode _backNode = FocusNode(debugLabel: 'subtitle-sources-back');
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _backNode.context != null && _backNode.canRequestFocus) {
+        _backNode.requestFocus();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _backNode.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = RivuletTokens.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        FocusButton(
+          key: const ValueKey('subtitle-sources-back'),
+          focusNode: _backNode,
+          autofocus: true,
+          variant: FocusButtonVariant.row,
+          label: AppStrings.of(context).player_backToSubtitles,
+          onActivate: widget.onBack,
         ),
-      ),
-    ],
-  );
+        Expanded(
+          child: ListView(
+            children: [
+              if (widget.sources.isEmpty)
+                AppText(AppStrings.of(context).player_noSubtitleSources)
+              else
+                for (final source in widget.sources)
+                  PanelRow(
+                    key: ValueKey('subtitle-source-${source.name}'),
+                    tokens: tokens,
+                    compact: true,
+                    selected: false,
+                    onTap: () {},
+                    child: AppText(
+                      source.name,
+                      style: tokens.typeStyles.panelRow.copyWith(fontSize: 16),
+                    ),
+                  ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
 }
 
 /// The message for an online-subtitle failure (en + fa); anything that is not
@@ -150,11 +191,28 @@ class OnlineSubtitlesPanel extends StatefulWidget {
 }
 
 class _OnlineSubtitlesPanelState extends State<OnlineSubtitlesPanel> {
+  final FocusNode _backNode = FocusNode(debugLabel: 'online-subtitles-back');
   late final Future<UiSubtitleSearch> _search = widget.search();
   bool _busy = false;
   String? _failure;
 
   static const _names = {'fa': 'فارسی', 'en': 'English'};
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _backNode.context != null && _backNode.canRequestFocus) {
+        _backNode.requestFocus();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _backNode.dispose();
+    super.dispose();
+  }
 
   Future<void> _pick(UiSubtitleResult result) async {
     if (_busy) return;
@@ -186,6 +244,8 @@ class _OnlineSubtitlesPanelState extends State<OnlineSubtitlesPanel> {
       children: [
         FocusButton(
           key: const ValueKey('subtitle-sources-back'),
+          focusNode: _backNode,
+          autofocus: true,
           variant: FocusButtonVariant.row,
           label: strings.player_backToSubtitles,
           onActivate: widget.onBack,
@@ -271,12 +331,64 @@ class PlayerBoxOptions extends StatefulWidget {
 class _PlayerBoxOptionsState extends State<PlayerBoxOptions> {
   String _section = 'Subtitles';
   final TextEditingController _subtitleUri = TextEditingController();
+  final FocusNode _subtitlesTabNode = FocusNode(
+    debugLabel: 'options-section-Subtitles',
+  );
+  final FocusNode _downloadSubtitlesNode = FocusNode(
+    debugLabel: 'download-subtitles',
+  );
+  PlayerPanelHostState? _host;
   String? _failure;
   bool _busy = false;
   bool _sourcesOpen = false;
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted &&
+          _subtitlesTabNode.context != null &&
+          _subtitlesTabNode.canRequestFocus) {
+        _subtitlesTabNode.requestFocus();
+      }
+    });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final host = context.findAncestorStateOfType<PlayerPanelHostState>();
+    if (_host != host) {
+      _host?.setBackInterceptor(null);
+      _host = host;
+      _host?.setBackInterceptor(_handleNestedBack);
+    }
+  }
+
+  bool _handleNestedBack() {
+    if (_section == 'Subtitles' && _sourcesOpen) {
+      _closeSources();
+      return true;
+    }
+    return false;
+  }
+
+  void _closeSources() {
+    setState(() => _sourcesOpen = false);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted &&
+          _downloadSubtitlesNode.context != null &&
+          _downloadSubtitlesNode.canRequestFocus) {
+        _downloadSubtitlesNode.requestFocus();
+      }
+    });
+  }
+
+  @override
   void dispose() {
+    _host?.setBackInterceptor(null);
+    _subtitlesTabNode.dispose();
+    _downloadSubtitlesNode.dispose();
     _subtitleUri.dispose();
     super.dispose();
   }
@@ -317,10 +429,17 @@ class _PlayerBoxOptionsState extends State<PlayerBoxOptions> {
     }
   }
 
-  Widget _choice(String key, String label, bool selected, VoidCallback action) {
+  Widget _choice(
+    String key,
+    String label,
+    bool selected,
+    VoidCallback action, {
+    FocusNode? focusNode,
+  }) {
     final tokens = RivuletTokens.of(context);
     return PanelRow(
       key: ValueKey(key),
+      focusNode: focusNode,
       tokens: tokens,
       compact: true,
       selected: selected,
@@ -386,25 +505,29 @@ class _PlayerBoxOptionsState extends State<PlayerBoxOptions> {
             ),
           ),
         ),
-        IconButton(
-          key: ValueKey('$prefix-minus'),
-          tooltip: subtitle
-              ? AppStrings.of(context).player_decreaseSubtitleDelay
-              : AppStrings.of(context).player_decreaseAudioDelay,
-          onPressed: _busy || value <= -limit
-              ? null
-              : () => change(value - step),
-          icon: const Icon(PhosphorIconsRegular.minus),
+        FocusRing(
+          child: IconButton(
+            key: ValueKey('$prefix-minus'),
+            tooltip: subtitle
+                ? AppStrings.of(context).player_decreaseSubtitleDelay
+                : AppStrings.of(context).player_decreaseAudioDelay,
+            onPressed: _busy || value <= -limit
+                ? null
+                : () => change(value - step),
+            icon: const Icon(PhosphorIconsRegular.minus),
+          ),
         ),
-        IconButton(
-          key: ValueKey('$prefix-plus'),
-          tooltip: subtitle
-              ? AppStrings.of(context).player_increaseSubtitleDelay
-              : AppStrings.of(context).player_increaseAudioDelay,
-          onPressed: _busy || value >= limit
-              ? null
-              : () => change(value + step),
-          icon: const Icon(PhosphorIconsRegular.plus),
+        FocusRing(
+          child: IconButton(
+            key: ValueKey('$prefix-plus'),
+            tooltip: subtitle
+                ? AppStrings.of(context).player_increaseSubtitleDelay
+                : AppStrings.of(context).player_increaseAudioDelay,
+            onPressed: _busy || value >= limit
+                ? null
+                : () => change(value + step),
+            icon: const Icon(PhosphorIconsRegular.plus),
+          ),
         ),
         _choice(
           '$prefix-reset',
@@ -455,6 +578,7 @@ class _PlayerBoxOptionsState extends State<PlayerBoxOptions> {
         AppStrings.of(context).player_downloadSubtitles,
         false,
         () => setState(() => _sourcesOpen = true),
+        focusNode: _downloadSubtitlesNode,
       ),
       TvTextEntry(
         builder: (_, tvReadOnly) => TextField(
@@ -500,15 +624,17 @@ class _PlayerBoxOptionsState extends State<PlayerBoxOptions> {
             Expanded(child: AppText(AppStrings.of(context).player_fillScreen)),
             Semantics(
               label: AppStrings.of(context).player_fillScreen,
-              child: Switch(
-                key: const ValueKey('fill-screen'),
-                value: values.fill,
-                onChanged: _busy
-                    ? null
-                    : (fill) => _apply(
-                        () => widget.controller.setFillScreen(fill),
-                        (current) => current.copyWith(fill: fill),
-                      ),
+              child: FocusRing(
+                child: Switch(
+                  key: const ValueKey('fill-screen'),
+                  value: values.fill,
+                  onChanged: _busy
+                      ? null
+                      : (fill) => _apply(
+                          () => widget.controller.setFillScreen(fill),
+                          (current) => current.copyWith(fill: fill),
+                        ),
+                ),
               ),
             ),
           ],
@@ -541,6 +667,8 @@ class _PlayerBoxOptionsState extends State<PlayerBoxOptions> {
                       selected: _section == section,
                       child: PanelRow(
                         key: ValueKey('options-section-$section'),
+                        focusNode:
+                            section == 'Subtitles' ? _subtitlesTabNode : null,
                         tokens: tokens,
                         compact: true,
                         selected: _section == section,
@@ -592,13 +720,13 @@ class _PlayerBoxOptionsState extends State<PlayerBoxOptions> {
                       files,
                       strings,
                     );
-                    if (mounted) setState(() => _sourcesOpen = false);
+                    if (mounted) _closeSources();
                   },
-                  onBack: () => setState(() => _sourcesOpen = false),
+                  onBack: _closeSources,
                 ),
               'Subtitles' when _sourcesOpen => SubtitleSourcesPanel(
                 sources: widget.subtitleSources,
-                onBack: () => setState(() => _sourcesOpen = false),
+                onBack: _closeSources,
               ),
               'Subtitles' || 'Audio' => ListView(
                 key: ValueKey('options-list-$_section'),

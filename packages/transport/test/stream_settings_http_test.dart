@@ -328,13 +328,19 @@ void main() {
     final source = StreamSourceImpl(logger: QuietLogger(), cacheDir: cache);
     addTearDown(source.dispose);
     try {
-      final handle = await source.open(
-        _spec(origin.uri),
-        options: const TransportOptions(proxy: 'socks5://127.0.0.1:1080'),
+      await expectLater(
+        source.open(
+          _spec(origin.uri),
+          options: const TransportOptions(proxy: 'socks5://127.0.0.1:1080'),
+        ),
+        throwsA(
+          isA<TransportFailure>().having(
+            (e) => e.code,
+            'code',
+            'transport.http.unreachable',
+          ),
+        ),
       );
-      expect(handle.status, isNotNull);
-      final status = await handle.status.first;
-      expect(status.failure, isA<TransportFailure>());
       expect(origin.requests, isEmpty);
     } finally {
       await source.dispose();

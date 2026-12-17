@@ -1,7 +1,10 @@
+import 'package:contracts/fakes.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ui/ui.dart';
+
+import 'support/surface_size.dart';
 
 void main() {
   testWidgets('countdown pauses, resumes, and plays next once', (tester) async {
@@ -184,4 +187,87 @@ void main() {
     expect(plays, 1);
     expect(reveals, 1);
   });
+
+  testWidgets(
+    'N06: PostVideoOverlay mounted inside PlayerScreen immediately steals focus from video surface; error falls back to Retry; Space/MediaPlayPause & Back keys work',
+    (tester) async {
+      await setLogicalSize(tester, const Size(1280, 720));
+      final controller = FakePlaybackController()
+        ..setDuration(const Duration(seconds: 10))
+        ..advanceTo(const Duration(seconds: 5));
+      await controller.play();
+      addTearDown(controller.dispose);
+      var playedNext = 0;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: const [AppStrings.delegate],
+          theme: AppTheme.dark(tv: false),
+          home: PlayerScreen(
+            controller: controller,
+            videoSurface: const FakeVideoSurface(),
+            formFactor: FormFactor.desktop,
+            setSystemUiMode: (_) async {},
+            nextTitle: 'Episode 2',
+            onPlayNext: () => playedNext++,
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'player-surface');
+
+      // Playback finishes -> PostVideoOverlay mounts and immediately grabs focus!
+      controller.advanceTo(const Duration(seconds: 10));
+      await tester.pump();
+      await tester.pump();
+      expect(
+        FocusManager.instance.primaryFocus?.debugLabel,
+        'post-video-play-next',
+      );
+
+      // Space pauses countdown while Play Next holds focus.
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await tester.pump(const Duration(seconds: 12));
+      expect(playedNext, 0);
+
+      // gameButtonB cancels countdown (1st press), then dismisses after 300ms guard (2nd press).
+      await tester.sendKeyEvent(LogicalKeyboardKey.gameButtonB);
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.byType(PostVideoOverlay), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.gameButtonB);
+      await tester.pump();
+      expect(find.byType(PostVideoOverlay), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'N06: PostVideoOverlay focuses Retry on error and Dismiss when loading without Retry',
+    (tester) async {
+      await setLogicalSize(tester, const Size(1280, 720));
+      Widget build({bool loading = false, String? error}) => MaterialApp(
+        localizationsDelegates: const [AppStrings.delegate],
+        theme: AppTheme.dark(tv: true),
+        home: PostVideoOverlay(
+          nextTitle: 'Episode 2',
+          isLoading: loading,
+          errorMessage: error,
+          onRetry: () {},
+          onPlayNext: () {},
+          onDismiss: () {},
+        ),
+      );
+      await tester.pumpWidget(build(loading: true));
+      await tester.pump();
+      expect(
+        FocusManager.instance.primaryFocus?.debugLabel,
+        'post-video-dismiss',
+      );
+      await tester.pumpWidget(build(error: 'Could not load next episode'));
+      await tester.pump();
+      expect(
+        FocusManager.instance.primaryFocus?.debugLabel,
+        'post-video-retry',
+      );
+    },
+  );
 }

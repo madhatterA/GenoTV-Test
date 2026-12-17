@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:contracts/contracts.dart' hide PlatformCapabilities;
 import 'package:contracts/fakes.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -178,9 +179,12 @@ void main() {
     await tester.binding.handlePopRoute();
     await tester.pump();
     expect(exits, 0);
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 350)),
-    );
+    // Fake-clock-safe 300ms Back debounce: 200ms still blocks, 350ms allows exit.
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    expect(exits, 0);
+    await tester.pump(const Duration(milliseconds: 150));
     await tester.binding.handlePopRoute();
     await tester.pump(const Duration(seconds: 1));
     expect(exits, 1);
@@ -251,4 +255,172 @@ void main() {
     expect(controller.recordedSeeks, isEmpty);
     await teardown(tester);
   });
+
+  testWidgets(
+    'N04: TV 1st Down from hidden HUD immediately focuses Play/Pause even while Skip Intro is visible',
+    (tester) async {
+      await setLogicalSize(tester, const Size(1920, 1080));
+      controller = FakePlaybackController()
+        ..setDuration(const Duration(minutes: 5))
+        ..advanceTo(const Duration(seconds: 15));
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: const [AppStrings.delegate],
+          theme: AppTheme.dark(tv: true),
+          home: AdaptiveBehavior(
+            capabilities: const PlatformCapabilities.directionalPad(),
+            child: TvScale(
+              child: PlayerScreen(
+                controller: controller,
+                videoSurface: _Surface(),
+                setSystemUiMode: (_) async {},
+                markers: const <UiMarker>[
+                  UiMarker(
+                    id: 'intro',
+                    kind: UiMarkerKind.intro,
+                    start: Duration(seconds: 5),
+                    end: Duration(seconds: 60),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await controller.play();
+      await tester.pump();
+      await tester.pump();
+      // Hide controls via auto-hide.
+      await tester.pump(const Duration(seconds: 6));
+      expect(_primary?.debugLabel, 'player-surface');
+      expect(find.byType(SkipMarkerButton), findsOneWidget);
+
+      // Single Down press reveals HUD and immediately focuses Play/Pause (not Skip Intro).
+      await key(tester, LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      expect(_primary?.debugLabel, 'player-play-pause');
+      await teardown(tester);
+    },
+  );
+
+  testWidgets(
+    'N02: duplicate Back within 200ms after closing a panel never cascades to hide HUD or exit',
+    (tester) async {
+      await pumpPlayer(tester, hideControls: false);
+      await tester.tap(find.byKey(const ValueKey('player-box-subtitles')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('player-overlay')), findsOneWidget);
+
+      // First Back closes panel; duplicate Back 150ms later is absorbed.
+      await tester.sendKeyEvent(LogicalKeyboardKey.gameButtonB);
+      await tester.pump(const Duration(milliseconds: 150));
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('player-overlay')), findsNothing);
+      expect(exits, 0);
+      expect(_primary?.debugLabel, isNot('player-surface'));
+      await teardown(tester);
+    },
+  );
+
+  testWidgets(
+    'N03: TV KeyRepeatEvent hold on scrubber accelerates, pauses auto-hide, and Back cancels pending seek',
+    (tester) async {
+      await pumpPlayer(tester, hideControls: false);
+      // Focus the seek bar directly and hold Right via KeyRepeatEvent.
+      final scrubber = FocusManager.instance.rootScope.descendants.firstWhere(
+        (n) => n.debugLabel == tvSeekBarLabel,
+      );
+      scrubber.requestFocus();
+      await tester.pump();
+      expect(isTvSeekBar(_primary), isTrue);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      await tester.sendKeyRepeatEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      await tester.sendKeyRepeatEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      // Readout is visible during remote scrubbing!
+      expect(
+        find.byKey(const ValueKey<String>('rail-scrub-timecode')),
+        findsOneWidget,
+      );
+      // Back cancels scrub and cancels the 0.7s commit timer cleanly.
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowRight);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump(const Duration(seconds: 2));
+      expect(controller.recordedSeeks, isEmpty);
+      expect(
+        find.byKey(const ValueKey<String>('rail-scrub-timecode')),
+        findsNothing,
+      );
+      await teardown(tester);
+    },
+  );
+
+  testWidgets(
+    'N05: Siri swipe during ChromeMode.error is ignored without clobbering Error overlay or seeking',
+    (tester) async {
+      await pumpPlayer(tester);
+      controller.failWith(
+        PlaybackFailure.openFailed(cause: StateError('stream lost')),
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey<String>('player-error-overlay')),
+        findsOneWidget,
+      );
+
+      touches.add(const SiriTouch('started', 0, 0));
+      await tester.pump();
+      touches.add(const SiriTouch('move', 0.4, 0));
+      await tester.pump();
+      touches.add(const SiriTouch('ended', 0.4, 0));
+      await tester.pump();
+
+      expect(
+        find.byKey(const ValueKey<String>('player-error-overlay')),
+        findsOneWidget,
+      );
+      expect(controller.recordedSeeks, isEmpty);
+      await teardown(tester);
+    },
+  );
+
+  testWidgets(
+    'N05: Android TV (no touch surface) hidden-HUD Select & gameButtonA toggle play/pause and reveal HUD',
+    (tester) async {
+      await setLogicalSize(tester, const Size(1280, 720));
+      controller = FakePlaybackController()
+        ..setDuration(const Duration(minutes: 5))
+        ..advanceTo(const Duration(seconds: 30));
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: const [AppStrings.delegate],
+          theme: AppTheme.dark(tv: true),
+          home: AdaptiveBehavior(
+            capabilities: const PlatformCapabilities.directionalPad(),
+            child: PlayerScreen(
+              controller: controller,
+              videoSurface: _Surface(),
+              setSystemUiMode: (_) async {},
+            ),
+          ),
+        ),
+      );
+      await controller.play();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 6)); // auto-hide
+      expect(_primary?.debugLabel, 'player-surface');
+      expect(controller.currentState.isPlaying, isTrue);
+
+      await key(tester, LogicalKeyboardKey.gameButtonA);
+      expect(controller.currentState.isPlaying, isFalse);
+      await key(tester, LogicalKeyboardKey.numpadEnter);
+      expect(controller.currentState.isPlaying, isTrue);
+      await teardown(tester);
+    },
+  );
 }

@@ -3,7 +3,7 @@
 The real GenoTV app (same `AppComposition`, same screens, by path dependency on `../app`)
 plus an automated "user journey" test suite. Every product change lands in both apps
 because `test_app` contains no product code. Display name "GenoTV Test", bundle id
-`com.genotv.videoplayer.test` (own data folder, so the real app's settings and
+`com.genotv.videoPlayer.test` (own data folder, so the real app's settings and
 sign-ins are never touched).
 
 ## In-app Test page (no computer needed)

@@ -10,7 +10,6 @@ void main() {
     final provider = TorrentSearchProvider(
       searches: [
         KnabenSearch(http: http).search,
-        TorrentGalaxySearch(http: http, logger: logger).search,
       ],
       logger: logger,
     );

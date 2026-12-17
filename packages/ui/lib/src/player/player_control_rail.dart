@@ -147,6 +147,11 @@ class PlayerControlRail extends StatefulWidget {
     this.onScrubUpdate,
     this.onScrubEnd,
     this.previewPosition,
+    this.isExternalScrubbing = false,
+    this.formFactor,
+    this.scrubberFocusNode,
+    this.onScrubberKeyEvent,
+    this.onScrubberFocusChange,
     super.key,
   });
 
@@ -221,6 +226,12 @@ class PlayerControlRail extends StatefulWidget {
   final ValueChanged<Duration>? onScrubUpdate;
   final ValueChanged<Duration>? onScrubEnd;
   final Duration? previewPosition;
+  final bool isExternalScrubbing;
+  final FormFactor? formFactor;
+  final FocusNode? scrubberFocusNode;
+  final KeyEventResult Function(FocusNode node, KeyEvent event)?
+  onScrubberKeyEvent;
+  final ValueChanged<bool>? onScrubberFocusChange;
 
   @override
   State<PlayerControlRail> createState() => PlayerControlRailState();
@@ -327,6 +338,11 @@ class PlayerControlRailState extends State<PlayerControlRail> {
       onScrubUpdate: widget.onScrubUpdate,
       onScrubEnd: widget.onScrubEnd,
       previewPosition: widget.previewPosition,
+      isExternalScrubbing: widget.isExternalScrubbing,
+      formFactor: widget.formFactor,
+      focusNode: widget.scrubberFocusNode,
+      onKeyEvent: widget.onScrubberKeyEvent,
+      onFocusChange: widget.onScrubberFocusChange,
     );
 
     final buttons = Row(
@@ -521,7 +537,7 @@ bool isTvSeekBar(FocusNode? node) => switch (node?.context?.widget) {
   _ => false,
 };
 
-class PlayerProgressRow extends StatelessWidget {
+class PlayerProgressRow extends StatefulWidget {
   const PlayerProgressRow({
     required this.controller,
     required this.state,
@@ -534,6 +550,11 @@ class PlayerProgressRow extends StatelessWidget {
     this.onScrubUpdate,
     this.onScrubEnd,
     this.previewPosition,
+    this.isExternalScrubbing = false,
+    this.formFactor,
+    this.focusNode,
+    this.onKeyEvent,
+    this.onFocusChange,
     super.key,
   });
 
@@ -548,44 +569,133 @@ class PlayerProgressRow extends StatelessWidget {
   final ValueChanged<Duration>? onScrubUpdate;
   final ValueChanged<Duration>? onScrubEnd;
   final Duration? previewPosition;
+  final bool isExternalScrubbing;
+  final FormFactor? formFactor;
+  final FocusNode? focusNode;
+  final KeyEventResult Function(FocusNode node, KeyEvent event)? onKeyEvent;
+  final ValueChanged<bool>? onFocusChange;
+
+  @override
+  State<PlayerProgressRow> createState() => _PlayerProgressRowState();
+}
+
+class _PlayerProgressRowState extends State<PlayerProgressRow> {
+  FocusNode? _ownedNode;
+  bool _focused = false;
+
+  FocusNode get _node =>
+      widget.focusNode ?? (_ownedNode ??= FocusNode(debugLabel: tvSeekBarLabel));
+
+  @override
+  void dispose() {
+    _ownedNode?.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final state = LivePlaybackState.of(context, this.state);
-    final progress = ProgressRail(
-      position: previewPosition ?? state.position,
-      duration: state.duration,
-      bufferedAhead: bufferedAheadFromSource(
-        position: state.position,
-        duration: state.duration,
-        status: SourceBufferScope.of(context),
-        engineAhead: state.bufferedAhead,
-        buffering: state.isBuffering,
+    final ff = widget.formFactor ?? AdaptiveBehavior.formFactorOf(context);
+    final supportsFocus = ff == FormFactor.tv || ff == FormFactor.desktop;
+    final focusable = supportsFocus && widget.state.duration > Duration.zero;
+    final progress = _LiveProgressRail(
+      state: widget.state,
+      compact: widget.compact,
+      elapsedUnderPlayhead: widget.elapsedUnderPlayhead,
+      fontSize: widget.fontSize,
+      markers: widget.markers,
+      thumbnail: widget.thumbnail,
+      onScrubStart: widget.onScrubStart,
+      onScrubUpdate: widget.onScrubUpdate,
+      onScrubEnd: widget.onScrubEnd ?? widget.controller.seek,
+      previewPosition: widget.previewPosition,
+      isExternalScrubbing: widget.isExternalScrubbing,
+      formFactor: ff,
+      focusEmphasis: _focused,
+    );
+    if (!supportsFocus) {
+      return progress;
+    }
+    return FocusRing(
+      child: Focus(
+        focusNode: _node,
+        debugLabel: tvSeekBarLabel,
+        canRequestFocus: focusable,
+        skipTraversal: !focusable,
+        onFocusChange: (focused) {
+          if (_focused != focused) setState(() => _focused = focused);
+          widget.onFocusChange?.call(focused);
+        },
+        onKeyEvent: widget.onKeyEvent,
+        child: progress,
       ),
-      chapters: state.chapters
+    );
+  }
+}
+
+class _LiveProgressRail extends StatelessWidget {
+  const _LiveProgressRail({
+    required this.state,
+    required this.compact,
+    required this.elapsedUnderPlayhead,
+    required this.fontSize,
+    required this.markers,
+    required this.thumbnail,
+    required this.onScrubStart,
+    required this.onScrubUpdate,
+    required this.onScrubEnd,
+    required this.previewPosition,
+    required this.isExternalScrubbing,
+    required this.formFactor,
+    required this.focusEmphasis,
+  });
+
+  final PlaybackState state;
+  final bool compact;
+  final bool elapsedUnderPlayhead;
+  final double? fontSize;
+  final List<ProgressMarker> markers;
+  final ImageProvider? thumbnail;
+  final VoidCallback? onScrubStart;
+  final ValueChanged<Duration>? onScrubUpdate;
+  final ValueChanged<Duration> onScrubEnd;
+  final Duration? previewPosition;
+  final bool isExternalScrubbing;
+  final FormFactor formFactor;
+  final bool focusEmphasis;
+
+  @override
+  Widget build(BuildContext context) {
+    final live = LivePlaybackState.of(context, state);
+    return ProgressRail(
+      position: live.position,
+      previewPosition: previewPosition,
+      isExternalScrubbing: isExternalScrubbing,
+      duration: live.duration,
+      bufferedAhead: bufferedAheadFromSource(
+        position: live.position,
+        duration: live.duration,
+        status: SourceBufferScope.of(context),
+        engineAhead: live.bufferedAhead,
+        buffering: live.isBuffering,
+      ),
+      chapters: live.chapters
           .map(
             (chapter) =>
                 ProgressChapter(start: chapter.start, name: chapter.title),
           )
           .toList(),
       markers: markers,
-      isPaused: !state.isPlaying,
-      isSkeleton: state.duration <= Duration.zero,
+      isPaused: !live.isPlaying,
+      isSkeleton: live.duration <= Duration.zero,
+      focusEmphasis: focusEmphasis,
       thumbnail: thumbnail,
       onScrubStart: onScrubStart,
       onScrubUpdate: onScrubUpdate,
-      onScrubEnd: onScrubEnd ?? controller.seek,
+      onScrubEnd: onScrubEnd,
       playerChrome: true,
-      hoverPreview:
-          AdaptiveBehavior.formFactorOf(context) == FormFactor.desktop,
+      hoverPreview: formFactor == FormFactor.desktop,
       elapsedUnderPlayhead: elapsedUnderPlayhead,
       labelSize: fontSize ?? (compact ? 12 : 20),
-    );
-    if (!(AdaptiveBehavior.formFactorOf(context) == FormFactor.tv)) {
-      return progress;
-    }
-    return FocusRing(
-      child: Focus(debugLabel: tvSeekBarLabel, child: progress),
     );
   }
 }

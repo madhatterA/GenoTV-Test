@@ -227,8 +227,39 @@ String settingLabel(SettingDef def, AppStrings strings) => switch (def.id) {
   _ => throw ArgumentError.value(def.id, 'def.id'),
 };
 
+/// Supported subtitle font choices (stored value -> user-facing label) across
+/// all platforms (Android, iOS, tvOS, macOS, Windows).
+///
+/// The schema default `'DejaVu Sans'` represents the platform's default/bundled
+/// subtitle font (`common_default`). Any previously saved custom/system font on
+/// desktop is preserved at the end so user overrides are never dropped.
+Map<String, String> subtitleFontChoices(
+  AppStrings strings, {
+  String? current,
+}) {
+  final choices = <String, String>{
+    'DejaVu Sans': strings.common_default,
+    'Vazirmatn': 'Vazirmatn',
+    'Roboto': 'Roboto',
+    'Sans-serif': 'Sans-serif',
+    'Monospace': 'Monospace',
+  };
+  final trimmed = current?.trim();
+  if (trimmed != null &&
+      trimmed.isNotEmpty &&
+      trimmed != 'Default' &&
+      !choices.containsKey(trimmed)) {
+    choices[trimmed] = trimmed;
+  }
+  return choices;
+}
+
 /// What the user reads for stored choice [value] of [def].
 String choiceLabel(SettingDef def, String value, AppStrings strings) {
+  if (def.id == 'subtitles.font' &&
+      (value.isEmpty || value == 'DejaVu Sans' || value == 'Default')) {
+    return strings.common_default;
+  }
   if (value == 'auto' || value == 'Auto') return strings.common_auto;
   if (value == 'On') return strings.common_on;
   if (value == 'Enabled') return strings.common_enabled;

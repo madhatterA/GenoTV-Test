@@ -39,7 +39,8 @@ void main() {
     tester,
   ) async {
     const media = MediaItem(id: 'keys', title: 'Keys', kind: MediaKind.movie);
-    final controller = FakePlaybackController();
+    final controller = FakePlaybackController()
+      ..setDuration(const Duration(minutes: 10));
     await tester.pumpWidget(
       MaterialApp(
         localizationsDelegates: const [AppStrings.delegate],
@@ -58,8 +59,13 @@ void main() {
         ),
       ),
     );
-    await tester.pump();
-    await tester.pump();
+    await _pumpUntil(
+      tester,
+      () => controller.currentState.isPlaying,
+      'player starts playing',
+    );
+    // Let opening screen fade out so PlayerScreen receives focus.
+    await tester.pump(const Duration(milliseconds: 400));
     controller.advanceTo(const Duration(seconds: 100));
     await tester.pump();
     Future<void> press(LogicalKeyboardKey key) async {
@@ -112,8 +118,11 @@ void main() {
         ),
       ),
     );
-    await tester.pump();
-    await tester.pump();
+    await _pumpUntil(
+      tester,
+      () => channel.payloads.isNotEmpty,
+      'media session initial publish',
+    );
     expect(channel.payloads.last['title'], 'Session movie');
     expect(channel.payloads.last['subtitle'], 'Episode');
     expect(channel.payloads.last['playing'], true);
@@ -174,8 +183,11 @@ void main() {
         ),
       ),
     );
-    await tester.pump();
-    await tester.pump();
+    await _pumpUntil(
+      tester,
+      () => controller.currentState.isPlaying,
+      'terminal failure test session starts',
+    );
     controller.failWith(
       PlaybackFailure.engineCrashed(cause: StateError('terminal')),
     );
@@ -247,8 +259,11 @@ void main() {
         ),
       ),
     );
-    await tester.pump();
-    await tester.pump();
+    await _pumpUntil(
+      tester,
+      () => find.byType(PlayerScreen).evaluate().isNotEmpty,
+      'PlayerScreen mounted',
+    );
 
     expect(resolvedMedia?.id, 'fixture-episode');
     expect(resolvedSource, source);
@@ -287,8 +302,11 @@ void main() {
         ),
       ),
     );
-    await tester.pump();
-    await tester.pump();
+    await _pumpUntil(
+      tester,
+      () => find.byType(PlayerScreen).evaluate().isNotEmpty,
+      'PlayerScreen mounted for stats',
+    );
     final stats = tester.widget<PlayerScreen>(find.byType(PlayerScreen)).stats!;
     expect(stats.providerName, 'Fixture provider');
     expect(stats.kind, SourceKind.httpUrl);
@@ -620,8 +638,11 @@ void main() {
         ),
       ),
     );
-    await tester.pump();
-    await tester.pump();
+    await _pumpUntil(
+      tester,
+      () => find.byKey(const ValueKey('composed-player-screen')).evaluate().isNotEmpty,
+      'player mounted under opening screen',
+    );
     expect(find.byType(StreamOpeningScreen), findsOneWidget);
     expect(find.text('Opening movie'), findsOneWidget);
     expect(find.byKey(const ValueKey('composed-player-screen')), findsOne);
@@ -672,15 +693,89 @@ void main() {
     await tester.pump();
     expect(find.text('Back'), findsOneWidget);
     await tester.tap(find.text('Retry'));
-    await tester.pump();
-    await tester.pump();
-    await tester.pump();
+    await _pumpUntil(
+      tester,
+      () => find.byKey(const ValueKey('composed-player-screen')).evaluate().isNotEmpty,
+      'retry mounts PlayerScreen',
+    );
     expect(attempts, 2);
     expect(find.text('Retry'), findsNothing);
     expect(find.byKey(const ValueKey('composed-player-screen')), findsOne);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(milliseconds: 1));
   });
+
+  testWidgets(
+    'N08: post-open PlaybackFailure keeps PlayerErrorOverlay with focusable Try another source',
+    (tester) async {
+      const media = MediaItem(
+        id: 'post-open-err',
+        title: 'Post Open Err',
+        kind: MediaKind.movie,
+      );
+      final controller = FakePlaybackController()
+        ..setDuration(const Duration(minutes: 20));
+      var changeSourceCalls = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: const [AppStrings.delegate],
+          theme: AppTheme.dark(tv: false),
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => ComposedPlayerRoute(
+                      route: PlayerRoute(media, source),
+                      createSession: (m, s) => PlaybackSession(
+                        media: m,
+                        source: s,
+                        streamSource: _TestStreamSource(),
+                        controllerFactory: () => controller,
+                      ),
+                      createVideoSurface: () => const _StaticSurface(),
+                      logger: MemoryLogger(),
+                      setSystemUiMode: (_) async {},
+                      onChangeSource: () => changeSourceCalls++,
+                    ),
+                  ),
+                ),
+                child: const Text('launch'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('launch'));
+      await tester.pump();
+      await _pumpUntil(
+        tester,
+        () => controller.currentState.isPlaying,
+        'player opened',
+      );
+      await tester.pump(const Duration(milliseconds: 400));
+
+      controller.failWith(
+        PlaybackFailure.decodeFailed(cause: StateError('decoder crashed')),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+
+      expect(
+        find.byKey(const ValueKey<String>('player-error-overlay')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('player-error-another')),
+        findsOneWidget,
+      );
+      await tester.tap(
+        find.byKey(const ValueKey<String>('player-error-another')),
+      );
+      await tester.pumpAndSettle();
+      expect(changeSourceCalls, 1);
+    },
+  );
 
   test('session source selection remains app-owned and disposable', () async {
     final stream = _TestStreamSource();

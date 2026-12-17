@@ -5,9 +5,11 @@
 import 'dart:ui' as ui;
 import 'dart:io';
 
+import 'package:contracts/fakes.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ui/ui.dart';
 
@@ -753,6 +755,144 @@ void main() {
         );
         expect(tester.takeException(), isNull);
         await gesture.up();
+      },
+    );
+  });
+
+  group('N03 external scrubbing and Desktop/TV focusable scrubber', () {
+    testWidgets(
+      'ProgressRail renders readout and thumbnail card during external scrubbing',
+      (tester) async {
+        final image = await _decodeFixtureThumbnail(tester);
+        await _pump(
+          tester,
+          ProgressRail(
+            position: const Duration(minutes: 2),
+            previewPosition: const Duration(minutes: 8),
+            isExternalScrubbing: true,
+            duration: const Duration(minutes: 20),
+            thumbnail: image,
+          ),
+          size: const Size(1920, 260),
+        );
+        expect(
+          find.byKey(const ValueKey<String>('rail-scrub-timecode')),
+          findsOneWidget,
+        );
+        expect(find.text('8:00'), findsWidgets);
+        expect(
+          find.byKey(const ValueKey<String>('rail-thumbnail-card')),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'PlayerProgressRow is focusable on Desktop with focusEmphasis when duration > 0 and unfocusable when duration == 0',
+      (tester) async {
+        final node = FocusNode(debugLabel: tvSeekBarLabel);
+        addTearDown(node.dispose);
+        final controller = FakePlaybackController()
+          ..setDuration(const Duration(minutes: 10));
+        addTearDown(controller.dispose);
+
+        await _pump(
+          tester,
+          PlayerProgressRow(
+            controller: controller,
+            state: controller.currentState,
+            compact: true,
+            formFactor: FormFactor.desktop,
+            focusNode: node,
+          ),
+          size: const Size(1280, 200),
+        );
+        expect(node.canRequestFocus, isTrue);
+        node.requestFocus();
+        await tester.pump();
+        await tester.pump();
+        expect(node.hasPrimaryFocus, isTrue);
+        expect(
+          tester.widget<ProgressRail>(find.byType(ProgressRail)).focusEmphasis,
+          isTrue,
+        );
+
+        // Duration == 0 (skeleton): scrubber must NOT be focusable.
+        controller.setDuration(Duration.zero);
+        await _pump(
+          tester,
+          PlayerProgressRow(
+            controller: controller,
+            state: controller.currentState,
+            compact: true,
+            formFactor: FormFactor.desktop,
+            focusNode: node,
+          ),
+          size: const Size(1280, 200),
+        );
+        expect(node.canRequestFocus, isFalse);
+      },
+    );
+
+    testWidgets(
+      'Desktop focused scrubber: Right scrubs, Select commits, Up cancels pending jump timer cleanly',
+      (tester) async {
+        await setLogicalSize(tester, const Size(1280, 800));
+        final controller = FakePlaybackController()
+          ..setDuration(const Duration(minutes: 10))
+          ..advanceTo(const Duration(minutes: 2));
+        await controller.play();
+        addTearDown(controller.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: const [AppStrings.delegate],
+            theme: AppTheme.dark(tv: false),
+            home: PlayerScreen(
+              controller: controller,
+              videoSurface: const FakeVideoSurface(),
+              formFactor: FormFactor.desktop,
+              setSystemUiMode: (_) async {},
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final scrubber = FocusManager.instance.rootScope.descendants.firstWhere(
+          (n) => n.debugLabel == tvSeekBarLabel,
+        );
+        scrubber.requestFocus();
+        await tester.pump();
+
+        // Select with no active preview toggles play/pause (not a dead no-op).
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pump();
+        expect(controller.currentState.isPlaying, isFalse);
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pump();
+        expect(controller.currentState.isPlaying, isTrue);
+
+        // Right starts preview scrub + readout; Enter commits immediately.
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey<String>('rail-scrub-timecode')),
+          findsOneWidget,
+        );
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pump();
+        expect(
+          controller.recordedSeeks.last,
+          const Duration(minutes: 2, seconds: 10),
+        );
+
+        // Moving Up off scrubber cancels uncommitted preview without stale seek.
+        final seeksBefore = controller.recordedSeeks.length;
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await tester.pump(const Duration(seconds: 2));
+        expect(controller.recordedSeeks.length, seeksBefore);
       },
     );
   });

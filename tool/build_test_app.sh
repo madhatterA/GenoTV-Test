@@ -9,20 +9,54 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TARGET="${1:?target: macos|ios|tvos|android-phone|android-tv|windows}"; shift
 DRY=0
 if [ "${1:-}" = "--dry-run" ]; then DRY=1; shift; fi
+for arg in "$@"; do
+  case "$arg" in
+    --dart-define=*)
+      define="${arg#--dart-define=}"
+      key="${define%%=*}"
+      normalized="$(printf '%s' "$key" | tr '[:upper:]' '[:lower:]')"
+      case "$normalized" in
+        *secret*|*token*|*password*|*access_key*|*api_key*)
+          echo "refusing credential dart-define: $key" >&2
+          exit 2
+          ;;
+      esac
+      ;;
+  esac
+done
 run() { echo "+ $*"; [ "$DRY" = 1 ] || "$@"; }
 
 # .env is KEY=value lines, not shell (values may hold spaces): read only the key needed.
 env_get() { [ -f "$ROOT/.env" ] && sed -n "s/^$1=//p" "$ROOT/.env" | head -1 | tr -d "\r\"'" || true; }
+DEFAULT_R2_PUBLIC_URL="https://pub-4d78ad69207b4443a6e9f16ac3a9d381.r2.dev"
 R2_PUBLIC_URL="${R2_PUBLIC_URL:-$(env_get R2_PUBLIC_URL)}"
-APP_VERSION="$(sed -n 's/^version: *//p' "$ROOT/test_app/pubspec.yaml" | head -1 | tr -d '\r ')"
+R2_PUBLIC_URL="$(printf '%s' "$R2_PUBLIC_URL" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+R2_PUBLIC_URL="${R2_PUBLIC_URL:-$DEFAULT_R2_PUBLIC_URL}"
+case "$R2_PUBLIC_URL" in
+  *\?*|*@*) echo "R2_PUBLIC_URL must not contain query credentials or user info" >&2; exit 2 ;;
+  https://*.r2.dev|https://*.r2.dev/*|https://*.r2.cloudflarestorage.com|https://*.r2.cloudflarestorage.com/*) ;;
+  *) echo "R2_PUBLIC_URL must be a valid HTTPS Cloudflare R2 public URL: $R2_PUBLIC_URL" >&2; exit 2 ;;
+esac
+APP_VERSION="$(sed -n 's/^version: *//p' "$ROOT/app/pubspec.yaml" | head -1 | tr -d '\r ')"
+if [ -z "$APP_VERSION" ]; then
+  echo "missing version in $ROOT/app/pubspec.yaml" >&2
+  exit 2
+fi
+python3 "$ROOT/tool/audit_release_artifact.py" \
+  --check-version-parity \
+  --repo-root "$ROOT" \
+  --expected-app-version "$APP_VERSION" \
+  --require-app-version
 BUILD_NAME="${APP_VERSION%%+*}"
 BUILD_NUMBER="${APP_VERSION##*+}"
-if [ "$BUILD_NUMBER" = "$APP_VERSION" ]; then BUILD_NUMBER="1"; fi
+if [ "$BUILD_NUMBER" = "$APP_VERSION" ] || [ -z "$BUILD_NUMBER" ]; then BUILD_NUMBER="1"; fi
 DEFINES=(
   --dart-define=GENOTV_DEBUG_LOG=true
   --dart-define=GENOTV_APP_VERSION="$APP_VERSION"
-  --dart-define=GENOTV_R2_PUBLIC_URL="$R2_PUBLIC_URL"
 )
+if [ -n "$R2_PUBLIC_URL" ]; then
+  DEFINES+=(--dart-define=GENOTV_R2_PUBLIC_URL="$R2_PUBLIC_URL")
+fi
 BUILD_FLAGS=(
   --build-name="$BUILD_NAME"
   --build-number="$BUILD_NUMBER"
@@ -49,12 +83,12 @@ case "$TARGET" in
     run flutter build ios --release "${SIGN[@]}" "${BUILD_FLAGS[@]}" "${DEFINES[@]}" "$@"
     run sh -c "mkdir -p build/ipa-payload/Payload && ditto build/ios/iphoneos/Runner.app build/ipa-payload/Payload/Runner.app && cd build/ipa-payload && zip -qry -FS '$OUT/genotv_test-ios.ipa' Payload" ;;
   tvos)
-    # Development-signed for the paired Apple TV; install with xcrun devicectl (tool/release/tvos_install.sh).
-    run env PATH="$HOME/tools/flutter-tvos/bin:$PATH" flutter-tvos build tvos --release -d "${TVOS_DEVICE:-00008110-001E21642106801E}" --dart-define=GENOTV_DRIVER=tv "${BUILD_FLAGS[@]}" "${DEFINES[@]}" "$@"
+    # Unsigned device build for compilation and privacy inspection; it cannot be installed.
+    run env PATH="$HOME/tools/flutter-tvos/bin:$PATH" flutter-tvos build tvos --release --no-codesign --dart-define=GENOTV_DRIVER=tv "${BUILD_FLAGS[@]}" "${DEFINES[@]}" "$@"
     run sh -c "ditto build/tvos/Release-appletvos/Runner.app '$OUT/genotv_test-tvos.app'" ;;
   windows)
     # Built on the PC like the release script; the defines are passed through ssh.
-    run ssh "${GENOTV_WINDOWS_SSH_HOST:?Set GENOTV_WINDOWS_SSH_HOST}" "cd <repo>/test_app && (flutter pub get || flutter pub get --offline) && flutter build windows --release ${BUILD_FLAGS[*]} ${DEFINES[*]} $*" ;;
+    run ssh windows "cd \"\$env:USERPROFILE/vp/test_app\" && (flutter pub get || flutter pub get --offline) && flutter build windows --release ${BUILD_FLAGS[*]} ${DEFINES[*]} $*" ;;
   *) echo "unknown target $TARGET" >&2; exit 2 ;;
 esac
 echo "done: $TARGET (release)"

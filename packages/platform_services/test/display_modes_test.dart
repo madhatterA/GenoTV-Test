@@ -155,4 +155,34 @@ void tvDisplayTests() {
       expect(restore.containsKey('dynamicRange'), isFalse);
     },
   );
+
+  test(
+    '23.976 fps Dolby Vision content passes dynamicRange dv on apply and clears on restore',
+    () async {
+      final channel = _RecordingChannel({
+        'supported': true,
+        'modes': [
+          for (final hz in [23.976, 24.0, 25.0, 29.97, 30.0, 50.0, 59.94, 60.0])
+            {
+              'width': 3840,
+              'height': 2160,
+              'refreshHz': hz,
+              'isCurrent': hz == 60.0,
+            },
+        ],
+      });
+      final service = DisplayModeServiceImpl(channel: channel)
+        ..dynamicRange = 'dv';
+      final lease = await service.matchFor(contentFps: 23.976);
+      expect(lease, isNotNull);
+      final apply =
+          channel.calls.firstWhere((c) => c.$1 == 'display.apply').$2! as Map;
+      expect(apply['refreshHz'], 23.976);
+      expect(apply['dynamicRange'], 'dv');
+      await lease!.release();
+      final restore =
+          channel.calls.lastWhere((c) => c.$1 == 'display.restore').$2! as Map;
+      expect(restore.containsKey('dynamicRange'), isFalse);
+    },
+  );
 }

@@ -145,6 +145,7 @@ class AppShellState extends State<AppShell>
   static const double _topScrimHeight = 96;
 
   final BackDispatcher _back = BackDispatcher();
+  final FocusScopeNode _shellScope = FocusScopeNode(debugLabel: 'app-shell');
   final FocusNode _edgeCatcherFocus = FocusNode(
     debugLabel: 'shell-edge-catcher',
   );
@@ -155,6 +156,9 @@ class AppShellState extends State<AppShell>
   /// owns the page-entry focus node (DESIGN_SPEC §6.4 rule 9).
   final Map<String, List<Route<dynamic>>> _routes =
       <String, List<Route<dynamic>>>{};
+
+  /// Last focused non-scope leaf node inside each destination's navigator.
+  final Map<String, FocusNode> _lastLeafByTab = <String, FocusNode>{};
 
   /// The focused node at the moment the panel opened; focus returns to it on
   /// close (DESIGN_SPEC §6.4 rule 7).
@@ -176,12 +180,19 @@ class AppShellState extends State<AppShell>
   /// them so the button sits to its left.
   bool get _hasBackButton => (_pushed[_activeId] ?? 0) > 0;
 
+  /// True while the active tab's top route is a [PopupRoute] (dialog/sheet).
+  bool get _hasPopupRoute => _routes[_activeId]?.lastOrNull is PopupRoute;
+
   bool _isTv(BuildContext context) =>
       AdaptiveBehavior.formFactorOf(context) == FormFactor.tv;
 
   void _track(String id, int delta, Route<dynamic> route) =>
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
+        if (route is PopupRoute) {
+          setState(() {});
+          return;
+        }
         setState(() {
           _pushed[id] = (_pushed[id] ?? 0) + delta;
           _scrolled.remove(id);
@@ -244,9 +255,9 @@ class AppShellState extends State<AppShell>
     });
   }
 
-  /// TV: a route popped back to this shell (or any other loss) can leave no
-  /// focus at all, so the D-pad would do nothing visible; put focus back on
-  /// the page's last focused control.
+  /// TV and Desktop keyboard: track per-tab leaf focus, handle row memory and
+  /// vertical retrace, and recover focus when a route pop or widget unmount
+  /// strands focus on null/rootScope/FocusScopeNode.
   void _onPrimaryFocusChanged() {
     final focus = FocusManager.instance.primaryFocus;
     final fromSurface = _verticalFrom;
@@ -271,23 +282,55 @@ class AppShellState extends State<AppShell>
     } else if (_retrace != null && focus != _retrace!.to) {
       _retrace = null;
     }
-    if (focus != null && focus != FocusManager.instance.rootScope) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _menuOpen) return;
-      if (!_isTv(context) || ModalRoute.of(context)?.isCurrent != true) {
-        return;
+    if (mounted &&
+        !_menuOpen &&
+        !_hasPopupRoute &&
+        focus != null &&
+        focus is! FocusScopeNode &&
+        focus.context != null &&
+        focus != _edgeCatcherFocus &&
+        focus != _pillFocus &&
+        focus != _searchFocus &&
+        !_inSidebar(focus)) {
+      final activeScope = _navigatorKeys[_activeId]?.currentState?.focusNode;
+      if (activeScope != null && activeScope.descendants.contains(focus)) {
+        final top = _routes[_activeId]?.lastOrNull;
+        if (top is! ModalRoute || ModalRoute.of(focus.context!) == top) {
+          _lastLeafByTab[_activeId] = focus;
+        }
       }
+    }
+    if (focus != null &&
+        focus != FocusManager.instance.rootScope &&
+        focus is! FocusScopeNode) {
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _menuOpen || _hasPopupRoute) return;
+      if (ModalRoute.of(context)?.isCurrent != true) return;
+      final profile = AdaptiveBehavior.of(context);
+      if (!focusRingVisibleFor(profile.inputMode)) return;
       final now = FocusManager.instance.primaryFocus;
       if (now == null || now == FocusManager.instance.rootScope) {
-        _restoreContentFocus();
+        _restoreContentFocusNow();
+        return;
+      }
+      if (now is FocusScopeNode) {
+        if (profile.formFactor == FormFactor.tv) {
+          (_rememberedLeaf(_activeId) ?? _entryNode())?.requestFocus();
+        } else {
+          _restoreContentFocusNow();
+        }
       }
     });
+    WidgetsBinding.instance.scheduleFrame();
   }
 
   @override
   void dispose() {
     _back.removeListener(_backHandlersChanged);
     FocusManager.instance.removeListener(_onPrimaryFocusChanged);
+    _shellScope.dispose();
     _edgeCatcherFocus.dispose();
     _pillFocus.dispose();
     _searchFocus.dispose();
@@ -307,6 +350,7 @@ class AppShellState extends State<AppShell>
       widget.exitOnRootBack &&
       !_menuOpen &&
       !_back.hasHandlers &&
+      !_hasPopupRoute &&
       _activeId == widget.activeId &&
       (_pushed[_activeId] ?? 0) == 0 &&
       (ModalRoute.of(context)?.isCurrent ?? true);
@@ -379,6 +423,7 @@ class AppShellState extends State<AppShell>
     if (_hasBackButton) return;
     final id = _activeId;
     _routes.remove(id);
+    _lastLeafByTab.remove(id);
     _navigatorKeys[id] = GlobalKey<NavigatorState>(debugLabel: 'nav-$id');
     setState(() {});
   }
@@ -386,14 +431,14 @@ class AppShellState extends State<AppShell>
   KeyEventResult _onKey(BuildContext context, KeyEvent event) {
     final key = event.logicalKey;
     if (event is KeyUpEvent ||
-        (event is KeyRepeatEvent &&
-            (_directionOf(key) == null || _isTv(context)))) {
+        (event is KeyRepeatEvent && _directionOf(key) == null)) {
       return KeyEventResult.ignored;
     }
     if (_menuOpen) {
       if (key == LogicalKeyboardKey.escape ||
+          key == LogicalKeyboardKey.backspace ||
           key == LogicalKeyboardKey.arrowRight) {
-        _closeMenu();
+        if (event is KeyDownEvent) _closeMenu();
         return KeyEventResult.handled;
       }
       // Held/extra Left inside the open panel must not traverse out of it
@@ -401,75 +446,81 @@ class AppShellState extends State<AppShell>
       if (key == LogicalKeyboardKey.arrowLeft) return KeyEventResult.handled;
       return KeyEventResult.ignored;
     }
-    final character = event.character;
-    if (!_isTv(context) && !_typingInTextField()) {
-      final shortcut = _appShortcut(key, character);
-      if (shortcut != null) {
-        shortcut();
+    if (_hasPopupRoute) return KeyEventResult.ignored;
+    if (event is KeyDownEvent) {
+      final character = event.character;
+      if (!_isTv(context) && !_typingInTextField()) {
+        final shortcut = _appShortcut(key, character);
+        if (shortcut != null) {
+          shortcut();
+          return KeyEventResult.handled;
+        }
+      }
+      final typeAhead = _routes[_activeId]?.lastOrNull is AppPageRoute
+          ? (_routes[_activeId]!.last as AppPageRoute).entry.typeAhead
+          : null;
+      if (typeAhead != null &&
+          !_isTv(context) &&
+          !_typingInTextField() &&
+          character != null &&
+          character.trim().length == 1 &&
+          !HardwareKeyboard.instance.isControlPressed &&
+          !HardwareKeyboard.instance.isMetaPressed) {
+        typeAhead(character);
         return KeyEventResult.handled;
       }
-    }
-    final typeAhead = _routes[_activeId]?.lastOrNull is AppPageRoute
-        ? (_routes[_activeId]!.last as AppPageRoute).entry.typeAhead
-        : null;
-    if (typeAhead != null &&
-        !_isTv(context) &&
-        !_typingInTextField() &&
-        character != null &&
-        character.trim().length == 1 &&
-        !HardwareKeyboard.instance.isControlPressed &&
-        !HardwareKeyboard.instance.isMetaPressed) {
-      typeAhead(character);
-      return KeyEventResult.handled;
-    }
-    final back = HardwareKeyboard.instance.isAltPressed
-        ? key == LogicalKeyboardKey.arrowLeft
-        : HardwareKeyboard.instance.isMetaPressed &&
-              key == LogicalKeyboardKey.bracketLeft;
-    if (!_isTv(context) &&
-        !_typingInTextField() &&
-        (back ||
-            key == LogicalKeyboardKey.escape ||
-            key == LogicalKeyboardKey.backspace)) {
-      final navigator = _navigatorKeys[_activeId]?.currentState;
-      if (navigator != null && navigator.canPop()) {
-        navigator.pop();
+      final back = HardwareKeyboard.instance.isAltPressed
+          ? key == LogicalKeyboardKey.arrowLeft
+          : HardwareKeyboard.instance.isMetaPressed &&
+                key == LogicalKeyboardKey.bracketLeft;
+      if (!_isTv(context) &&
+          !_typingInTextField() &&
+          (back ||
+              key == LogicalKeyboardKey.escape ||
+              key == LogicalKeyboardKey.backspace)) {
+        return _handleBack(allowExit: false)
+            ? KeyEventResult.handled
+            : KeyEventResult.ignored;
+      }
+      if (key == LogicalKeyboardKey.contextMenu ||
+          (key == LogicalKeyboardKey.keyM && !_typingInTextField())) {
+        _openMenu();
         return KeyEventResult.handled;
       }
-    }
-    if (key == LogicalKeyboardKey.contextMenu ||
-        (key == LogicalKeyboardKey.keyM && !_typingInTextField())) {
-      _openMenu();
-      return KeyEventResult.handled;
     }
     if (!_isTv(context)) return _desktopMove(key);
-    if (key == LogicalKeyboardKey.arrowLeft) {
-      final moved =
-          FocusManager.instance.primaryFocus?.focusInDirection(
-            TraversalDirection.left,
-          ) ??
-          false;
-      if (!moved) _openMenu();
+    final tvDirection = _directionOf(key);
+    if (tvDirection == null) return KeyEventResult.ignored;
+    final current = FocusManager.instance.primaryFocus;
+    if (tvDirection == TraversalDirection.left) {
+      if (current == _pillFocus) {
+        final back = _backNode();
+        if (back != null && back.canRequestFocus) {
+          back.requestFocus();
+          return KeyEventResult.handled;
+        }
+      }
+      final moved = _crossScopeMove(key) == KeyEventResult.handled;
+      if (!moved &&
+          event is KeyDownEvent &&
+          !_hasBackButton &&
+          !_hasPopupRoute &&
+          !_menuOpen) {
+        _openMenu();
+      }
       return KeyEventResult.handled;
     }
     // DESIGN_SPEC §7.4: the pill is Up from the top of the page and Down
     // from it returns to the page's entry element.
-    if (key == LogicalKeyboardKey.arrowDown && _pillFocus.hasPrimaryFocus) {
+    if (tvDirection == TraversalDirection.down && _pillFocus.hasPrimaryFocus) {
       _entryNode()?.requestFocus();
       return KeyEventResult.handled;
     }
-    if (key == LogicalKeyboardKey.arrowUp ||
-        key == LogicalKeyboardKey.arrowDown) {
-      // Row to row lands on the item the target row last had (§6.4 rule 2).
-      _verticalFrom = FocusManager.instance.primaryFocus?.context
-          ?.findAncestorWidgetOfExactType<FocusableCard>()
-          ?.surfaceId;
-    }
+    if (current != null) _beginVerticalMove(current, tvDirection);
     final moved = _crossScopeMove(key);
-    // The focus change lands in a microtask queued by the move above.
-    scheduleMicrotask(() => _verticalFrom = null);
+    _endVerticalMove();
     if (moved == KeyEventResult.ignored &&
-        key == LogicalKeyboardKey.arrowUp &&
+        tvDirection == TraversalDirection.up &&
         _pillFocus.context != null) {
       // A pushed page's Back button sits left of the pill (§7.2).
       final back = _backNode();
@@ -517,6 +568,34 @@ class AppShellState extends State<AppShell>
   ({FocusNode from, TraversalDirection direction})? _pendingRetrace;
   FocusNode? _retraceTarget;
 
+  void _beginVerticalMove(FocusNode current, TraversalDirection direction) {
+    if (direction != TraversalDirection.up &&
+        direction != TraversalDirection.down) {
+      return;
+    }
+    _verticalFrom = current.context
+        ?.findAncestorWidgetOfExactType<FocusableCard>()
+        ?.surfaceId;
+    final retrace = _retrace;
+    if (retrace != null &&
+        retrace.to == current &&
+        retrace.direction != direction) {
+      _retraceTarget = retrace.from;
+      _retrace = null;
+    } else {
+      _pendingRetrace = (from: current, direction: direction);
+    }
+  }
+
+  void _endVerticalMove() {
+    // The focus change lands in a microtask queued by the move above.
+    scheduleMicrotask(() {
+      _verticalFrom = null;
+      _pendingRetrace = null;
+      _retraceTarget = null;
+    });
+  }
+
   /// The back button of the active pushed page, if it has one.
   FocusNode? _backNode() => _navigatorKeys[_activeId]
       ?.currentState
@@ -534,8 +613,19 @@ class AppShellState extends State<AppShell>
   /// of the page lands on the menu pill. Nothing wraps.
   KeyEventResult _desktopMove(LogicalKeyboardKey key) {
     final direction = _directionOf(key);
+    if (direction == null) return KeyEventResult.ignored;
     final current = FocusManager.instance.primaryFocus;
-    if (direction == null || current == null || !current.hasPrimaryFocus) {
+    if (current == null ||
+        current == FocusManager.instance.rootScope ||
+        current is FocusScopeNode) {
+      final target = _rememberedLeaf(_activeId) ?? _entryNode();
+      if (target != null) {
+        target.requestFocus();
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
+    if (!current.hasPrimaryFocus) {
       return KeyEventResult.ignored;
     }
     // A text field keeps Left/Right (caret) and multi-line Up/Down.
@@ -578,37 +668,21 @@ class AppShellState extends State<AppShell>
         _ => null,
       };
     } else {
-      if (direction == TraversalDirection.up ||
-          direction == TraversalDirection.down) {
-        _verticalFrom = current.context
-            ?.findAncestorWidgetOfExactType<FocusableCard>()
-            ?.surfaceId;
-      }
-      if (direction == TraversalDirection.up ||
-          direction == TraversalDirection.down) {
-        final retrace = _retrace;
-        if (retrace != null &&
-            retrace.to == current &&
-            retrace.direction != direction) {
-          _retraceTarget = retrace.from;
-          _retrace = null;
-        } else {
-          _pendingRetrace = (from: current, direction: direction);
-        }
-      }
+      _beginVerticalMove(current, direction);
       final moved =
           current.focusInDirection(direction) ||
           _crossScopeMove(key) == KeyEventResult.handled;
-      // The focus change lands in a microtask queued by the move above.
-      scheduleMicrotask(() {
-        _verticalFrom = null;
-        _pendingRetrace = null;
-        _retraceTarget = null;
-      });
+      _endVerticalMove();
       if (moved) return KeyEventResult.handled;
-      if (_wide(context) && direction == TraversalDirection.left) {
-        _sidebarKey.currentState?.focusActive();
-        return KeyEventResult.handled;
+      if (direction == TraversalDirection.left) {
+        if (_wide(context)) {
+          _sidebarKey.currentState?.focusActive();
+          return KeyEventResult.handled;
+        }
+        if (!_hasBackButton && !_hasPopupRoute && !_menuOpen) {
+          _openMenu();
+          return KeyEventResult.handled;
+        }
       }
       if (direction == TraversalDirection.up) target = _pillFocus;
     }
@@ -697,6 +771,7 @@ class AppShellState extends State<AppShell>
         if (mounted) _focusEntryIfLost();
       });
     }
+    final canEdgeOpenMenu = !_hasBackButton && !_hasPopupRoute && !_menuOpen;
     final showSearch =
         controlsVisible &&
         !tv &&
@@ -731,7 +806,10 @@ class AppShellState extends State<AppShell>
                 child: Focus(
                   canRequestFocus: false,
                   onKeyEvent: (_, event) => _onKey(context, event),
-                  child: Scaffold(
+                  child: FocusScope(
+                    node: _shellScope,
+                    autofocus: true,
+                    child: Scaffold(
                     backgroundColor: colors.bgBase,
                     body: AmbientCoverage(
                       pages: _ambientPages,
@@ -825,34 +903,47 @@ class AppShellState extends State<AppShell>
                                     double.infinity,
                                   )
                                   .toDouble(),
-                              child: Align(
-                                alignment: Alignment.centerRight,
-                                widthFactor: 1,
-                                child: AppIconButton(
-                                  key: const ValueKey<String>('top-search'),
-                                  focusNode: _searchFocus,
-                                  glass: true,
-                                  icon: PhosphorIconsRegular.magnifyingGlass,
-                                  semanticLabel: AppStrings.of(context)
-                                      .common_search,
-                                  onActivate: () => _select('search'),
+                              child: ExcludeFocus(
+                                excluding: _menuOpen,
+                                child: Align(
+                                  alignment: Alignment.centerRight,
+                                  widthFactor: 1,
+                                  child: AppIconButton(
+                                    key: const ValueKey<String>('top-search'),
+                                    focusNode: _searchFocus,
+                                    glass: true,
+                                    icon: PhosphorIconsRegular.magnifyingGlass,
+                                    semanticLabel: AppStrings.of(context)
+                                        .common_search,
+                                    onActivate: () => _select('search'),
+                                  ),
                                 ),
                               ),
                             ),
                           // Edge catcher (TV): a Left/focus move out of content lands
-                          // here and opens the panel.
+                          // here and opens the panel (root tabs only).
                           if (tv)
                             Positioned(
                               left: 0,
                               top: 0,
                               bottom: 0,
                               width: 2,
-                              child: Focus(
-                                focusNode: _edgeCatcherFocus,
-                                onFocusChange: (hasFocus) {
-                                  if (hasFocus && !_menuOpen) _openMenu();
-                                },
-                                child: const SizedBox.expand(),
+                              child: ExcludeFocus(
+                                excluding: !canEdgeOpenMenu,
+                                child: Focus(
+                                  focusNode: _edgeCatcherFocus,
+                                  canRequestFocus: canEdgeOpenMenu,
+                                  skipTraversal: !canEdgeOpenMenu,
+                                  onFocusChange: (hasFocus) {
+                                    if (hasFocus &&
+                                        !_hasBackButton &&
+                                        !_hasPopupRoute &&
+                                        !_menuOpen) {
+                                      _openMenu();
+                                    }
+                                  },
+                                  child: const SizedBox.expand(),
+                                ),
                               ),
                             ),
                           // Left-edge swipe (phone/tablet touch) opens the menu panel.
@@ -895,7 +986,7 @@ class AppShellState extends State<AppShell>
                                 logoAsset: widget.logoAsset,
                                 destinations: widget.destinations,
                                 activeId: _activeId,
-                                onSelect: _select,
+                                onSelect: _selectFromSidebar,
                               ),
                             ),
                           Positioned.fill(
@@ -928,6 +1019,7 @@ class AppShellState extends State<AppShell>
           ),
         ),
       ),
+    ),
     );
   }
 
@@ -1062,6 +1154,16 @@ class AppShellState extends State<AppShell>
     _restoreContentFocus();
   }
 
+  void _selectFromSidebar(String id) {
+    _select(id);
+    if (focusRingVisibleFor(AdaptiveBehavior.of(context).inputMode)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _menuOpen || _hasPopupRoute) return;
+        _focusPage();
+      });
+    }
+  }
+
   /// Desktop window wide enough for the persistent sidebar (no pill, no panel).
   bool _wide(BuildContext context) =>
       AdaptiveBehavior.formFactorOf(context) == FormFactor.desktop &&
@@ -1070,22 +1172,56 @@ class AppShellState extends State<AppShell>
   bool _inSidebar(FocusNode? node) =>
       node?.context?.findAncestorStateOfType<DesktopSidebarState>() != null;
 
+  /// Recursively descends nested [FocusScopeNode]s to the innermost focused
+  /// non-scope leaf node.
+  FocusNode? _deepestLeaf(FocusScopeNode? scope) {
+    var node = scope?.focusedChild;
+    final visited = <FocusNode>{};
+    while (node is FocusScopeNode) {
+      if (!visited.add(node)) return null;
+      node = node.focusedChild;
+    }
+    if (node != null && node.context != null && node.canRequestFocus) {
+      return node;
+    }
+    return null;
+  }
+
+  /// Exact remembered leaf for destination [id], falling back to the deepest
+  /// focused leaf inside its navigator scope.
+  FocusNode? _rememberedLeaf(String id) {
+    final navScope = _navigatorKeys[id]?.currentState?.focusNode;
+    if (navScope == null) return null;
+    final top = _routes[id]?.lastOrNull;
+    bool valid(FocusNode? node) {
+      if (node == null ||
+          node is FocusScopeNode ||
+          node.context == null ||
+          !node.canRequestFocus ||
+          !navScope.descendants.contains(node)) {
+        return false;
+      }
+      if (top is ModalRoute && ModalRoute.of(node.context!) != top) {
+        return false;
+      }
+      return true;
+    }
+
+    final saved = _lastLeafByTab[id];
+    if (valid(saved)) return saved;
+    final scope = navScope is FocusScopeNode ? navScope : navScope.nearestScope;
+    final deepest = _deepestLeaf(scope);
+    if (valid(deepest)) return deepest;
+    return null;
+  }
+
   /// Right from the sidebar: the page's remembered focus, else its entry.
   void _focusPage() {
-    final scope = _navigatorKeys[_activeId]?.currentState?.focusNode;
-    final remembered = scope?.nearestScope?.focusedChild;
-    if (remembered != null &&
-        remembered is! FocusScopeNode &&
-        remembered.context != null &&
-        scope!.descendants.contains(remembered)) {
-      remembered.requestFocus();
-    } else {
-      _entryNode()?.requestFocus();
-    }
+    (_rememberedLeaf(_activeId) ?? _entryNode())?.requestFocus();
   }
 
   void _openMenu() {
-    if (_menuOpen) return;
+    if (_menuOpen || _hasPopupRoute) return;
     if (_wide(context)) {
       _sidebarKey.currentState?.focusActive();
       return;
@@ -1119,16 +1255,12 @@ class AppShellState extends State<AppShell>
   /// nearest focusable control of the whole active page in that direction,
   /// so focus is never stuck inside a nested scope.
   KeyEventResult _crossScopeMove(LogicalKeyboardKey key) {
-    final direction = switch (key) {
-      LogicalKeyboardKey.arrowLeft when !_isTv(context) =>
-        TraversalDirection.left,
-      LogicalKeyboardKey.arrowLeft => null,
-      _ => _directionOf(key),
-    };
+    final direction = _directionOf(key);
     final current = FocusManager.instance.primaryFocus;
     final page = _navigatorKeys[_activeId]?.currentState?.focusNode;
     if (direction == null ||
         _menuOpen ||
+        _hasPopupRoute ||
         current == null ||
         page == null ||
         !current.hasPrimaryFocus) {
@@ -1171,10 +1303,13 @@ class AppShellState extends State<AppShell>
         ),
       };
       if (along < -1) continue;
-      // Desktop: Left/Right never jump to another row of the page.
-      if (!_isTv(context) &&
-          (direction == TraversalDirection.left ||
-              direction == TraversalDirection.right) &&
+      // Never jump across vertical rows on Left/Right (Desktop) or Left (TV).
+      final sameBandHorizontal =
+          (!_isTv(context) &&
+              (direction == TraversalDirection.left ||
+                  direction == TraversalDirection.right)) ||
+          (_isTv(context) && direction == TraversalDirection.left);
+      if (sameBandHorizontal &&
           (to.bottom <= from.top || to.top >= from.bottom)) {
         continue;
       }
@@ -1194,72 +1329,71 @@ class AppShellState extends State<AppShell>
   /// alone there.
   void _restoreContentFocus({bool force = false}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _menuOpen) return;
-      if (_isTv(context)) {
-        final scope = _navigatorKeys[_activeId]?.currentState?.focusNode;
-        final held = FocusManager.instance.primaryFocus;
-        if (scope == null ||
-            (scope.hasFocus && held != scope && held is! FocusScopeNode)) {
-          return;
-        }
-        // A page with nothing focusable would trap D-pad focus outside the
-        // shell; keep the user in the menu instead.
-        if (!scope.descendants.any(
-          (n) => n is! FocusScopeNode && n.canRequestFocus,
-        )) {
-          _openMenu();
-        } else {
-          // Back to the control the page last had focus on, else its entry.
-          final remembered = scope.nearestScope?.focusedChild;
-          if (remembered != null &&
-              remembered is! FocusScopeNode &&
-              scope.descendants.contains(remembered)) {
-            remembered.requestFocus();
-          } else {
-            _entryNode()?.requestFocus();
-          }
-        }
-        return;
-      }
-      if (!force &&
-          !focusRingVisibleFor(AdaptiveBehavior.of(context).inputMode)) {
-        return;
-      }
-      final entry = _entryNode();
-      if (entry != null) {
-        entry.requestFocus();
-        return;
-      }
-      final navigatorContext = _navigatorKeys[_activeId]?.currentContext;
-      if (navigatorContext == null) return;
-      final scope = FocusScope.of(navigatorContext);
-      if (!scope.hasFocus) scope.requestFocus();
+      _restoreContentFocusNow(force: force);
     });
+    WidgetsBinding.instance.scheduleFrame();
+  }
+
+  void _restoreContentFocusNow({bool force = false}) {
+    if (!mounted || _menuOpen || _hasPopupRoute) return;
+    if (_isTv(context)) {
+      final scope = _navigatorKeys[_activeId]?.currentState?.focusNode;
+      final held = FocusManager.instance.primaryFocus;
+      if (scope == null ||
+          (scope.hasFocus && held != scope && held is! FocusScopeNode)) {
+        return;
+      }
+      // A page with nothing focusable would trap D-pad focus outside the
+      // shell; keep the user in the menu instead.
+      if (!scope.descendants.any(
+        (n) => n is! FocusScopeNode && n.canRequestFocus,
+      )) {
+        _openMenu();
+      } else {
+        // Back to the control the page last had focus on, else its entry.
+        (_rememberedLeaf(_activeId) ?? _entryNode())?.requestFocus();
+      }
+      return;
+    }
+    if (!force &&
+        !focusRingVisibleFor(AdaptiveBehavior.of(context).inputMode)) {
+      return;
+    }
+    final target = _rememberedLeaf(_activeId) ?? _entryNode();
+    if (target != null) {
+      target.requestFocus();
+      return;
+    }
+    final navigatorContext = _navigatorKeys[_activeId]?.currentContext;
+    if (navigatorContext == null) return;
+    final scope = FocusScope.of(navigatorContext);
+    if (!scope.hasFocus) scope.requestFocus();
   }
 
   /// Back order: player overlay -> menu panel -> tab pop -> app exit.
-  void _handleBack() {
+  bool _handleBack({bool allowExit = true}) {
     NavigationEpoch.bump();
-    if (_back.dispatch()) return;
+    if (_back.dispatch()) return true;
     if (_menuOpen) {
       _closeMenu();
-      return;
+      return true;
     }
     final navigator = _navigatorKeys[_activeId]?.currentState;
     if (navigator != null && navigator.canPop()) {
       navigator.pop();
-      return;
+      return true;
     }
     if (_activeId != widget.activeId && _returnToMenu) {
       _returnToMenu = false;
       _openMenu();
-      return;
+      return true;
     }
     if (_activeId != widget.activeId) {
       _select(widget.activeId);
       _restoreContentFocus();
-      return;
+      return true;
     }
+    if (!allowExit) return false;
     // Android phone and TV: a second Back within 2 s leaves the app.
     if (!widget.exitOnRootBack &&
         Theme.of(context).platform == TargetPlatform.android) {
@@ -1271,10 +1405,11 @@ class AppShellState extends State<AppShell>
           AppStrings.of(context).back_pressAgainToExit,
           duration: _exitWindow,
         );
-        return;
+        return true;
       }
     }
     widget.onExitRequested?.call();
+    return true;
   }
 
   static const Duration _exitWindow = RivuletMotion.backExit;

@@ -14,35 +14,40 @@ Future<T?> showAppChoiceDialog<T>({
   required String title,
   required Map<T, String> options,
   required T current,
-}) => showAppDialog<T>(
-  context: context,
-  builder: (context) => Column(
-    mainAxisSize: MainAxisSize.min,
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      AppText(title, style: RivuletTokens.of(context).typeStyles.title),
-      const SizedBox(height: RivuletSpacing.s24),
-      for (final option in options.entries)
-        AppRow(
-          key: ValueKey<String>('choice-option-${option.key}'),
-          label: option.value,
-          selected: option.key == current,
-          autofocus: option.key == current,
-          onActivate: () => Navigator.of(context).pop(option.key),
-        ),
-    ],
-  ),
-);
+}) {
+  final entries = options.entries.toList(growable: false);
+  final hasMatch = entries.any((entry) => entry.key == current);
+  return showAppDialog<T>(
+    context: context,
+    builder: (context) => Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        AppText(title, style: RivuletTokens.of(context).typeStyles.title),
+        const SizedBox(height: RivuletSpacing.s24),
+        for (var i = 0; i < entries.length; i++)
+          AppRow(
+            key: ValueKey<String>('choice-option-${entries[i].key}'),
+            label: entries[i].value,
+            selected: entries[i].key == current,
+            autofocus: hasMatch ? entries[i].key == current : i == 0,
+            onActivate: () => Navigator.of(context).pop(entries[i].key),
+          ),
+      ],
+    ),
+  );
+}
 
 Future<T?> showAppDialog<T>({
   required BuildContext context,
   required WidgetBuilder builder,
 }) async {
   final profile = AdaptiveBehavior.of(context);
+  final inputModeNotifier = AdaptiveBehavior.inputModeNotifierOf(context);
   final opaque = UiAccessibility.opaqueOf(context);
   final reduced = MediaQuery.disableAnimationsOf(context);
   final maxWidth = AdaptiveBehavior.sizesOf(context).dialogMaxWidth;
-  final focus = FocusManager.instance.primaryFocus;
+  final opener = FocusManager.instance.primaryFocus;
   final result = await showGeneralDialog<T>(
     context: context,
     useRootNavigator: false,
@@ -51,12 +56,15 @@ Future<T?> showAppDialog<T>({
     transitionDuration: reduced ? RivuletMotion.press : RivuletMotion.base,
     pageBuilder: (routeContext, _, _) => AdaptiveBehavior(
       capabilities: profile.capabilities,
+      initialInputMode: profile.inputMode,
+      inputModeNotifier: inputModeNotifier,
       child: UiAccessibility(
         reduceTransparency: opaque,
         child: Shortcuts(
           shortcuts: const {
             SingleActivator(LogicalKeyboardKey.escape): DismissIntent(),
             SingleActivator(LogicalKeyboardKey.goBack): DismissIntent(),
+            SingleActivator(LogicalKeyboardKey.gameButtonB): DismissIntent(),
           },
           child: Actions(
             actions: {
@@ -65,6 +73,7 @@ Future<T?> showAppDialog<T>({
               ),
             },
             child: _DialogFocusScope(
+              onDismiss: () => Navigator.of(routeContext).maybePop(),
               child: SafeArea(
                 child: Center(
                   child: Padding(
@@ -103,12 +112,25 @@ Future<T?> showAppDialog<T>({
             );
     },
   );
-  if (focus?.context != null) focus!.requestFocus();
+  _restoreOpenerFocus(opener);
   return result;
 }
 
+void _restoreOpenerFocus(FocusNode? opener) {
+  if (opener == null) return;
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    final ctx = opener.context;
+    if (ctx == null || !ctx.mounted || !opener.canRequestFocus) return;
+    final route = ModalRoute.of(ctx);
+    if (route != null && !route.isCurrent) return;
+    opener.requestFocus();
+  });
+  WidgetsBinding.instance.scheduleFrame();
+}
+
 class _DialogFocusScope extends StatefulWidget {
-  const _DialogFocusScope({required this.child});
+  const _DialogFocusScope({required this.onDismiss, required this.child});
+  final VoidCallback onDismiss;
   final Widget child;
 
   @override
@@ -127,7 +149,53 @@ class _DialogFocusScopeState extends State<_DialogFocusScope> {
     super.dispose();
   }
 
+  bool _isEditingText(FocusNode? primary) {
+    final ctx = primary?.context;
+    if (ctx == null) return false;
+    return ctx.widget is EditableText ||
+        ctx.findAncestorWidgetOfExactType<EditableText>() != null;
+  }
+
+  KeyEventResult _onKeyEvent(FocusNode node, KeyEvent event) {
+    final primary = FocusManager.instance.primaryFocus;
+    final editingText = _isEditingText(primary);
+    if (event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.backspace) {
+      if (editingText) return KeyEventResult.ignored;
+      widget.onDismiss();
+      return KeyEventResult.handled;
+    }
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final direction = switch (event.logicalKey) {
+      LogicalKeyboardKey.arrowUp => TraversalDirection.up,
+      LogicalKeyboardKey.arrowDown => TraversalDirection.down,
+      LogicalKeyboardKey.arrowLeft => TraversalDirection.left,
+      LogicalKeyboardKey.arrowRight => TraversalDirection.right,
+      _ => null,
+    };
+    if (direction == null) return KeyEventResult.ignored;
+    if (editingText &&
+        (direction == TraversalDirection.left ||
+            direction == TraversalDirection.right)) {
+      return KeyEventResult.ignored;
+    }
+    if (primary != null &&
+        primary != _node &&
+        _node.descendants.contains(primary)) {
+      primary.focusInDirection(direction);
+    } else {
+      _node.nextFocus();
+    }
+    return KeyEventResult.handled;
+  }
+
   @override
-  Widget build(BuildContext context) =>
-      FocusScope(node: _node, child: widget.child);
+  Widget build(BuildContext context) => FocusScope(
+    node: _node,
+    autofocus: true,
+    onKeyEvent: _onKeyEvent,
+    child: widget.child,
+  );
 }

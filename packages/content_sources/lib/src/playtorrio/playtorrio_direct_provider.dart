@@ -11,16 +11,12 @@ import 'models/stream_model.dart';
 import '../routed_http_client.dart';
 import 'pt_runtime.dart';
 import 'sites/a111477.dart';
-import 'sites/bcine.dart';
-import 'sites/cinejoy.dart';
 import 'sites/cinesrc.dart';
 import 'sites/cinesu.dart';
-import 'sites/downloadeverything.dart';
 import 'sites/dulo.dart';
 import 'sites/flaxmovies.dart';
 import 'sites/flystream.dart';
 import 'sites/fourkhdhub.dart';
-import 'sites/frame.dart';
 import 'sites/fsharetv.dart';
 import 'sites/fsonic.dart';
 import 'sites/fsonline.dart';
@@ -36,15 +32,12 @@ import 'sites/movienight.dart';
 import 'sites/movy.dart';
 import 'sites/multiembed.dart';
 import 'sites/nova.dart';
-import 'sites/peestream.dart';
 import 'sites/purstream.dart';
 import 'sites/rivestream.dart';
-import 'sites/vadapav.dart';
 import 'sites/vidapi.dart';
 import 'sites/vidcore.dart';
 import 'sites/videasy.dart';
 import 'sites/vidfast.dart';
-import 'sites/vidgod.dart';
 import 'sites/vidlink.dart';
 import 'sites/vidrock.dart';
 import 'sites/vidsrc.dart';
@@ -55,7 +48,6 @@ import 'sites/vixsrc.dart';
 import 'sites/vuflix.dart';
 import 'sites/xdownloader.dart';
 import 'sites/xpass.dart';
-import 'sites/zxcstream.dart';
 import 'stream_scraper.dart';
 
 /// PlayTorrio V3's built-in direct (HTTP) scrapers, copied from upstream
@@ -64,13 +56,19 @@ class PlaytorrioDirectProvider implements SourceProvider {
   PlaytorrioDirectProvider({
     required this.logger,
     Map<String, String>? siteAddresses,
-  }) : siteAddresses = siteAddresses ?? _siteAddresses {
+    this.probeCache,
+    this.probeCacheTtl = defaultProbeCacheTtl,
+    this.probeTimeout = defaultProbeTimeout,
+    this.scraperTimeout = defaultScraperTimeout,
+    DateTime Function()? now,
+  }) : siteAddresses = siteAddresses ?? _siteAddresses,
+       _now = now ?? DateTime.now {
     ptLogger = logger;
-    // Same scrapers, same order as PlayTorrio's _registerBuiltInScrapers,
-    // minus Knaben/TorrentGalaxy (torrents; the Torrents provider has them).
+    // Active HTTP direct scrapers; confirmed-dead domains (peestream, bcine,
+    // frame, vadapav, downloadeverything, vidgod, zxcstream, cinejoy) and
+    // torrent scrapers (Knaben/TorrentGalaxy) are excluded (P10).
     for (final scraper in <StreamScraper>[
       A111477Scraper(),
-      VadapavScraper(),
       FourKHDHubScraper(),
       XDownloaderScraper(),
       VideasyScraper(),
@@ -79,20 +77,15 @@ class PlaytorrioDirectProvider implements SourceProvider {
       VidCoreScraper(),
       FlyStreamScraper(),
       MovieNightScraper(),
-      DownloadEverythingScraper(),
       MovyScraper(),
       VuflixScraper(),
       RiveStreamScraper(),
-      CinejoyScraper(),
       DuloScraper(),
       VidUpScraper(),
       FlaxMoviesScraper(),
-      VidGodScraper(),
       VidFastScraper(),
-      PeeStreamScraper(),
       LookMovieScraper(),
       HexaScraper(),
-      BcineScraper(),
       MappleScraper(),
       NovaScraper(),
       MegaSourceScraper(),
@@ -103,7 +96,6 @@ class PlaytorrioDirectProvider implements SourceProvider {
       VidZeeScraper(),
       CineSrcScraper(),
       CineSuScraper(),
-      FrameScraper(),
       FshareTvScraper(),
       FSonicScraper(),
       FSOnlineScraper(),
@@ -113,47 +105,142 @@ class PlaytorrioDirectProvider implements SourceProvider {
       VidLinkScraper(),
       VixSrcScraper(),
       XPassScraper(),
-      ZxcStreamScraper(),
       HindMoviezScraper(),
     ]) {
       ScraperManager.instance.registerScraper(scraper);
     }
   }
 
+  /// Persisted dead-site verdict TTL (8h, within the 6–12h P10 budget).
+  static const Duration defaultProbeCacheTtl = Duration(hours: 8);
+
+  /// Tight per-site health probe timeout (`<= 4–5s`).
+  static const Duration defaultProbeTimeout = Duration(seconds: 4);
+
+  /// Tight per-scraper resolve timeout (`<= 4–5s`).
+  static const Duration defaultScraperTimeout = Duration(seconds: 5);
+
+  static const String _probeCacheKey = 'playtorrio/dead_sites_v1';
+
   final AppLogger logger;
 
   /// The address probed for each site, by scraper `providerId`.
   final Map<String, String> siteAddresses;
 
+  /// Optional disk cache for persisting dead-site probe verdicts across runs.
+  final JsonDiskCache? probeCache;
+  final Duration probeCacheTtl;
+  final Duration probeTimeout;
+  final Duration scraperTimeout;
+  final DateTime Function() _now;
+  final Map<String, ({bool dead, DateTime at})> _verdicts = {};
+
   /// One small request to each site, 3 at a time, direct. A site that gives no
-  /// answer at all (no connection, no reply in 5 s) is left out of the next
-  /// [resolve]; any HTTP answer, even an error page, keeps it in (the site
-  /// may still serve the calls its scraper makes). Uses its own table: these
-  /// are not provider routes and must not steer the router.
-  Future<void> probeSites() async {
-    final table = RouteTable();
+  /// answer at all (no connection, no reply in [probeTimeout]) is left out of
+  /// the next [resolve]; any HTTP answer, even an error page, keeps it in.
+  ///
+  /// Probe verdicts are cached in memory and (when [probeCache] is configured)
+  /// on disk for [probeCacheTtl] (`8h` default) so dead sites are skipped
+  /// without network probes until the TTL expires.
+  Future<void> probeSites({bool force = false}) async {
     final manager = ScraperManager.instance;
     final ids = [
       for (final s in manager.scrapers)
         if (siteAddresses.containsKey(s.providerId)) s.providerId,
     ];
-    await RouteRunner(table, concurrency: 3, logger: logger).run([
+    final now = _now();
+    if (!force) {
+      await _loadPersistedVerdicts(now);
+    }
+
+    final toProbe = <String>[];
+    for (final id in ids) {
+      final existing = _verdicts[id];
+      if (!force &&
+          existing != null &&
+          now.difference(existing.at) < probeCacheTtl) {
+        continue;
+      }
+      toProbe.add(id);
+    }
+
+    if (toProbe.isNotEmpty) {
+      final table = RouteTable();
+      await RouteRunner(
+        table,
+        concurrency: 3,
+        timeout: probeTimeout,
+        logger: logger,
+      ).run([
+        for (final id in toProbe)
+          RouteCheck(
+            target: id,
+            route: 'direct',
+            url: Uri.parse(siteAddresses[id]!),
+            rule: (_) => true,
+            headers: const {'User-Agent': 'Mozilla/5.0'},
+          ),
+      ]);
+      final checkedAt = _now();
+      for (final id in toProbe) {
+        final isDead =
+            table.stateOf(id, 'direct').result == RouteResult.noAnswer;
+        _verdicts[id] = (dead: isDead, at: checkedAt);
+      }
+    }
+
+    final dead = <String>{
       for (final id in ids)
-        RouteCheck(
-          target: id,
-          route: 'direct',
-          url: Uri.parse(siteAddresses[id]!),
-          rule: (_) => true,
-          headers: const {'User-Agent': 'Mozilla/5.0'},
-        ),
-    ]);
-    manager.deadSites = {
-      for (final id in ids)
-        if (table.stateOf(id, 'direct').result == RouteResult.noAnswer) id,
+        if (_verdicts[id]?.dead == true) id,
     };
+    manager.deadSites = dead;
+
+    // Avoid persisting an all-dead snapshot from a completely offline run.
+    if (toProbe.isNotEmpty && ids.isNotEmpty && dead.length < ids.length) {
+      await _savePersistedVerdicts();
+    }
+
     logger.info(
-      'playtorrio sites: ${manager.deadSites.length} of ${ids.length} not answering, skipped',
+      'playtorrio sites: ${manager.deadSites.length} of ${ids.length} not answering, skipped (probed ${toProbe.length})',
     );
+  }
+
+  Future<void> _loadPersistedVerdicts(DateTime now) async {
+    final cache = probeCache;
+    if (cache == null) return;
+    final saved = await cache.read(_probeCacheKey);
+    if (saved == null || saved.json is! Map) return;
+    final raw = (saved.json as Map)['verdicts'];
+    if (raw is! Map) return;
+    for (final entry in raw.entries) {
+      final id = entry.key?.toString();
+      final val = entry.value;
+      if (id == null || val is! Map) continue;
+      final dead = val['dead'];
+      final atRaw = val['at'];
+      if (dead is! bool || atRaw is! String) continue;
+      final at = DateTime.tryParse(atRaw);
+      if (at == null) continue;
+      if (now.difference(at) >= probeCacheTtl) continue;
+      final existing = _verdicts[id];
+      if (existing == null || at.isAfter(existing.at)) {
+        _verdicts[id] = (dead: dead, at: at);
+      }
+    }
+  }
+
+  Future<void> _savePersistedVerdicts() async {
+    final cache = probeCache;
+    if (cache == null) return;
+    await cache.write(_probeCacheKey, {
+      'verdicts': {
+        for (final entry in _verdicts.entries)
+          entry.key: {
+            'dead': entry.value.dead,
+            'at': entry.value.at.toUtc().toIso8601String(),
+          },
+      },
+    });
   }
 
   /// Fraction of sites that have answered for the running resolve, 0..1.
@@ -207,6 +294,7 @@ class PlaytorrioDirectProvider implements SourceProvider {
             episode: item.episodeNumber,
             imdbId: item.imdbId,
             onProgress: (done, total) => _progress.value = done / total,
+            scraperTimeout: scraperTimeout,
           )
           .map((source) {
             if (_spec(source) case final spec? when _arrivals.hasListener) {
@@ -273,10 +361,9 @@ class PlaytorrioDirectProvider implements SourceProvider {
   Future<void> dispose() async => ScraperManager.instance.cancelActiveScrapes();
 }
 
-/// The address each site's scraper calls first (one place to keep them).
+/// The address each active site's scraper calls first (one place to keep them).
 const _siteAddresses = <String, String>{
   'a111477': 'https://a.111477.xyz',
-  'vadapav': 'https://stremio.vadapav.mov',
   'fourkhdhub': 'https://4khdhub.one',
   'xdownloader': 'https://www.films365.org',
   'videasy': 'https://api.speedracelight.com',
@@ -285,20 +372,15 @@ const _siteAddresses = <String, String>{
   'vidcore': 'https://www.vidcore.org',
   'flystream': 'https://flystream.net',
   'movienight': 'https://movienig.ht',
-  'downloadeverything': 'https://downloadeverythingfromeverywhere.com',
   'movy': 'https://api.wecollege.net',
   'vuflix': 'https://vuflix.co',
   'rivestream': 'https://scrapper.rivestream.app',
-  'cinejoy': 'https://api.shegu.st',
   'dulo': 'https://dulo.gd',
   'vidup': 'https://vidup.to',
   'flaxmovies': 'https://flaxmovies.xyz',
-  'vidgod': 'https://vidgod.space',
   'vidfast': 'https://vidfast.vc',
-  'peestream': 'https://providers.peestream.in',
   'lookmovie': 'https://www.lookmovie2.to',
   'hexa': 'https://hexa.su',
-  'bcine': 'https://1embed.cc',
   'mapple': 'https://mapple.club',
   'nova': 'https://nova-streamz.vercel.app',
   'megasource': 'https://megasource.wasmer.app',
@@ -309,7 +391,6 @@ const _siteAddresses = <String, String>{
   'vidzee': 'https://core.vidzee.wtf',
   'cinesrc': 'https://cinesrc.st',
   'cinesu': 'https://cine.su',
-  'frame': 'https://api.peestream.in',
   'fsharetv': 'https://fsharetv.cc',
   'fsonic': 'https://www.fsonic.net',
   'fsonline': 'https://www3.fsonline.app',
@@ -319,6 +400,5 @@ const _siteAddresses = <String, String>{
   'vidlink': 'https://vidlink.pro',
   'vixsrc': 'https://vixsrc.to',
   'xpass': 'https://play.xpass.top',
-  'zxcstream': 'https://player.zxcstream.xyz',
   'hindmoviez': 'https://hindmovie.icu',
 };

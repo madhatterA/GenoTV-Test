@@ -1,4 +1,4 @@
-import 'package:contracts/contracts.dart';
+import 'package:contracts/contracts.dart' hide PlatformCapabilities;
 import 'package:core/core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -196,6 +196,114 @@ void main() {
         ['ac3'],
       );
       expect(calls, 2);
+    },
+  );
+
+  testWidgets(
+    'P13 SettingsDestination subtitles.font opens choice-option-* picker across TV, Phone, and Desktop and keeps siblings intact',
+    (tester) async {
+      for (final (size, tv, capabilities, os)
+          in <(Size, bool, PlatformCapabilities, String)>[
+            (
+              const Size(1280, 720),
+              true,
+              const PlatformCapabilities.directionalPad(),
+              'android',
+            ),
+            (
+              const Size(400, 800),
+              false,
+              const PlatformCapabilities.touch(),
+              'ios',
+            ),
+            (
+              const Size(1280, 800),
+              false,
+              const PlatformCapabilities(),
+              'macos',
+            ),
+          ]) {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = size;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final settings = AppSettings(MemorySettingsStore());
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: AppStrings.localizationsDelegates,
+            supportedLocales: AppStrings.supportedLocales,
+            theme: AppTheme.dark(tv: tv),
+            home: AdaptiveBehavior(
+              capabilities: capabilities,
+              child: SettingsDestination(
+                settings: settings,
+                logger: MemoryLogger(),
+                probe: () async => CapabilityReport(
+                  hardwareDecode: true,
+                  decoders: const <String>['h264'],
+                  hdrOutput: false,
+                  hdrFormats: const <String>[],
+                  displayModeSwitching: false,
+                  audioPassthrough: false,
+                  passthroughFormats: const <String>[],
+                  diagnostics: <String, String>{'os': os},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const ValueKey<String>('section-subtitles')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey<String>('detail-subtitles')), findsOneWidget);
+
+        await tester.tap(find.byKey(const ValueKey<String>('setting-subtitles.font')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('choice-option-DejaVu Sans')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('choice-option-Vazirmatn')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('choice-option-Roboto')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('choice-option-Sans-serif')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('choice-option-Monospace')),
+          findsOneWidget,
+        );
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('choice-option-Roboto')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          settings.values.read<String>(settingById('subtitles.font')),
+          'Roboto',
+        );
+        expect(find.byKey(const ValueKey<String>('detail-subtitles')), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('setting-playback.defaultSubtitleSize')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('setting-subtitles.position')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('setting-subtitles.encoding')),
+          findsOneWidget,
+        );
+      }
     },
   );
 }

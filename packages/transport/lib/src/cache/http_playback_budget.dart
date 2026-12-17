@@ -94,7 +94,7 @@ final class HttpPlaybackBudget {
 
   /// Re-evaluates process memory headroom before committing a disk-to-RAM
   /// migration, releasing the disk reservation and returning the bounded native
-  /// ring size (or throwing [TransportFailure.engineUnavailable] if denied).
+  /// ring size (or throwing [TransportFailure.memoryInsufficient] if denied).
   int migrate({int? total}) {
     final sample = _capacity(
       free: 0,
@@ -132,7 +132,7 @@ final class HttpPlaybackBudget {
       minimumRam: minimum,
     );
     if (grant.ram < minimum) {
-      throw const TransportFailure.engineUnavailable(
+      throw const TransportFailure.memoryInsufficient(
         cause: 'Insufficient memory for the HTTP stream',
       );
     }

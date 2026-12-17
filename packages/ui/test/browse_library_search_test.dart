@@ -340,8 +340,20 @@ void main() {
       await tester.pump();
       expect(
         tester.binding.focusManager.primaryFocus?.debugLabel,
+        isNot('search-field'),
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      expect(
+        tester.binding.focusManager.primaryFocus?.debugLabel,
         'search-first-result',
       );
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump();
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
       await tester.pump();
       expect(

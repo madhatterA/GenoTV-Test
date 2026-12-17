@@ -770,6 +770,8 @@ class _QrDialog extends StatefulWidget {
 }
 
 class _QrDialogState extends State<_QrDialog> with WidgetsBindingObserver {
+  final FocusNode _cancelNode = FocusNode(debugLabel: 'qr-cancel');
+  final FocusNode _newCodeNode = FocusNode(debugLabel: 'qr-new-code');
   UiQrLogin? _login;
   String? _error;
   Timer? _timer;
@@ -787,6 +789,25 @@ class _QrDialogState extends State<_QrDialog> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     unawaited(_begin());
+    _focusCancelIfNeeded();
+  }
+
+  void _focusCancelIfNeeded() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _dismissed) return;
+      final scope = _cancelNode.enclosingScope;
+      final primary = FocusManager.instance.primaryFocus;
+      final insideDialog =
+          scope != null &&
+          primary != null &&
+          primary != scope &&
+          scope.descendants.contains(primary);
+      if (!insideDialog &&
+          _cancelNode.context != null &&
+          _cancelNode.canRequestFocus) {
+        _cancelNode.requestFocus();
+      }
+    });
   }
 
   @override
@@ -802,6 +823,7 @@ class _QrDialogState extends State<_QrDialog> with WidgetsBindingObserver {
       _login = null;
       _error = null;
     });
+    _focusCancelIfNeeded();
     _failures = 0;
     try {
       final login = await widget.start();
@@ -871,6 +893,8 @@ class _QrDialogState extends State<_QrDialog> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _dismiss();
+    _cancelNode.dispose();
+    _newCodeNode.dispose();
     super.dispose();
   }
 
@@ -914,10 +938,12 @@ class _QrDialogState extends State<_QrDialog> with WidgetsBindingObserver {
             textAlign: TextAlign.center,
           ),
           const SizedBox(height: RivuletSpacing.s8),
-          SelectableText(
-            login.code,
-            style: styles.headline,
-            textAlign: TextAlign.center,
+          ExcludeFocus(
+            child: SelectableText(
+              login.code,
+              style: styles.headline,
+              textAlign: TextAlign.center,
+            ),
           ),
           const SizedBox(height: RivuletSpacing.s16),
           Wrap(
@@ -967,11 +993,16 @@ class _QrDialogState extends State<_QrDialog> with WidgetsBindingObserver {
           runSpacing: RivuletSpacing.s8,
           children: [
             AppButton.secondary(
+              key: const ValueKey<String>('qr-cancel'),
+              focusNode: _cancelNode,
+              autofocus: true,
               label: AppStrings.of(context).common_cancel,
               onActivate: () => Navigator.pop(context, false),
             ),
             if (_error != null)
               AppButton.primary(
+                key: const ValueKey<String>('qr-new-code'),
+                focusNode: _newCodeNode,
                 label: AppStrings.of(context).providers_newCode,
                 onActivate: _begin,
               ),
@@ -1038,6 +1069,7 @@ class _LinkQrDialog extends StatelessWidget {
         Align(
           alignment: Alignment.centerRight,
           child: AppButton.primary(
+            key: const ValueKey<String>('link-qr-cancel'),
             label: AppStrings.of(context).common_cancel,
             autofocus: true,
             onActivate: () => Navigator.pop(context),

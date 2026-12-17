@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:contracts/fakes.dart';
 
 import 'package:content_sources/content_sources.dart';
@@ -63,6 +61,9 @@ class _Client extends TmdbClient {
     bool crew = false,
     String? searchText,
     bool trending = false,
+    bool instant = false,
+    int? searchLimit,
+    Object? cancel,
   }) async {
     titleRequests.add((
       query: TitleQuery(
@@ -87,6 +88,18 @@ class _Client extends TmdbClient {
       ),
       page: page,
     ));
+    if (personId != null) {
+      return TmdbTitlePage(
+        items: [
+          for (var i = 1; i <= 12; i++)
+            TmdbTitle(
+              id: personId * 100 + i,
+              isTv: isTv,
+              title: 'Credit $personId-$i',
+            ),
+        ],
+      );
+    }
     return const TmdbTitlePage(items: []);
   }
 }
@@ -109,6 +122,7 @@ class _Catalogue extends TmdbCatalogue {
     countries: const [TmdbCountry('GB', 'United Kingdom')],
     people: const [
       TmdbPerson('Fixture actor', 'Hero', null, id: 9),
+      TmdbPerson('Second actor', 'Friend', null, id: 11),
       TmdbPerson('Fixture director', 'Director', null, id: 10, isCrew: true),
     ],
   );
@@ -308,6 +322,34 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('Known For and grid follow the selected actor after Back', (
+    tester,
+  ) async {
+    final client = _Client();
+    final catalogue = _Catalogue(client);
+    addTearDown(catalogue.dispose);
+    await _openDetail(tester, catalogue, _movie);
+    for (final id in [9, 11]) {
+      final chip = find.byKey(ValueKey('cast-member-$id'));
+      await tester.ensureVisible(chip);
+      await tester.tap(chip);
+      await tester.pumpAndSettle();
+      final known = tester.widget<MediaRow>(
+        find.byKey(const ValueKey('person-known-for')),
+      );
+      expect(known.items.map((item) => item.title), [
+        for (var i = 1; i <= 10; i++) 'Credit $id-$i',
+      ]);
+      _expectQuery(
+        tester,
+        TitleQuery(kind: TitleKind.tv, base: TitleBase.person, personId: id),
+      );
+      expect(client.titleRequests.last.query.personId, id);
+      Navigator.of(tester.element(find.byType(PersonDetailScreen))).pop();
+      await tester.pumpAndSettle();
+    }
+  });
 
   for (final crew in [false, true]) {
     testWidgets(

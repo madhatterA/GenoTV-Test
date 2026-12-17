@@ -102,14 +102,12 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(prefs.fullscreen.value, isTrue);
     expect(controller.currentState.isPlaying, isTrue);
-    // Esc: fullscreen first, a second Esc leaves the player.
+    // Esc: fullscreen first, a second Esc (after the 300 ms anti-cascade guard)
+    // leaves the player.
     await _key(tester, LogicalKeyboardKey.escape);
     expect(prefs.fullscreen.value, isFalse);
     expect(exits, 0);
-    // The input router's de-bounce runs on a real clock.
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 150)),
-    );
+    await tester.pump(const Duration(milliseconds: 350));
     await _key(tester, LogicalKeyboardKey.escape);
     await tester.pump(const Duration(seconds: 1));
     expect(exits, 1);
@@ -189,6 +187,8 @@ void main() {
     expect(controller.volumes.last, 0.5);
     Slider slider() => tester.widget<Slider>(find.byType(Slider));
     expect(slider().value, 0.5);
+    // Hidden HUD: plain Up/Down adjust volume ±5%.
+    await _hideControls(tester);
     await _key(tester, LogicalKeyboardKey.arrowUp);
     expect(controller.volumes.last, 0.55);
     expect(find.text('Volume 55%'), findsOneWidget);
@@ -275,4 +275,116 @@ void main() {
     await tester.pump(const Duration(seconds: 8));
     await controller.dispose();
   });
+
+  testWidgets(
+    'N01: Desktop visible-HUD Down enters controls; arrows traverse without volume/seek hijacking; Shift+Up adjusts volume; keypress resets auto-hide',
+    (tester) async {
+      final prefs = _Prefs()..volume = 0.5;
+      final controller = await _open(tester, prefs);
+      // Wait 4s (just before 5s auto-hide) and press Shift+Up: volume rises AND
+      // auto-hide resets for another 5s.
+      await tester.pump(const Duration(seconds: 4));
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await _key(tester, LogicalKeyboardKey.arrowUp);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      expect(controller.volumes.last, 0.55);
+      await tester.pump(const Duration(seconds: 3));
+      expect(
+        find.byKey(const ValueKey<String>('player-desktop-pill')),
+        findsOneWidget,
+      );
+
+      // Pressing Down from video surface enters HUD controls; once inside,
+      // arrows traverse without hijacking volume or seeking.
+      final volumesBefore = controller.volumes.length;
+      final seeksBefore = controller.recordedSeeks.length;
+      await _key(tester, LogicalKeyboardKey.arrowDown);
+      expect(
+        FocusManager.instance.primaryFocus?.debugLabel,
+        'player-play-pause',
+      );
+      await _key(tester, LogicalKeyboardKey.arrowRight);
+      await _key(tester, LogicalKeyboardKey.arrowLeft);
+      expect(controller.volumes.length, volumesBefore);
+      expect(controller.recordedSeeks.length, seeksBefore);
+
+      // Hide HUD; Tab reveals HUD and enters controls.
+      await _hideControls(tester);
+      await _key(tester, LogicalKeyboardKey.tab);
+      await tester.pump();
+      expect(
+        FocusManager.instance.primaryFocus?.debugLabel,
+        'player-play-pause',
+      );
+      await controller.dispose();
+    },
+  );
+
+  testWidgets(
+    'N02: Desktop Escape works with hidden HUD and when a control holds focus',
+    (tester) async {
+      final prefs = _Prefs();
+      var exits = 0;
+      var controller = await _open(tester, prefs, onExit: () => exits++);
+      // Hidden HUD -> Escape exits player.
+      await _hideControls(tester);
+      await _key(tester, LogicalKeyboardKey.escape);
+      await tester.pump(const Duration(seconds: 1));
+      expect(exits, 1);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await controller.dispose();
+
+      // Focused control button -> Escape exits player.
+      exits = 0;
+      controller = await _open(tester, prefs, onExit: () => exits++);
+      await _key(tester, LogicalKeyboardKey.arrowDown);
+      expect(
+        FocusManager.instance.primaryFocus?.debugLabel,
+        'player-play-pause',
+      );
+      await _key(tester, LogicalKeyboardKey.escape);
+      await tester.pump(const Duration(seconds: 1));
+      expect(exits, 1);
+      await controller.dispose();
+    },
+  );
+
+  testWidgets(
+    'N05: mediaFastForward/mediaRewind show badges, stack, and are blocked when panel or error is open',
+    (tester) async {
+      final prefs = _Prefs();
+      final controller = await _open(tester, prefs);
+      await _key(tester, LogicalKeyboardKey.mediaFastForward);
+      expect(
+        controller.recordedSeeks.last,
+        const Duration(minutes: 5, seconds: 30),
+      );
+      expect(find.text('+30 s'), findsOneWidget);
+
+      await _key(tester, LogicalKeyboardKey.mediaFastForward);
+      expect(
+        controller.recordedSeeks.last,
+        const Duration(minutes: 6),
+      );
+      expect(find.text('+60 s'), findsOneWidget);
+
+      // Open options panel: media seek keys must NOT seek behind the panel.
+      await tester.tap(find.byKey(const ValueKey<String>('player-box-options')));
+      await tester.pumpAndSettle();
+      final countWhilePanelOpen = controller.recordedSeeks.length;
+      await _key(tester, LogicalKeyboardKey.mediaFastForward);
+      await _key(tester, LogicalKeyboardKey.mediaRewind);
+      expect(controller.recordedSeeks.length, countWhilePanelOpen);
+
+      // Close panel, enter error overlay: media keys must NOT seek on error.
+      await _key(tester, LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      controller.failWith(PlaybackFailure.openFailed(cause: StateError('err')));
+      await tester.pump();
+      await _key(tester, LogicalKeyboardKey.mediaFastForward);
+      expect(controller.recordedSeeks.length, countWhilePanelOpen);
+      await tester.pump(const Duration(seconds: 2));
+      await controller.dispose();
+    },
+  );
 }

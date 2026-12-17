@@ -23,10 +23,16 @@ void main() {
                   buyAsQr: true,
                   load: () async => <UiProviderAccount>[
                     UiProviderAccount(
-                      id: 'source-a',
-                      name: 'Source A',
+                      id: 'moviejavan',
+                      name: 'MovieJavan',
                       login: UiProviderLogin.credentials,
-                      buyUrl: Uri.parse('https://source-a.example/account/register'),
+                      buyUrl: Uri.parse('https://moviejavan.com/register'),
+                    ),
+                    const UiProviderAccount(
+                      id: 'ccloud',
+                      name: 'CCloud',
+                      login: UiProviderLogin.apiKey,
+                      loggedIn: true,
                     ),
                   ],
                   onCredentials: (_, _, _) async => null,
@@ -43,13 +49,20 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('provider-card-ccloud')),
+        matching: find.text('Change API Key'),
+      ),
+      findsOneWidget,
+    );
     expect(find.byKey(const ValueKey('playlink-no-files')), findsOneWidget);
     expect(find.text('Import .torrent'), findsNothing);
-    await tester.tap(find.byKey(const ValueKey('provider-buy-source-a')));
+    await tester.tap(find.byKey(const ValueKey('provider-buy-moviejavan')));
     await tester.pumpAndSettle();
     expect(bought, isEmpty);
     expect(find.byKey(const ValueKey('link-qr')), findsOneWidget);
-    expect(find.text('source-a.example/account/register'), findsOneWidget);
+    expect(find.text('moviejavan.com/register'), findsOneWidget);
   });
 
   testWidgets('free first with Free tag; Buy while signed out; sign in refreshes', (
@@ -58,7 +71,7 @@ void main() {
     tester.view.physicalSize = const Size(1280, 1600);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    var digiSignedIn = false;
+    var mjSignedIn = false;
     final bought = <Uri>[];
     await tester.pumpWidget(
       MaterialApp(
@@ -67,60 +80,60 @@ void main() {
         home: ProvidersScreen(
           load: () async => <UiProviderAccount>[
             UiProviderAccount(
-              id: 'source-a',
-              name: 'Source A',
+              id: 'moviejavan',
+              name: 'MovieJavan',
               login: UiProviderLogin.credentials,
-              buyUrl: Uri.parse('https://source-a.example/account/register'),
-              loggedIn: digiSignedIn,
+              buyUrl: Uri.parse('https://moviejavan.com/register'),
+              loggedIn: mjSignedIn,
             ),
-            const UiProviderAccount(id: 'source-b', name: 'Source B'),
+            const UiProviderAccount(id: 'ccloud', name: 'CCloud'),
             UiProviderAccount(
-              id: 'source-c',
-              name: 'Source C',
+              id: 'unavailable-p',
+              name: 'Unavailable',
               login: UiProviderLogin.unavailable,
-              buyUrl: Uri.parse('https://source-c.example'),
+              buyUrl: Uri.parse('https://unavailable.example'),
             ),
           ],
           onCredentials: (id, user, password) async {
             if (password == 'network') throw StateError('Login failed');
             if (password != 'right') return 'Wrong password';
-            digiSignedIn = true;
+            mjSignedIn = true;
             return null;
           },
           onStartQr: (_) async => throw UnimplementedError(),
           onPollQr: (_, _) async => false,
-          onLogout: (_) async => digiSignedIn = false,
+          onLogout: (_) async => mjSignedIn = false,
           onBuy: (url) async => bought.add(url),
         ),
       ),
     );
     await tester.pumpAndSettle();
-    final sourceB = tester.getTopLeft(
-      find.byKey(const ValueKey('provider-card-source-b')),
+    final ccloud = tester.getTopLeft(
+      find.byKey(const ValueKey('provider-card-ccloud')),
     );
-    final sourceA = tester.getTopLeft(
-      find.byKey(const ValueKey('provider-card-source-a')),
+    final mj = tester.getTopLeft(
+      find.byKey(const ValueKey('provider-card-moviejavan')),
     );
-    expect(sourceB.dy, lessThan(sourceA.dy));
-    expect(find.byKey(const ValueKey('provider-free-source-b')), findsOneWidget);
+    expect(ccloud.dy, lessThan(mj.dy));
+    expect(find.byKey(const ValueKey('provider-free-ccloud')), findsOneWidget);
     expect(
-      find.byKey(const ValueKey('provider-free-source-a')),
+      find.byKey(const ValueKey('provider-free-moviejavan')),
       findsNothing,
     );
-    expect(find.byKey(const ValueKey('provider-buy-source-b')), findsNothing);
+    expect(find.byKey(const ValueKey('provider-buy-ccloud')), findsNothing);
     expect(
-      find.byKey(const ValueKey('provider-buy-source-c')),
+      find.byKey(const ValueKey('provider-buy-unavailable-p')),
       findsOneWidget,
     );
     expect(
-      find.byKey(const ValueKey('provider-login-source-c')),
+      find.byKey(const ValueKey('provider-login-unavailable-p')),
       findsNothing,
     );
 
-    await tester.tap(find.byKey(const ValueKey('provider-buy-source-a')));
-    expect(bought.single.host, 'source-a.example');
+    await tester.tap(find.byKey(const ValueKey('provider-buy-moviejavan')));
+    expect(bought.single.host, 'moviejavan.com');
 
-    await tester.tap(find.byKey(const ValueKey('provider-login-source-a')));
+    await tester.tap(find.byKey(const ValueKey('provider-login-moviejavan')));
     await tester.pumpAndSettle();
     await tester.enterText(
       find.descendant(
@@ -174,11 +187,60 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Signed in'), findsOneWidget);
     expect(
-      find.byKey(const ValueKey('provider-logout-source-a')),
+      find.byKey(const ValueKey('provider-logout-moviejavan')),
       findsOneWidget,
     );
     // Buy goes away once signed in.
-    expect(find.byKey(const ValueKey('provider-buy-source-a')), findsNothing);
+    expect(find.byKey(const ValueKey('provider-buy-moviejavan')), findsNothing);
+  });
+
+  testWidgets('DigiMoviez always enforces QR-only sign-in across TV/mobile/desktop', (
+    tester,
+  ) async {
+    for (final tv in [false, true]) {
+      tester.view.physicalSize = tv ? const Size(1920, 1080) : const Size(800, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: const [AppStrings.delegate],
+          theme: AppTheme.dark(tv: tv),
+          home: Scaffold(
+            body: ProvidersScreen(
+              buyAsQr: tv,
+              load: () async => const [
+                // Even if passed UiProviderLogin.credentials, ProvidersScreen enforces QR-only.
+                UiProviderAccount(
+                  id: 'digimoviez',
+                  name: 'DigiMoviez',
+                  login: UiProviderLogin.credentials,
+                ),
+              ],
+              onCredentials: (_, _, _) async =>
+                  throw StateError('DigiMoviez must never invoke password login'),
+              onStartQr: (_) async => UiQrLogin(
+                code: 'dm-qr-1',
+                url: Uri.parse('https://digimoviez.com/qr/dm-qr-1'),
+                expiresIn: const Duration(minutes: 2),
+                pollEvery: const Duration(seconds: 2),
+              ),
+              onPollQr: (_, _) async => false,
+              onLogout: (_) async {},
+              onBuy: (_) async {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Sign in with QR code'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('provider-login-digimoviez')));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byKey(const ValueKey('provider-qr')), findsOneWidget);
+      expect(find.byKey(const ValueKey('provider-password')), findsNothing);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+    }
   });
 
   Future<void> pumpQr(
@@ -195,7 +257,7 @@ void main() {
         home: Scaffold(
           body: ProvidersScreen(
             load: () async => const [
-              UiProviderAccount(id: 'qr', name: 'QR Source', login: UiProviderLogin.qr),
+              UiProviderAccount(id: 'qr', name: '30nama', login: UiProviderLogin.qr),
             ],
             onCredentials: (_, _, _) async => null,
             onStartQr: (_) async => UiQrLogin(

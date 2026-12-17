@@ -25,14 +25,20 @@ final class RivuletTokens extends ThemeExtension<RivuletTokens> {
     required this.typeStyles,
   });
 
-  /// The one theme (DESIGN_SPEC §4.8). [tv] selects the TV type column.
-  factory RivuletTokens.dark({required bool tv}) => RivuletTokens(
-    colors: RivuletColors.dark(),
-    geometry: RivuletGeometry.standard,
-    motion: RivuletMotion.standard,
-    focus: RivuletFocusMetrics.standard,
-    typeStyles: RivuletTypeStyles.forColors(RivuletColors.dark(), tv: tv),
-  );
+  /// The one theme (DESIGN_SPEC §4.8). [tv] selects the TV type column and
+  /// [compact] selects the Compact Phone (`<600w`) type column.
+  factory RivuletTokens.dark({required bool tv, bool compact = false}) =>
+      RivuletTokens(
+        colors: RivuletColors.dark(),
+        geometry: RivuletGeometry.standard,
+        motion: RivuletMotion.standard,
+        focus: RivuletFocusMetrics.standard,
+        typeStyles: RivuletTypeStyles.forColors(
+          RivuletColors.dark(),
+          tv: tv,
+          compact: compact,
+        ),
+      );
 
   /// The only font family (DESIGN_SPEC §4.2); bundled by `packages/ui`.
   static const String fontFamily = 'Vazirmatn';
@@ -504,52 +510,65 @@ final class RivuletTypeStyles {
     required this.panelRowCaption,
   });
 
-  /// Six roles from DESIGN_SPEC §4.2; [tv] picks the TV size column. Letter
-  /// spacing is 0 everywhere (Persian joining). `height` is the English line
-  /// height; the Farsi heights are the `*HeightFa` constants (used by ch04).
+  /// Six roles from the 3-tier proportional matrix (Compact Phone `<600w`,
+  /// Desktop `1280-1800w`, 10-Foot TV on `1280x720`). Letter spacing is 0
+  /// everywhere (Persian joining). `height` is the English line height; the
+  /// Farsi heights are the `*HeightFa` constants.
   factory RivuletTypeStyles.forColors(
     RivuletColors colors, {
     required bool tv,
+    bool compact = false,
   }) {
     // TV secondary text is 75% white (Part 07 p01).
     final secondary = tv ? const Color(0xBFFFFFFF) : colors.textSecondary;
+    final useCompact = compact && !tv;
     TextStyle style(
-      double phoneDesktop,
-      double tvSize,
+      double compactPhone,
+      double desktopTv,
       FontWeight weight,
       double height,
       Color color,
     ) => TextStyle(
       fontFamily: RivuletTokens.fontFamily,
       package: RivuletTokens.fontPackage,
-      fontSize: tv ? tvSize : phoneDesktop,
+      fontSize: useCompact ? compactPhone : desktopTv,
       fontWeight: weight,
       height: height,
       letterSpacing: 0,
       color: color,
     );
     return RivuletTypeStyles(
-      display: style(34, 38, FontWeight.w700, 1.15, colors.textPrimary),
-      title: style(24, 28, FontWeight.w700, 1.2, colors.textPrimary),
-      headline: style(19, 22, FontWeight.w600, 1.25, colors.textPrimary),
-      body: style(16, 20, FontWeight.w400, 1.45, colors.textPrimary),
-      label: style(15, 18, FontWeight.w500, 1.3, colors.textPrimary),
-      caption: style(14, 17, FontWeight.w500, 1.3, secondary),
+      display: style(30, 34, FontWeight.w700, 1.15, colors.textPrimary),
+      title: style(22, 24, FontWeight.w700, 1.2, colors.textPrimary),
+      headline: style(18, 19, FontWeight.w600, 1.25, colors.textPrimary),
+      body: style(15, 16, FontWeight.w400, 1.45, colors.textPrimary),
+      label: style(14, 15, FontWeight.w500, 1.3, colors.textPrimary),
+      caption: style(13, 14, FontWeight.w500, 1.3, secondary),
       panelRow: TextStyle(
         fontFamily: RivuletTokens.fontFamily,
         package: RivuletTokens.fontPackage,
-        fontSize: 28,
+        fontSize: 18,
         fontWeight: FontWeight.w600,
         color: colors.textPrimary,
       ),
       panelRowCaption: TextStyle(
         fontFamily: RivuletTokens.fontFamily,
         package: RivuletTokens.fontPackage,
-        fontSize: 18,
+        fontSize: 14,
         color: secondary,
       ),
     );
   }
+
+  /// Resolves the proportional type scale for [formFactor].
+  factory RivuletTypeStyles.forFormFactor(
+    RivuletColors colors,
+    FormFactor formFactor,
+  ) => RivuletTypeStyles.forColors(
+    colors,
+    tv: formFactor == FormFactor.tv,
+    compact: formFactor == FormFactor.phone,
+  );
 
   /// Farsi line heights per role (DESIGN_SPEC §4.2), applied in ch04.
   static const double displayHeightFa = 1.3;
@@ -616,7 +635,7 @@ abstract final class RivuletSpacing {
   static double gutter(FormFactor f) => switch (f) {
     FormFactor.phone => s16,
     FormFactor.desktop => s32,
-    FormFactor.tv => s48,
+    FormFactor.tv => s40,
   };
 
   /// Page gutter for this screen: on a phone in landscape it also clears the
@@ -637,10 +656,10 @@ abstract final class RivuletSpacing {
   /// Gap from a section header to its row.
   static double headerGap(FormFactor f) => f == FormFactor.tv ? s16 : s12;
 
-  /// Title-safe zone of the TV canvas (960 x 540): 5% of each edge, rounded
-  /// up to the 4 px grid vertically. Every TV overlay stays inside it.
-  static const double tvSafeX = 48;
-  static const double tvSafeY = 28;
+  /// Title-safe zone of the unified 1280 x 720 TV canvas (40 horiz / 24 vert).
+  /// Every TV overlay stays inside it.
+  static const double tvSafeX = 40;
+  static const double tvSafeY = 24;
   static const EdgeInsets tvSafe = EdgeInsets.symmetric(
     horizontal: tvSafeX,
     vertical: tvSafeY,
@@ -656,13 +675,14 @@ abstract final class RivuletSpacing {
       controlTop(f) + RivuletControlSize.m.height(f) + s16;
 }
 
-/// Control height tiers (Part 07 p02). Heights per form factor; TV on the
-/// 960-wide canvas. S chips, M buttons/fields, L hero actions, XL play/pause.
+/// Control height tiers (3-tier proportional matrix: Phone `<600w`, Desktop
+/// `1280-1800w`, 10-Foot TV on `1280x720`). S chips, M buttons/fields,
+/// L hero actions, XL play/pause.
 enum RivuletControlSize {
-  s(40, 32, 44, 16, 16, 20),
-  m(48, 40, 52, 20, 20, 24),
-  l(56, 48, 64, 24, 24, 28),
-  xl(64, 56, 74, 28, 28, 32);
+  s(36, 32, 32, 16, 16, 18),
+  m(48, 40, 40, 20, 20, 20),
+  l(56, 48, 48, 24, 24, 24),
+  xl(64, 56, 56, 28, 28, 28);
 
   const RivuletControlSize(
     this._phone,
@@ -751,7 +771,7 @@ final class RivuletSizes {
         heroTextMaxWidth: w - 2 * gutter,
         menuPanelWidth: math.min(320, w * 0.85),
         settingsContentMaxWidth: w,
-        settingsRowMinHeight: 56,
+        settingsRowMinHeight: 52,
         dialogMaxWidth: w - 32,
       ),
       FormFactor.desktop => RivuletSizes._(
@@ -766,9 +786,9 @@ final class RivuletSizes {
         continueCardWidth: (w * 0.21).clamp(260, 380).toDouble(),
         heroHeight: math.min(h * 0.7, w * 0.5),
         heroTextMaxWidth: 560,
-        menuPanelWidth: 300,
+        menuPanelWidth: 260,
         settingsContentMaxWidth: 720,
-        settingsRowMinHeight: 52,
+        settingsRowMinHeight: 48,
         dialogMaxWidth: 440,
       ),
       FormFactor.tv => RivuletSizes._(
@@ -779,13 +799,13 @@ final class RivuletSizes {
         iconGlyph: RivuletControlSize.m.glyph(FormFactor.tv),
         buttonHeight: RivuletControlSize.m.height(FormFactor.tv),
         menuPillHeight: RivuletControlSize.m.height(FormFactor.tv),
-        posterWidth: 148,
-        continueCardWidth: 280,
+        posterWidth: 156,
+        continueCardWidth: 288,
         heroHeight: h * 0.72,
         heroTextMaxWidth: 520,
-        menuPanelWidth: 340,
+        menuPanelWidth: 280,
         settingsContentMaxWidth: 720,
-        settingsRowMinHeight: 60,
+        settingsRowMinHeight: 48,
         dialogMaxWidth: 520,
       ),
     };

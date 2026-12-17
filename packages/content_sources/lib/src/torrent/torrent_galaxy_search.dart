@@ -21,14 +21,21 @@ class TorrentGalaxySearch {
     required this.http,
     required this.logger,
     this.baseUrl = 'https://torrentgalaxy.info',
+    this.enabled = false,
   });
 
   final ProviderHttp http;
   final AppLogger logger;
   final String baseUrl;
+
+  /// Disabled by default (P10): TorrentGalaxy HTML table layout is dead and
+  /// otherwise spams `"TorrentGalaxy page has no results table"` on every
+  /// torrent resolve.
+  final bool enabled;
   final _titleParser = ParseTorrentTitle();
 
   Future<List<TorrentResult>> search(MediaItem item) async {
+    if (!enabled) return const [];
     var query = item.title.trim();
     if (item.kind == MediaKind.movie && item.year != null) {
       query += ' ${item.year}';

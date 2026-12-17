@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:phosphor_flutter/phosphor_flutter.dart';
 
 import '../components/tinted_surface.dart';
+import '../platform/form_factor.dart';
 import '../theme/rivulet_tokens.dart';
 import 'player_control_rail.dart';
 import 'player_primary_transport.dart';
@@ -42,6 +43,11 @@ class PlayerDesktopPill extends StatefulWidget {
     this.onScrubUpdate,
     this.onScrubEnd,
     this.previewPosition,
+    this.isExternalScrubbing = false,
+    this.playPauseFocusNode,
+    this.scrubberFocusNode,
+    this.onScrubberKeyEvent,
+    this.onScrubberFocusChange,
     this.volume,
     this.onVolumeChanged,
     this.onVolumeChangeEnd,
@@ -69,6 +75,12 @@ class PlayerDesktopPill extends StatefulWidget {
   final ValueChanged<Duration>? onScrubUpdate;
   final ValueChanged<Duration>? onScrubEnd;
   final Duration? previewPosition;
+  final bool isExternalScrubbing;
+  final FocusNode? playPauseFocusNode;
+  final FocusNode? scrubberFocusNode;
+  final KeyEventResult Function(FocusNode node, KeyEvent event)?
+  onScrubberKeyEvent;
+  final ValueChanged<bool>? onScrubberFocusChange;
 
   @override
   State<PlayerDesktopPill> createState() => _PlayerDesktopPillState();
@@ -152,6 +164,9 @@ class _PlayerDesktopPillState extends State<PlayerDesktopPill> {
                       PlayerPrimaryTransport(
                         controller: widget.controller,
                         state: widget.state,
+                        autofocus: false,
+                        enableArrowShortcuts: false,
+                        playPauseFocusNode: widget.playPauseFocusNode,
                         // measured from infuse-ref/macos/macos_1.png: the
                         // play glyph bbox is ~33x39px at the reference's
                         // 2776px width (i.e. ~23x27 at 1920) — 56 diameter
@@ -214,6 +229,7 @@ class _PlayerDesktopPillState extends State<PlayerDesktopPill> {
                     controller: widget.controller,
                     state: widget.state,
                     compact: true,
+                    formFactor: FormFactor.desktop,
                     // Desktop's time labels measure about 15px in
                     // infuse-ref/macos/macos_1.png.
                     fontSize: 15,
@@ -223,6 +239,10 @@ class _PlayerDesktopPillState extends State<PlayerDesktopPill> {
                     onScrubUpdate: widget.onScrubUpdate,
                     onScrubEnd: widget.onScrubEnd,
                     previewPosition: widget.previewPosition,
+                    isExternalScrubbing: widget.isExternalScrubbing,
+                    focusNode: widget.scrubberFocusNode,
+                    onKeyEvent: widget.onScrubberKeyEvent,
+                    onFocusChange: widget.onScrubberFocusChange,
                   ),
                 ],
               ),

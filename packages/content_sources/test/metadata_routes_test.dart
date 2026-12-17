@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:content_sources/content_sources.dart';
@@ -29,7 +30,11 @@ void main() {
           'http://127.0.0.1:${second.port}$cataloguePath',
         ]);
       final http = ProviderHttp(null, BackupRouter(proxyUriOf: (_) => null));
-      final routes = MetadataRoutes(table, http);
+      final routes = MetadataRoutes(
+        table,
+        http,
+        scheduler: ResilientHttpScheduler.metadata(sleep: (_) async {}),
+      );
       try {
         expect(
           await routes.getJson(
@@ -47,7 +52,9 @@ void main() {
           ),
           {'ok': true},
         );
-        expect(firstCalls, 1);
+        // Bounded retry on first door: strictly 3 attempts (1 + 2 retries) on
+        // the first call, then remembered second door serves subsequent calls.
+        expect(firstCalls, 3);
         expect(paths, [
           '$cataloguePath/movie/1?language=en-US',
           '$cataloguePath/omdb/?i=tt1',
@@ -60,6 +67,213 @@ void main() {
       }
     },
   );
+
+  test(
+    'transient HTTP 503 on discover and genres recovers within <= 2 retries and populates tiles',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+
+      var discoverHits = 0;
+      var genreHits = 0;
+      server.listen((r) async {
+        if (r.uri.path.endsWith('/discover/movie')) {
+          discoverHits++;
+          if (discoverHits <= 2) {
+            r.response
+              ..statusCode = 503
+              ..headers.set('Retry-After', '1');
+            await r.response.close();
+            return;
+          }
+          r.response.headers.contentType = ContentType.json;
+          r.response.write(
+            jsonEncode({
+              'page': 1,
+              'total_pages': 1,
+              'results': [
+                {'id': 27205, 'title': 'Inception'},
+              ],
+            }),
+          );
+          await r.response.close();
+          return;
+        }
+        if (r.uri.path.endsWith('/genre/movie/list')) {
+          genreHits++;
+          if (genreHits == 1) {
+            r.response.statusCode = 503;
+            await r.response.close();
+            return;
+          }
+          r.response.headers.contentType = ContentType.json;
+          r.response.write(
+            jsonEncode({
+              'genres': [
+                {'id': 28, 'name': 'Action'},
+              ],
+            }),
+          );
+          await r.response.close();
+          return;
+        }
+        r.response.statusCode = 404;
+        await r.response.close();
+      });
+
+      var now = DateTime.utc(2026, 12, 16, 12);
+      final table = RouteTable(now: () => now)
+        ..define(metaTarget, ['http://127.0.0.1:${server.port}$cataloguePath']);
+      final http = ProviderHttp(null, BackupRouter(proxyUriOf: (_) => null));
+      addTearDown(http.close);
+      final delays = <Duration>[];
+      final routes = MetadataRoutes(
+        table,
+        http,
+        scheduler: ResilientHttpScheduler.metadata(
+          now: () => now,
+          sleep: (d) async {
+            delays.add(d);
+            now = now.add(d);
+          },
+        ),
+      );
+      final client = TmdbClient(
+        http: http,
+        fetchJson: routes.getJson,
+        clock: () => now,
+      );
+
+      final page = await client.titlePage(isTv: false, page: 1);
+      expect(page.items.map((t) => t.title), ['Inception']);
+      expect(discoverHits, 3);
+      expect(delays.first, const Duration(seconds: 1));
+
+      final genres = await client.genres(isTv: false);
+      expect(genres.map((g) => g.name), ['Action']);
+      expect(genreHits, 2);
+
+      // Genres cached for 24h: repeated call inside 24h makes 0 network hits.
+      now = now.add(const Duration(hours: 23));
+      expect((await client.genres(isTv: false)).map((g) => g.name), ['Action']);
+      expect(genreHits, 2);
+    },
+  );
+
+  test(
+    'persistent 503 stops after 3 attempts, never caches empty genres, opens circuit, and recovers on half-open probe',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+
+      var healthy = false;
+      var hits = 0;
+      server.listen((r) async {
+        hits++;
+        if (!healthy) {
+          r.response.statusCode = 503;
+          await r.response.close();
+          return;
+        }
+        r.response.headers.contentType = ContentType.json;
+        r.response.write(
+          jsonEncode({
+            'genres': [
+              {'id': 18, 'name': 'Drama'},
+            ],
+          }),
+        );
+        await r.response.close();
+      });
+
+      var now = DateTime.utc(2026, 12, 16, 12);
+      final route = 'http://127.0.0.1:${server.port}$cataloguePath';
+      final table = RouteTable(now: () => now)..define(metaTarget, [route]);
+      final http = ProviderHttp(null, BackupRouter(proxyUriOf: (_) => null));
+      addTearDown(http.close);
+      final routes = MetadataRoutes(
+        table,
+        http,
+        scheduler: ResilientHttpScheduler.metadata(
+          now: () => now,
+          sleep: (_) async {},
+        ),
+      );
+      final client = TmdbClient(
+        http: http,
+        fetchJson: routes.getJson,
+        clock: () => now,
+      );
+
+      // 3 consecutive failed operations (each strictly 3 attempts = 9 hits)
+      // open the circuit; empty genres are never cached.
+      for (var op = 1; op <= 3; op++) {
+        await expectLater(
+          client.genres(isTv: false),
+          throwsA(isA<ContentSourceFailure>()),
+        );
+        expect(hits, op * 3);
+      }
+      expect(table.circuitStateOf(metaTarget, route), RouteCircuitState.open);
+
+      // During 30s cooldown, circuit short-circuits with 0 network calls.
+      await expectLater(
+        client.genres(isTv: false),
+        throwsA(isA<ContentSourceFailure>()),
+      );
+      expect(hits, 9);
+
+      // After 30s cooldown, server is healthy -> 1 half-open probe restores
+      // the primary route and populates genres.
+      healthy = true;
+      now = now.add(const Duration(seconds: 30));
+      final genres = await client.genres(isTv: false);
+      expect(genres.map((g) => g.name), ['Drama']);
+      expect(hits, 10);
+      expect(table.circuitStateOf(metaTarget, route), RouteCircuitState.closed);
+    },
+  );
+
+  test(
+    'discover and trending fall back to stale cache on 503 after TTL expiry',
+    () async {
+      var now = DateTime.utc(2026, 12, 16, 12);
+      var fail = false;
+      var calls = 0;
+      final client = TmdbClient(
+        http: ProviderHttp(),
+        clock: () => now,
+        scheduler: ResilientHttpScheduler.metadata(
+          now: () => now,
+          sleep: (_) async {},
+        ),
+        fetchJson: (uri) async {
+          calls++;
+          if (fail) throw const ContentSourceFailure.unavailable(503);
+          return {
+            'page': 1,
+            'total_pages': 1,
+            'results': [
+              {'id': 42, 'title': 'Cached Hit'},
+            ],
+          };
+        },
+      );
+
+      final first = await client.trending(isTv: false);
+      expect(first.single.title, 'Cached Hit');
+      expect(calls, 1);
+
+      // Advance past 10m short TTL and fail with persistent 503.
+      now = now.add(const Duration(minutes: 15));
+      fail = true;
+      final fallback = await client.trending(isTv: false);
+      expect(fallback.single.title, 'Cached Hit');
+      // Strictly 3 bounded attempts (1 initial + 2 retries) before SWR fallback.
+      expect(calls, 4);
+    },
+  );
+
   test('Playtorrio title resolution uses the shared metadata route', () async {
     final seen = <Uri>[];
     TmdbHelper.metadataGet = (uri) async {

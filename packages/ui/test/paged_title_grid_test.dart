@@ -271,7 +271,7 @@ void main() {
     // 0 year, 1 country, 2 genre Action, 3 sort.
     await tester.tap(_chip(3));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Rating').last);
+    await tester.tap(find.text('TMDB rating').last);
     await tester.pumpAndSettle();
     expect(calls.last.sort, TitleSort.rating);
     await tester.tap(_chip(2));
@@ -303,6 +303,152 @@ void main() {
       find.byType(PagedTitleGrid),
       matchesGoldenFile('goldens/paged_title_grid_1400.png'),
     );
+  });
+
+  testWidgets(
+    'rapid sort toggling resets pagination, discards stale responses, and renders latest sort order',
+    (tester) async {
+      final calls = <(TitleSort, int)>[];
+      final pendingPage2 = Completer<TitlePage>();
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: const [AppStrings.delegate],
+          theme: AppTheme.dark(tv: false),
+          home: PagedTitleGrid(
+            title: 'Action',
+            initialQuery: TitleQuery(kind: TitleKind.movie, genreIds: [28]),
+            genres: const [TitleFilterOption(28, 'Action')],
+            source: (q, p) {
+              calls.add((q.sort, p));
+              if (q.sort == TitleSort.popularity && p == 1) {
+                return Future.value(
+                  TitlePage(
+                    items: List.generate(
+                      20,
+                      (i) => MediaItem(
+                        id: 'pop-1-$i',
+                        title: 'Hot $i',
+                        kind: MediaKind.movie,
+                      ),
+                    ),
+                    nextPage: 2,
+                  ),
+                );
+              }
+              if (q.sort == TitleSort.popularity && p == 2) {
+                return pendingPage2.future;
+              }
+              if (q.sort == TitleSort.rating && p == 1) {
+                return Future.value(
+                  TitlePage(
+                    items: [
+                      MediaItem(
+                        id: 'rate-1',
+                        title: 'Top Rated Winner',
+                        kind: MediaKind.movie,
+                      ),
+                      MediaItem(
+                        id: 'rate-2',
+                        title: 'Runner Up',
+                        kind: MediaKind.movie,
+                      ),
+                    ],
+                    nextPage: null,
+                  ),
+                );
+              }
+              return Future.value(TitlePage(items: const [], nextPage: null));
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      // Scroll to trigger page 2 load under popularity sort.
+      await tester.drag(
+        find.byKey(const ValueKey('media-grid')),
+        const Offset(0, -1400),
+      );
+      await tester.pump();
+      expect(calls, [(TitleSort.popularity, 1), (TitleSort.popularity, 2)]);
+
+      // Rapidly toggle sorts while popularity page 2 is still in flight.
+      final bar = tester.widget<FilterBar>(find.byType(FilterBar));
+      bar.onChanged(bar.query.copyWith(sort: TitleSort.rating));
+      await tester.pump();
+      bar.onChanged(
+        tester
+            .widget<FilterBar>(find.byType(FilterBar))
+            .query
+            .copyWith(sort: TitleSort.releaseDate),
+      );
+      await tester.pump();
+      bar.onChanged(
+        tester
+            .widget<FilterBar>(find.byType(FilterBar))
+            .query
+            .copyWith(sort: TitleSort.rating),
+      );
+      await tester.pump();
+
+      // Complete stale popularity page 2; it must be discarded and page 1 of latest sort (rating) loaded.
+      pendingPage2.complete(
+        TitlePage(
+          items: [
+            MediaItem(
+              id: 'stale-2',
+              title: 'Stale Page 2',
+              kind: MediaKind.movie,
+            ),
+          ],
+          nextPage: 3,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(calls, [
+        (TitleSort.popularity, 1),
+        (TitleSort.popularity, 2),
+        (TitleSort.rating, 1),
+      ]);
+      expect(find.text('Stale Page 2'), findsNothing);
+      expect(find.text('Hot 0'), findsNothing);
+      expect(
+        tester.widget<MediaGrid>(find.byType(MediaGrid)).items.map((i) => i.id),
+        ['rate-1', 'rate-2'],
+      );
+      final cards = tester
+          .widgetList<PosterCard>(find.byType(PosterCard))
+          .map((p) => p.item.title)
+          .toList();
+      expect(cards, ['Top Rated Winner', 'Runner Up']);
+    },
+  );
+
+  test('sortTitles places unrated last and breaks rating ties by voteCount', () {
+    final items = [
+      MediaItem(id: 'unrated', title: 'Unrated', kind: MediaKind.movie),
+      MediaItem(id: 'tie_low', title: 'Tie Low Votes', kind: MediaKind.movie),
+      MediaItem(id: 'tie_high', title: 'Tie High Votes', kind: MediaKind.movie),
+      MediaItem(id: 'best', title: 'Best', kind: MediaKind.movie),
+    ];
+    final metadata = {
+      'unrated': TitleMetadata(rating: 0, voteCount: 999, popularity: 0),
+      'tie_low': TitleMetadata(rating: 8.5, voteCount: 100, popularity: 20),
+      'tie_high': TitleMetadata(rating: 8.5, voteCount: 500, popularity: 10),
+      'best': TitleMetadata(rating: 9.2, voteCount: 50, popularity: 5),
+    };
+    final byRating = sortTitles(
+      items,
+      TitleQuery(kind: TitleKind.movie, sort: TitleSort.rating),
+      metadata,
+    );
+    expect(byRating.map((i) => i.id), ['best', 'tie_high', 'tie_low', 'unrated']);
+    final byPop = sortTitles(
+      items,
+      TitleQuery(kind: TitleKind.movie, sort: TitleSort.popularity),
+      metadata,
+    );
+    expect(byPop.map((i) => i.id), ['tie_low', 'tie_high', 'best', 'unrated']);
   });
 }
 

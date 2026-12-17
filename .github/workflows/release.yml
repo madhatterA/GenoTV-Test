@@ -6,7 +6,7 @@ on:
       version:
         description: Artifact label
         required: true
-        default: v0.4.3-alpha
+        default: v0.4.4-alpha
         type: string
       native-run-id:
         description: Reuse successful same-ref native artifacts from this workflow run (or comma-separated run IDs) when recipes match; failed or missing platforms rebuild
@@ -19,6 +19,16 @@ on:
         type: string
       require-macos-native-reuse:
         description: Fail before macOS source compilation if its artifact from native-run-id cannot be reused
+        required: false
+        default: false
+        type: boolean
+      require-ios-native-reuse:
+        description: Fail before iOS source compilation if its artifact from native-run-id cannot be reused
+        required: false
+        default: false
+        type: boolean
+      require-tvos-native-reuse:
+        description: Fail before tvOS source compilation if its artifact from native-run-id cannot be reused
         required: false
         default: false
         type: boolean
@@ -36,6 +46,8 @@ on:
           - all
           - android
           - apple
+          - ios
+          - tvos
           - macos
           - windows
           - macos-windows
@@ -43,6 +55,11 @@ on:
         description: Fail before Android source compilation if its artifact from native-run-id cannot be reused
         required: false
         default: false
+        type: boolean
+      test-build:
+        description: Build GenoTV-Test (test_app) with GENOTV_DEBUG_LOG=true, GENOTV_DRIVER=tv on TVs, and Cloudflare R2 test clips
+        required: false
+        default: true
         type: boolean
 
 permissions:
@@ -52,6 +69,8 @@ permissions:
 env:
   FLUTTER_VERSION: '3.47.4'
   ARTIFACT_RETENTION_DAYS: 90
+  ARTIFACT_PREFIX: ${{ inputs['test-build'] == true && 'GenoTV-Test' || 'GenoTV' }}
+  DEFAULT_R2_PUBLIC_URL: 'https://pub-4d78ad69207b4443a6e9f16ac3a9d381.r2.dev'
 
 jobs:
   macos:
@@ -70,7 +89,7 @@ jobs:
           REQUIRE_NATIVE_REUSE: ${{ inputs['require-macos-native-reuse'] }}
         shell: bash
         run: |
-          args=(--reuse-native --platform "$NATIVE_PLATFORM" --label "$NATIVE_LABEL" --relabel "${{ inputs.version }}" --native-run-id "$NATIVE_RUN_ID")
+          args=(--reuse-native --platform "$NATIVE_PLATFORM" --label "$NATIVE_LABEL" --relabel "${{ inputs.version }}" --artifact-prefix "$ARTIFACT_PREFIX" --native-run-id "$NATIVE_RUN_ID")
           if [[ "${REQUIRE_NATIVE_REUSE:-false}" == true ]]; then args+=(--require-reuse); fi
           python3 tool/audit_release_artifact.py "${args[@]}"
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
@@ -141,18 +160,18 @@ jobs:
           PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: GenoTV-Test-native-macos-${{ inputs.version }}
+          name: ${{ env.ARTIFACT_PREFIX }}-native-macos-${{ inputs.version }}
           path: GenoTV-native-macos.tar.gz*
           retention-days: 90
 
   apple-mobile:
-    if: ${{ inputs.targets == 'all' || inputs.targets == 'apple' }}
+    if: ${{ inputs.targets == 'all' || inputs.targets == 'apple' || inputs.targets == 'ios' || inputs.targets == 'tvos' }}
     runs-on: macos-26
     timeout-minutes: 330
     strategy:
       fail-fast: false
       matrix:
-        platform: [ios, tvos]
+        platform: ${{ fromJson(inputs.targets == 'ios' && '["ios"]' || (inputs.targets == 'tvos' && '["tvos"]' || '["ios","tvos"]')) }}
     env:
       LIBMPV_PLATFORM: ${{ matrix.platform }}
       LIBARIA2_PLATFORM: ${{ matrix.platform }}
@@ -167,7 +186,12 @@ jobs:
           NATIVE_RUN_ID: ${{ inputs['native-run-id'] }}
           NATIVE_PLATFORM: ${{ matrix.platform }}
           NATIVE_LABEL: ${{ inputs['native-label'] }}
-        run: python3 tool/audit_release_artifact.py --reuse-native --platform "$NATIVE_PLATFORM" --label "$NATIVE_LABEL" --relabel "${{ inputs.version }}" --native-run-id "$NATIVE_RUN_ID"
+          REQUIRE_NATIVE_REUSE: ${{ matrix.platform == 'ios' && inputs['require-ios-native-reuse'] || (matrix.platform == 'tvos' && inputs['require-tvos-native-reuse']) }}
+        shell: bash
+        run: |
+          args=(--reuse-native --platform "$NATIVE_PLATFORM" --label "$NATIVE_LABEL" --relabel "${{ inputs.version }}" --artifact-prefix "$ARTIFACT_PREFIX" --native-run-id "$NATIVE_RUN_ID")
+          if [[ "${REQUIRE_NATIVE_REUSE:-false}" == true ]]; then args+=(--require-reuse); fi
+          python3 tool/audit_release_artifact.py "${args[@]}"
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         if: steps.native_reuse.outputs.hit != 'true'
         with:
@@ -316,7 +340,7 @@ jobs:
           PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: GenoTV-Test-native-${{ matrix.platform }}-${{ inputs.version }}
+          name: ${{ env.ARTIFACT_PREFIX }}-native-${{ matrix.platform }}-${{ inputs.version }}
           path: GenoTV-native-${{ matrix.platform }}.tar.gz*
           retention-days: 90
 
@@ -336,7 +360,7 @@ jobs:
           REQUIRE_NATIVE_REUSE: ${{ inputs['require-android-native-reuse'] }}
         shell: bash
         run: |
-          args=(--reuse-native --platform "$NATIVE_PLATFORM" --label "$NATIVE_LABEL" --relabel "${{ inputs.version }}" --native-run-id "$NATIVE_RUN_ID")
+          args=(--reuse-native --platform "$NATIVE_PLATFORM" --label "$NATIVE_LABEL" --relabel "${{ inputs.version }}" --artifact-prefix "$ARTIFACT_PREFIX" --native-run-id "$NATIVE_RUN_ID")
           if [[ "${REQUIRE_NATIVE_REUSE:-false}" == true ]]; then args+=(--require-reuse); fi
           python3 tool/audit_release_artifact.py "${args[@]}"
       - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
@@ -395,7 +419,7 @@ jobs:
           PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: GenoTV-Test-native-android-${{ inputs.version }}
+          name: ${{ env.ARTIFACT_PREFIX }}-native-android-${{ inputs.version }}
           path: GenoTV-native-android.tar.gz*
           retention-days: 90
 
@@ -415,7 +439,7 @@ jobs:
           REQUIRE_NATIVE_REUSE: ${{ inputs['require-windows-native-reuse'] }}
         shell: bash
         run: |
-          args=(--reuse-native --platform "$NATIVE_PLATFORM" --label "$NATIVE_LABEL" --relabel "${{ inputs.version }}" --native-run-id "$NATIVE_RUN_ID")
+          args=(--reuse-native --platform "$NATIVE_PLATFORM" --label "$NATIVE_LABEL" --relabel "${{ inputs.version }}" --artifact-prefix "$ARTIFACT_PREFIX" --native-run-id "$NATIVE_RUN_ID")
           if [[ "${REQUIRE_NATIVE_REUSE:-false}" == true ]]; then args+=(--require-reuse); fi
           python tool/audit_release_artifact.py "${args[@]}"
       - uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e # v2.33.0
@@ -471,13 +495,13 @@ jobs:
           PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: GenoTV-Test-native-windows-${{ inputs.version }}
+          name: ${{ env.ARTIFACT_PREFIX }}-native-windows-${{ inputs.version }}
           path: GenoTV-native-windows.tar.gz*
           retention-days: 90
 
-  apps:
+  ios-app:
     needs: apple-mobile
-    if: ${{ !cancelled() && (inputs.targets == 'all' || inputs.targets == 'apple') }}
+    if: ${{ !cancelled() && (needs.apple-mobile.result == 'success' || needs.apple-mobile.result == 'failure') && (inputs.targets == 'all' || inputs.targets == 'apple' || inputs.targets == 'ios') }}
     strategy:
       fail-fast: false
       matrix:
@@ -485,9 +509,6 @@ jobs:
           - target: ios
             runner: macos-26
             native: ios
-          - target: tvos
-            runner: macos-26
-            native: tvos
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
     steps: &package-steps
@@ -577,7 +598,7 @@ jobs:
           cache: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: GenoTV-Test-native-${{ matrix.native }}-${{ inputs.version }}
+          name: ${{ env.ARTIFACT_PREFIX }}-native-${{ matrix.native }}-${{ inputs.version }}
           path: native-artifact
       - name: Verify and restore native artifact
         shell: bash
@@ -646,72 +667,120 @@ jobs:
           git -C "$RUNNER_TEMP/flutter-tvos" fetch --depth 1 origin 8241f95b140b36396a249e7c4597f13c1532df66
           git -C "$RUNNER_TEMP/flutter-tvos" checkout --detach FETCH_HEAD
           echo "$RUNNER_TEMP/flutter-tvos/bin" >> "$GITHUB_PATH"
-      - name: Build app package
+      - name: Check version parity and build app package
         shell: bash
         env:
-          BUILD_NUMBER: '20'
           TARGET: ${{ matrix.target }}
-          VERSION: ${{ inputs.version }}
+          TEST_BUILD: ${{ inputs['test-build'] }}
+          ARTIFACT_VERSION: ${{ inputs.version }}
+          GENOTV_R2_PUBLIC_URL: ${{ vars.GENOTV_R2_PUBLIC_URL }}
         run: |
           set -euo pipefail
           output="$PWD"
-          BUILD_NAME_FULL="${VERSION#v}"
-          BUILD_NAME_NUMERIC="${BUILD_NAME_FULL%%-*}"
+          py=python3
+          if [[ "${{ runner.os }}" == Windows ]]; then py=python; fi
+          APP_VERSION="$(sed -n 's/^version: *//p' app/pubspec.yaml | head -1 | tr -d '\r ')"
+          if [[ -z "$APP_VERSION" ]]; then
+            echo "missing version in app/pubspec.yaml" >&2
+            exit 1
+          fi
+          parity_args=(
+            --check-version-parity
+            --repo-root "$output"
+            --expected-app-version "$APP_VERSION"
+            --require-app-version
+          )
+          if [[ "${TEST_BUILD:-false}" == "true" ]]; then
+            parity_args+=(--require-test-app)
+          fi
+          "$py" tool/audit_release_artifact.py "${parity_args[@]}"
+          BUILD_NAME="${APP_VERSION%%+*}"
+          BUILD_NUMBER="${APP_VERSION##*+}"
+          if [[ "$BUILD_NUMBER" == "$APP_VERSION" || -z "$BUILD_NUMBER" ]]; then
+            BUILD_NUMBER="1"
+          fi
+          DEFINES=(--dart-define=GENOTV_APP_VERSION="$APP_VERSION")
+          APP_DIR="app"
+          if [[ "${TEST_BUILD:-false}" == "true" ]]; then
+            APP_DIR="test_app"
+            git archive HEAD test_app | tar -xf - -C "$GENOTV_BUILD_ROOT"
+            DEFINES+=(--dart-define=GENOTV_DEBUG_LOG=true)
+            R2_URL="$(printf '%s' "${GENOTV_R2_PUBLIC_URL:-}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+            if [[ -z "$R2_URL" ]]; then
+              R2_URL="$DEFAULT_R2_PUBLIC_URL"
+            fi
+            if [[ -n "$R2_URL" ]]; then
+              DEFINES+=(--dart-define=GENOTV_R2_PUBLIC_URL="$R2_URL")
+            fi
+            if [[ "$TARGET" == "tvos" ]]; then
+              DEFINES+=(--dart-define=GENOTV_DRIVER=tv)
+            fi
+          fi
+          BUILD_FLAGS=(--build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER")
           cd "$GENOTV_BUILD_ROOT"
           case "$TARGET" in
             macos)
               flutter config --enable-macos-desktop --enable-macos-arm64-only
-              (cd test_app && flutter pub get --enforce-lockfile && GENOTV_MACOS_NATIVE_ARCHIVE_VERIFIED=1 flutter build macos --release --no-pub --build-name="$BUILD_NAME_NUMERIC" --build-number="$BUILD_NUMBER")
+              (cd "$APP_DIR" && flutter pub get --enforce-lockfile && GENOTV_MACOS_NATIVE_ARCHIVE_VERIFIED=1 flutter build macos --release --no-pub "${BUILD_FLAGS[@]}" "${DEFINES[@]}")
               mkdir dmg-root
-              cp -R test_app/build/macos/Build/Products/Release/GenoTVTest.app dmg-root/
+              if [[ "${TEST_BUILD:-false}" == "true" ]]; then
+                cp -R "$APP_DIR"/build/macos/Build/Products/Release/GenoTVTest.app dmg-root/
+                DMG_VOLNAME="GenoTV Test"
+              else
+                cp -R "$APP_DIR"/build/macos/Build/Products/Release/*.app dmg-root/
+                DMG_VOLNAME="GenoTV"
+              fi
               ln -s /Applications dmg-root/Applications
-              hdiutil create -quiet -ov -fs HFS+ -format UDZO -volname "GenoTV Test" -srcfolder dmg-root "$output/GenoTV-Test-${VERSION}-macos.dmg"
-              PACKAGE="GenoTV-Test-${VERSION}-macos.dmg" ;;
+              hdiutil create -quiet -ov -fs HFS+ -format UDZO -volname "$DMG_VOLNAME" -srcfolder dmg-root "$output/${ARTIFACT_PREFIX}-${ARTIFACT_VERSION}-macos.dmg"
+              PACKAGE="${ARTIFACT_PREFIX}-${ARTIFACT_VERSION}-macos.dmg" ;;
             ios)
-              (cd test_app && flutter pub get --enforce-lockfile && flutter build ios --release --no-pub --no-codesign --build-name="$BUILD_NAME_NUMERIC" --build-number="$BUILD_NUMBER")
+              (cd "$APP_DIR" && flutter pub get --enforce-lockfile && flutter build ios --release --no-pub --no-codesign "${BUILD_FLAGS[@]}" "${DEFINES[@]}")
               mkdir Payload
-              cp -R test_app/build/ios/iphoneos/Runner.app Payload/
+              cp -R "$APP_DIR"/build/ios/iphoneos/Runner.app Payload/
               python3 "$output/tool/prepare_apple_release.py" Payload/Runner.app
-              zip -qry "$output/GenoTV-Test-${VERSION}-ios-unsigned.ipa" Payload
-              PACKAGE="GenoTV-Test-${VERSION}-ios-unsigned.ipa" ;;
+              zip -qry "$output/${ARTIFACT_PREFIX}-${ARTIFACT_VERSION}-ios-unsigned.ipa" Payload
+              PACKAGE="${ARTIFACT_PREFIX}-${ARTIFACT_VERSION}-ios-unsigned.ipa" ;;
             tvos)
-              (cd test_app && flutter-tvos pub get --enforce-lockfile && flutter-tvos build tvos --release --no-pub --no-codesign --build-name="$BUILD_NAME_NUMERIC" --build-number="$BUILD_NUMBER")
+              (cd "$APP_DIR" && flutter-tvos pub get --enforce-lockfile && flutter-tvos build tvos --release --no-pub --no-codesign "${BUILD_FLAGS[@]}" "${DEFINES[@]}")
               mkdir Payload
-              cp -R test_app/build/tvos/Release-appletvos/Runner.app Payload/
+              cp -R "$APP_DIR"/build/tvos/Release-appletvos/Runner.app Payload/
               python3 "$output/tool/prepare_apple_release.py" Payload/Runner.app
-              zip -qry "$output/GenoTV-Test-${VERSION}-tvos-unsigned.ipa" Payload
-              PACKAGE="GenoTV-Test-${VERSION}-tvos-unsigned.ipa" ;;
+              zip -qry "$output/${ARTIFACT_PREFIX}-${ARTIFACT_VERSION}-tvos-unsigned.ipa" Payload
+              PACKAGE="${ARTIFACT_PREFIX}-${ARTIFACT_VERSION}-tvos-unsigned.ipa" ;;
             windows)
-              (cd test_app && flutter pub get --enforce-lockfile && flutter build windows --release --no-pub --build-name="$BUILD_NAME_NUMERIC" --build-number="$BUILD_NUMBER")
-              PACKAGE="GenoTV-Test-${VERSION}-windows-setup.exe" ;;
+              (cd "$APP_DIR" && flutter pub get --enforce-lockfile && flutter build windows --release --no-pub "${BUILD_FLAGS[@]}" "${DEFINES[@]}")
+              PACKAGE="${ARTIFACT_PREFIX}-${ARTIFACT_VERSION}-windows-setup.exe" ;;
           esac
           echo "PACKAGE=$PACKAGE" >> "$GITHUB_ENV"
+          echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
+          echo "BUILD_NAME=$BUILD_NAME" >> "$GITHUB_ENV"
+          echo "APP_DIR=$APP_DIR" >> "$GITHUB_ENV"
       - name: Build Windows installer
         if: matrix.target == 'windows'
         shell: pwsh
-        env:
-          VERSION: ${{ inputs.version }}
         run: |
-          $version = $env:VERSION
-          $versionFull = $version -replace '^v', ''
-          $versionNumeric = ($versionFull -split '-', 2)[0]
-          $source = (Resolve-Path "$env:GENOTV_BUILD_ROOT/test_app/build/windows/x64/runner/Release").Path
-          $scriptPath = Join-Path $env:RUNNER_TEMP "GenoTVTest.iss"
+          $isTest = "$env:APP_DIR" -eq "test_app"
+          $appId = if ($isTest) { '{{7F4B2C91-8D3A-4E62-A915-3C6E9F10B842}' } else { '{{A3CBCA04-3B83-4B79-9B0A-1D4E8FBE3118}' }
+          $appName = if ($isTest) { 'GenoTV Test' } else { 'GenoTV' }
+          $exeName = if ($isTest) { 'genotv_test.exe' } else { 'video_player.exe' }
+          $prefix = $env:ARTIFACT_PREFIX
+          $source = (Resolve-Path "$env:GENOTV_BUILD_ROOT/$env:APP_DIR/build/windows/x64/runner/Release").Path
+          $scriptPath = Join-Path $env:RUNNER_TEMP "$prefix.iss"
           $iss = @"
           [Setup]
-          AppId={{7F4B2C91-8D3A-4E62-A915-3C6E9F10B842}
-          AppName=GenoTV Test
-          AppVersion=$versionNumeric
+          AppId=$appId
+          AppName=$appName
+          AppVersion=$env:BUILD_NAME
           AppPublisher=GenoTV
-          DefaultDirName={localappdata}\Programs\GenoTV Test
-          DefaultGroupName=GenoTV Test
+          DefaultDirName={localappdata}\Programs\$appName
+          DefaultGroupName=$appName
           DisableProgramGroupPage=yes
           AllowNoIcons=yes
           PrivilegesRequired=lowest
           ArchitecturesAllowed=x64compatible
           ArchitecturesInstallIn64BitMode=x64
           OutputDir=$env:GITHUB_WORKSPACE
-          OutputBaseFilename=GenoTV-Test-$version-windows-setup
+          OutputBaseFilename=$prefix-${{ inputs.version }}-windows-setup
           Compression=lzma2/ultra64
           SolidCompression=yes
           WizardStyle=modern
@@ -723,11 +792,11 @@ jobs:
           Source: "$source\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
 
           [Icons]
-          Name: "{autoprograms}\GenoTV Test"; Filename: "{app}\genotv_test.exe"; Check: not WizardNoIcons
-          Name: "{autodesktop}\GenoTV Test"; Filename: "{app}\genotv_test.exe"; Tasks: desktopicon; Check: not WizardNoIcons
+          Name: "{autoprograms}\$appName"; Filename: "{app}\$exeName"; Check: not WizardNoIcons
+          Name: "{autodesktop}\$appName"; Filename: "{app}\$exeName"; Tasks: desktopicon; Check: not WizardNoIcons
 
           [Run]
-          Filename: "{app}\genotv_test.exe"; Description: "Launch GenoTV Test"; Flags: postinstall nowait skipifsilent
+          Filename: "{app}\$exeName"; Description: "Launch $appName"; Flags: postinstall nowait skipifsilent
           "@
           Set-Content -Path $scriptPath -Value $iss -Encoding UTF8
           $compiler = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
@@ -740,20 +809,34 @@ jobs:
         shell: bash
         run: |
           if [[ "${{ matrix.target }}" == macos ]]; then
-            python3 tool/audit_release_artifact.py --platform macos-dmg "$PACKAGE"
+            python3 tool/audit_release_artifact.py --platform macos-dmg --artifact-prefix "$ARTIFACT_PREFIX" --expected-version "$APP_VERSION" "$PACKAGE"
           else
-            python3 tool/audit_release_artifact.py --platform "${{ matrix.target }}" "$PACKAGE"
+            python3 tool/audit_release_artifact.py --platform "${{ matrix.target }}" --artifact-prefix "$ARTIFACT_PREFIX" --expected-version "$APP_VERSION" "$PACKAGE"
           fi
       - name: Audit installed Windows installer
         if: matrix.target == 'windows'
         shell: pwsh
-        run: python tool/audit_release_artifact.py --platform windows-installer --source-directory "$env:GENOTV_BUILD_ROOT/test_app/build/windows/x64/runner/Release" $env:PACKAGE
+        run: python tool/audit_release_artifact.py --platform windows-installer --artifact-prefix "$env:ARTIFACT_PREFIX" --source-directory "$env:GENOTV_BUILD_ROOT/$env:APP_DIR/build/windows/x64/runner/Release" $env:PACKAGE
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: GenoTV-Test-${{ inputs.version }}-${{ matrix.target }}
+          name: ${{ env.ARTIFACT_PREFIX }}-${{ inputs.version }}-${{ matrix.target }}
           path: ${{ env.PACKAGE }}
           if-no-files-found: error
           retention-days: 30
+
+  tvos-app:
+    needs: apple-mobile
+    if: ${{ !cancelled() && (needs.apple-mobile.result == 'success' || needs.apple-mobile.result == 'failure') && (inputs.targets == 'all' || inputs.targets == 'apple' || inputs.targets == 'tvos') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: tvos
+            runner: macos-26
+            native: tvos
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    steps: *package-steps
 
   macos-app:
     if: ${{ inputs.targets == 'all' || inputs.targets == 'apple' || inputs.targets == 'macos' || inputs.targets == 'macos-windows' }}
@@ -799,7 +882,7 @@ jobs:
           cache: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: GenoTV-Test-native-android-${{ inputs.version }}
+          name: ${{ env.ARTIFACT_PREFIX }}-native-android-${{ inputs.version }}
           path: native-artifact
       - name: Verify and restore Android native artifact
         shell: bash
@@ -846,15 +929,52 @@ jobs:
           printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=genotv-ci\nkeyPassword=%s\n' \
             "$signing_store" "$signing_password" "$signing_password" > "$signing_properties"
           printf 'ORG_GRADLE_PROJECT_keyProps=%s\n' "$signing_properties" >> "$GITHUB_ENV"
-      - name: Build Android phone and TV packages
+      - name: Check version parity and build Android phone and TV packages
         shell: bash
         env:
-          BUILD_NUMBER: '20'
-          VERSION: ${{ inputs.version }}
+          TEST_BUILD: ${{ inputs['test-build'] }}
+          ARTIFACT_VERSION: ${{ inputs.version }}
+          GENOTV_R2_PUBLIC_URL: ${{ vars.GENOTV_R2_PUBLIC_URL }}
         run: |
           set -euo pipefail
-          BUILD_NAME_FULL="${VERSION#v}"
-          cd "$GENOTV_BUILD_ROOT/test_app"
+          APP_VERSION="$(sed -n 's/^version: *//p' app/pubspec.yaml | head -1 | tr -d '\r ')"
+          if [[ -z "$APP_VERSION" ]]; then
+            echo "missing version in app/pubspec.yaml" >&2
+            exit 1
+          fi
+          parity_args=(
+            --check-version-parity
+            --repo-root "$PWD"
+            --expected-app-version "$APP_VERSION"
+            --require-app-version
+          )
+          if [[ "${TEST_BUILD:-false}" == "true" ]]; then
+            parity_args+=(--require-test-app)
+          fi
+          python3 tool/audit_release_artifact.py "${parity_args[@]}"
+          BUILD_NAME="${APP_VERSION%%+*}"
+          BUILD_NUMBER="${APP_VERSION##*+}"
+          if [[ "$BUILD_NUMBER" == "$APP_VERSION" || -z "$BUILD_NUMBER" ]]; then
+            BUILD_NUMBER="1"
+          fi
+          DEFINES=(--dart-define=GENOTV_APP_VERSION="$APP_VERSION")
+          APP_DIR="app"
+          TV_DEFINES=()
+          if [[ "${TEST_BUILD:-false}" == "true" ]]; then
+            APP_DIR="test_app"
+            git archive HEAD test_app | tar -xf - -C "$GENOTV_BUILD_ROOT"
+            DEFINES+=(--dart-define=GENOTV_DEBUG_LOG=true)
+            R2_URL="$(printf '%s' "${GENOTV_R2_PUBLIC_URL:-}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+            if [[ -z "$R2_URL" ]]; then
+              R2_URL="$DEFAULT_R2_PUBLIC_URL"
+            fi
+            if [[ -n "$R2_URL" ]]; then
+              DEFINES+=(--dart-define=GENOTV_R2_PUBLIC_URL="$R2_URL")
+            fi
+            TV_DEFINES+=(--dart-define=GENOTV_DRIVER=tv)
+          fi
+          echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
+          cd "$GENOTV_BUILD_ROOT/$APP_DIR"
           for attempt in 1 2 3; do
             if flutter pub get --enforce-lockfile; then
               break
@@ -870,7 +990,7 @@ jobs:
             shift
             local attempt
             for attempt in 1 2 3; do
-              if flutter build apk --release --no-pub --target-platform "$platform" --build-name="$BUILD_NAME_FULL" --build-number="$BUILD_NUMBER" "$@"; then
+              if flutter build apk --release --no-pub --target-platform "$platform" --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER" "${DEFINES[@]}" "$@"; then
                 return 0
               fi
               if (( attempt == 3 )); then
@@ -881,32 +1001,35 @@ jobs:
             done
           }
           build_apk android-arm,android-arm64,android-x64
-          cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/GenoTV-Test-${VERSION}-android-phone.apk"
-          build_apk android-arm64 --split-per-abi
-          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "$GITHUB_WORKSPACE/GenoTV-Test-${VERSION}-android-tv-64.apk"
-          build_apk android-arm --split-per-abi
-          cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk "$GITHUB_WORKSPACE/GenoTV-Test-${VERSION}-android-tv-32.apk"
+          cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/${ARTIFACT_PREFIX}-${ARTIFACT_VERSION}-android-phone.apk"
+          build_apk android-arm64 --split-per-abi "${TV_DEFINES[@]}"
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "$GITHUB_WORKSPACE/${ARTIFACT_PREFIX}-${ARTIFACT_VERSION}-android-tv-64.apk"
+          build_apk android-arm --split-per-abi "${TV_DEFINES[@]}"
+          cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk "$GITHUB_WORKSPACE/${ARTIFACT_PREFIX}-${ARTIFACT_VERSION}-android-tv-32.apk"
       - name: Audit all Android packages before upload
         shell: bash
+        env:
+          ARTIFACT_VERSION: ${{ inputs.version }}
         run: |
-          for variant in android-phone android-tv-64 android-tv-32; do
-            python3 tool/audit_release_artifact.py --platform "$variant" "GenoTV-Test-${{ inputs.version }}-${variant}.apk"
+          for apk in "${ARTIFACT_PREFIX}-${ARTIFACT_VERSION}"-android-{phone,tv-64,tv-32}.apk; do
+            suffix="${apk#${ARTIFACT_PREFIX}-${ARTIFACT_VERSION}-}"
+            python3 tool/audit_release_artifact.py --platform "${suffix%.apk}" --artifact-prefix "$ARTIFACT_PREFIX" --expected-version "$APP_VERSION" "$apk"
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: GenoTV-Test-${{ inputs.version }}-android-phone
-          path: GenoTV-Test-${{ inputs.version }}-android-phone.apk
+          name: ${{ env.ARTIFACT_PREFIX }}-${{ inputs.version }}-android-phone
+          path: ${{ env.ARTIFACT_PREFIX }}-${{ inputs.version }}-android-phone.apk
           if-no-files-found: error
           retention-days: 30
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: GenoTV-Test-${{ inputs.version }}-android-tv-64
-          path: GenoTV-Test-${{ inputs.version }}-android-tv-64.apk
+          name: ${{ env.ARTIFACT_PREFIX }}-${{ inputs.version }}-android-tv-64
+          path: ${{ env.ARTIFACT_PREFIX }}-${{ inputs.version }}-android-tv-64.apk
           if-no-files-found: error
           retention-days: 30
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: GenoTV-Test-${{ inputs.version }}-android-tv-32
-          path: GenoTV-Test-${{ inputs.version }}-android-tv-32.apk
+          name: ${{ env.ARTIFACT_PREFIX }}-${{ inputs.version }}-android-tv-32
+          path: ${{ env.ARTIFACT_PREFIX }}-${{ inputs.version }}-android-tv-32.apk
           if-no-files-found: error
           retention-days: 30

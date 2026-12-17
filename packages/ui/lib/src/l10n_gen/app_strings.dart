@@ -848,6 +848,12 @@ abstract class AppStrings {
   /// **'There is not enough free storage space to start this stream. Free up space or lower the cache size limit in Settings, then try again.'**
   String get failure_transportDiskInsufficient;
 
+  /// Failure UI: transportMemoryInsufficient; displayed in error states.
+  ///
+  /// In en, this message translates to:
+  /// **'Not enough memory is available to buffer this stream right now. Close other apps or lower the cache size limit in Settings, then try again.'**
+  String get failure_transportMemoryInsufficient;
+
   /// Failure UI: transportLocalNotFound; displayed in error states.
   ///
   /// In en, this message translates to:
@@ -4374,6 +4380,18 @@ abstract class AppStrings {
   /// In en, this message translates to:
   /// **'The native transport engine is unavailable.'**
   String get player_transportEngineUnavailable;
+
+  /// No description provided for @player_transportDiskInsufficient.
+  ///
+  /// In en, this message translates to:
+  /// **'Not enough free storage space for the media cache.'**
+  String get player_transportDiskInsufficient;
+
+  /// No description provided for @player_transportMemoryInsufficient.
+  ///
+  /// In en, this message translates to:
+  /// **'Not enough available memory to buffer this stream.'**
+  String get player_transportMemoryInsufficient;
 
   /// No description provided for @player_transportUnknownTransport.
   ///

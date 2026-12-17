@@ -778,4 +778,60 @@ void main() {
       });
     }
   }
+
+  testWidgets(
+    'N07: Escape inside Download Subtitles returns to Subtitles tab and restores focus to download-subtitles; Delay/Fill have FocusRing; InfoPanel scrolls on Up/Down',
+    (tester) async {
+      await _mount(tester, form: FormFactor.desktop);
+      await _open(tester, 'options');
+      // Never autofocuses Close X on open.
+      expect(
+        FocusManager.instance.primaryFocus?.debugLabel,
+        isNot('close-player-overlay'),
+      );
+      // Delay +/- and Fill Screen switch are wrapped in FocusRing.
+      expect(
+        find.ancestor(
+          of: find.byKey(const ValueKey('subtitle-delay-plus')),
+          matching: find.byType(FocusRing),
+        ),
+        findsOneWidget,
+      );
+      // Enter Download Subtitles nested sub-panel and press Escape:
+      // must return to Subtitles tab, NOT close the whole Options panel!
+      final downloadBtn = find.byKey(const ValueKey('download-subtitles'));
+      await tester.ensureVisible(downloadBtn);
+      await tester.tap(downloadBtn);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('subtitle-sources-back')), findsOneWidget);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('player-overlay')), findsOneWidget);
+      expect(find.byKey(const ValueKey('subtitle-sources-back')), findsNothing);
+      expect(
+        FocusManager.instance.primaryFocus?.debugLabel,
+        'download-subtitles',
+      );
+
+      // Fill Screen switch has FocusRing.
+      await tester.tap(find.byKey(const ValueKey('options-section-Video')));
+      await tester.pumpAndSettle();
+      expect(
+        find.ancestor(
+          of: find.byKey(const ValueKey('fill-screen')),
+          matching: find.byType(FocusRing),
+        ),
+        findsOneWidget,
+      );
+
+      // InfoPanel scrolls with D-pad Up/Down when focused.
+      await tester.tap(find.byKey(const ValueKey('options-section-Info')));
+      await tester.pumpAndSettle();
+      final infoFocus = FocusManager.instance.rootScope.descendants.firstWhere(
+        (n) => n.debugLabel == 'info-panel-scroll',
+      );
+      expect(infoFocus.canRequestFocus, isTrue);
+    },
+  );
 }

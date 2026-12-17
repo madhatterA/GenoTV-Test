@@ -2,7 +2,7 @@
 // (debug level, so it lands in the same verbose log file as the app's own
 // requests and player events).
 import 'package:contracts/contracts.dart';
-import 'package:core/core.dart' show AppLogger;
+import 'package:core/core.dart' show AppFailure, AppLogger;
 import 'package:flutter/widgets.dart';
 
 import 'journey_core.dart';
@@ -61,7 +61,17 @@ class LoggingDriver implements LoggingDriverBase {
   @override
   PlaybackController? get player => inner.player;
   @override
+  AppFailure? get playbackFailure => inner.playbackFailure;
+  @override
+  String? get errorBannerMessage => inner.errorBannerMessage;
+  @override
   Size get viewport => inner.viewport;
+
+  @override
+  Future<bool> ensureVisible(Target target, {Target? within}) => _act(
+    'ensure visible $target${within == null ? '' : ' within $within'}',
+    () => inner.ensureVisible(target, within: within),
+  );
 
   @override
   Future<void> activate(Target target) =>

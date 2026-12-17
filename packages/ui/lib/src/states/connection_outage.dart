@@ -101,13 +101,25 @@ class ConnectionOutageBanner extends StatefulWidget {
 class _ConnectionOutageBannerState extends State<ConnectionOutageBanner> {
   ModalRoute<dynamic>? _route;
   LocalHistoryEntry? _history;
+  final FocusScopeNode _scopeNode = FocusScopeNode(
+    debugLabel: 'connection-outage-scope',
+  );
+  final FocusNode _retryNode = FocusNode(debugLabel: 'connection-outage-retry');
+  final FocusNode _dismissNode = FocusNode(
+    debugLabel: 'connection-outage-dismiss',
+  );
+  bool _wasVisible = false;
+  bool _wasRetrying = false;
   ConnectionOutageController get controller => widget.controller;
   Future<void> Function() get onRetry => widget.onRetry;
 
   @override
   void initState() {
     super.initState();
-    controller.addListener(_syncHistory);
+    controller.addListener(_onControllerChanged);
+    _wasVisible = controller.visible;
+    _wasRetrying = controller.retrying;
+    if (controller.visible) _scheduleFocusPrimary();
   }
 
   @override
@@ -125,11 +137,36 @@ class _ConnectionOutageBannerState extends State<ConnectionOutageBanner> {
   void didUpdateWidget(ConnectionOutageBanner oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != controller) {
-      oldWidget.controller.removeListener(_syncHistory);
+      oldWidget.controller.removeListener(_onControllerChanged);
       _removeHistory();
-      controller.addListener(_syncHistory);
+      controller.addListener(_onControllerChanged);
+      _wasVisible = controller.visible;
+      _wasRetrying = controller.retrying;
       _syncHistory();
+      if (controller.visible) _scheduleFocusPrimary();
     }
+  }
+
+  void _onControllerChanged() {
+    _syncHistory();
+    final becameVisible = controller.visible && !_wasVisible;
+    final retryingChanged = controller.retrying != _wasRetrying;
+    _wasVisible = controller.visible;
+    _wasRetrying = controller.retrying;
+    if (becameVisible || (controller.visible && retryingChanged)) {
+      _scheduleFocusPrimary();
+    }
+  }
+
+  void _scheduleFocusPrimary() {
+    if (widget.hasUsableContent) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !controller.visible || widget.hasUsableContent) return;
+      final target = controller.retrying ? _dismissNode : _retryNode;
+      if (target.context != null && target.canRequestFocus) {
+        target.requestFocus();
+      }
+    });
   }
 
   void _syncHistory() {
@@ -159,66 +196,93 @@ class _ConnectionOutageBannerState extends State<ConnectionOutageBanner> {
 
   @override
   void dispose() {
-    controller.removeListener(_syncHistory);
+    controller.removeListener(_onControllerChanged);
     _removeHistory();
+    _retryNode.dispose();
+    _dismissNode.dispose();
+    _scopeNode.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: controller,
-    builder: (context, _) => PopScope(
-      canPop: !controller.visible,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) controller.dismiss();
-      },
-      child: controller.visible
-          ? CallbackShortcuts(
-              bindings: {
-                const SingleActivator(LogicalKeyboardKey.escape):
-                    controller.dismiss,
-                const SingleActivator(LogicalKeyboardKey.goBack):
-                    controller.dismiss,
-              },
-              child: Semantics(
-                liveRegion: true,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    vertical: RivuletSpacing.s24,
-                  ),
-                  child: EmptyView(
-                    icon: PhosphorIconsRegular.wifiSlash,
-                    headline: AppStrings.of(context).state_offline,
-                    body: controller.retrying
-                        ? AppStrings.of(context).state_reconnecting
-                        : controller.retryFailed
-                        ? AppStrings.of(context).state_retryFailed
-                        : AppStrings.of(context).state_offlineBody,
-                    action: Wrap(
-                      alignment: WrapAlignment.center,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      spacing: RivuletSpacing.s12,
-                      runSpacing: RivuletSpacing.s12,
-                      children: [
-                        AppButton.primary(
-                          autofocus: !widget.hasUsableContent,
-                          label: AppStrings.of(context).common_retry,
-                          onActivate: controller.retrying
-                              ? null
-                              : () => controller.retry(onRetry),
-                        ),
-                        if (controller.retrying) const OrbLoader.small(),
-                        AppButton.secondary(
-                          label: AppStrings.of(context).common_dismiss,
-                          onActivate: controller.dismiss,
-                        ),
-                      ],
+    builder: (context, _) {
+      final actions = FocusTraversalGroup(
+        policy: OrderedTraversalPolicy(),
+        child: Wrap(
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: RivuletSpacing.s12,
+          runSpacing: RivuletSpacing.s12,
+          children: [
+            FocusTraversalOrder(
+              order: const NumericFocusOrder(1),
+              child: AppButton.primary(
+                focusNode: _retryNode,
+                autofocus: !widget.hasUsableContent,
+                label: AppStrings.of(context).common_retry,
+                onActivate: controller.retrying
+                    ? null
+                    : () => controller.retry(onRetry),
+              ),
+            ),
+            if (controller.retrying) const OrbLoader.small(),
+            FocusTraversalOrder(
+              order: const NumericFocusOrder(2),
+              child: AppButton.secondary(
+                focusNode: _dismissNode,
+                label: AppStrings.of(context).common_dismiss,
+                onActivate: controller.dismiss,
+              ),
+            ),
+          ],
+        ),
+      );
+      return PopScope(
+        canPop: !controller.visible,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) controller.dismiss();
+        },
+        child: controller.visible
+            ? CallbackShortcuts(
+                bindings: {
+                  const SingleActivator(LogicalKeyboardKey.escape):
+                      controller.dismiss,
+                  const SingleActivator(LogicalKeyboardKey.goBack):
+                      controller.dismiss,
+                  const SingleActivator(LogicalKeyboardKey.browserBack):
+                      controller.dismiss,
+                  const SingleActivator(LogicalKeyboardKey.gameButtonB):
+                      controller.dismiss,
+                },
+                child: Semantics(
+                  liveRegion: true,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      vertical: RivuletSpacing.s24,
+                    ),
+                    child: EmptyView(
+                      icon: PhosphorIconsRegular.wifiSlash,
+                      headline: AppStrings.of(context).state_offline,
+                      body: controller.retrying
+                          ? AppStrings.of(context).state_reconnecting
+                          : controller.retryFailed
+                          ? AppStrings.of(context).state_retryFailed
+                          : AppStrings.of(context).state_offlineBody,
+                      action: widget.hasUsableContent
+                          ? actions
+                          : FocusScope(
+                              node: _scopeNode,
+                              autofocus: true,
+                              child: actions,
+                            ),
                     ),
                   ),
                 ),
-              ),
-            )
-          : const SizedBox.shrink(),
-    ),
+              )
+            : const SizedBox.shrink(),
+      );
+    },
   );
 }

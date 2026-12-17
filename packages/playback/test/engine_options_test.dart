@@ -53,6 +53,28 @@ Future<File> _generate(String name, List<String> args) async {
   return (controller, player.platform as mk.NativePlayer);
 }
 
+/// Inject at the actual post-load sub-delay readback. A queued log message
+/// may arrive after open() has already read and published the new time-pos.
+class _LatePositionPlayer extends mk.NativePlayer {
+  _LatePositionPlayer() : super(configuration: const mk.PlayerConfiguration(vo: 'null'));
+
+  bool armed = false;
+  bool pushed = false;
+
+  @override
+  Future<String> getProperty(String property, {bool waitForInitialization = true}) async {
+    final value = await super.getProperty(property, waitForInitialization: waitForInitialization);
+    if (armed && !pushed && property == 'sub-delay') {
+      pushed = true;
+      state = state.copyWith(position: const Duration(seconds: 3), duration: const Duration(seconds: 8));
+      durationController.add(const Duration(seconds: 8));
+      positionController.add(const Duration(seconds: 3));
+      await Future<void>.delayed(Duration.zero);
+    }
+    return value;
+  }
+}
+
 class _SeekWithoutPositionEvent extends mk.Player {
   _SeekWithoutPositionEvent()
     : super(configuration: const mk.PlayerConfiguration(vo: 'null'));
@@ -311,10 +333,8 @@ void main() {
       '-f', 'lavfi', '-i', 'sine=frequency=440:duration=8',
       '-t', '8', '-c:v', 'mpeg4', '-c:a', 'aac',
     ]);
-    final player = mk.Player(
-      configuration: const mk.PlayerConfiguration(vo: 'null', logLevel: mk.MPVLogLevel.v),
-    );
-    final backend = player.platform as mk.NativePlayer;
+    final backend = _LatePositionPlayer();
+    final player = mk.Player(platformPlayer: backend);
     SurfaceOutput output(Future<void> Function() texture) => SurfaceOutput(
       attach: () async => throw UnsupportedError('headless property test'),
       texture: texture,
@@ -332,35 +352,21 @@ void main() {
       }),
     );
     final emitted = <PlaybackState>[];
-    // Old-file events arriving right after the media is loaded (_opened is true) and before
-    // open() has read the new position: open() sets sub-delay (logged by mpv) at exactly that point.
-    var pushed = false;
-    final late = player.stream.log.listen((log) {
-      if (pushed || !log.text.contains('sub-delay')) return;
-      pushed = true;
-      // The engine's own state still holds the old file (what _refreshFromPlayer reads).
-      backend.state = backend.state.copyWith(
-        position: const Duration(seconds: 3),
-        duration: const Duration(seconds: 8),
-      );
-      backend.durationController.add(const Duration(seconds: 8));
-      backend.positionController.add(const Duration(seconds: 3));
-    });
     final sub = second.state.listen(emitted.add);
     try {
       // The engine already played another file for over 2 s (a reused engine).
       await player.open(mk.Media(long.path, start: const Duration(seconds: 2)));
       await Future<void>.delayed(const Duration(seconds: 1));
       expect(double.parse(await backend.getProperty('time-pos')), greaterThanOrEqualTo(1.9));
+      backend.armed = true;
       await second.open(_clip.uri);
-      expect(pushed, isTrue);
+      expect(backend.pushed, isTrue);
       expect(emitted, isNotEmpty);
       expect(
         emitted.where((s) => s.position >= const Duration(seconds: 2)),
         isEmpty,
       );
     } finally {
-      await late.cancel();
       await sub.cancel();
       await second.dispose();
     }
@@ -781,6 +787,29 @@ void main() {
       expect(android(HdrPolicy.forceSdr, 'bt.1886', 'bt.2020'), isFalse);
       expect(android(HdrPolicy.auto, 'bt.1886', 'bt.709'), isFalse);
       expect(android(HdrPolicy.auto, null, 'bt.2020'), isFalse);
+    });
+
+    test('Dolby Vision colormatrix reports HDR for auto and passthrough, not forceSdr', () {
+      expect(
+        HdrPolicy.auto.reportsHdr('bt.1886', colormatrix: 'dolbyvision'),
+        isTrue,
+      );
+      expect(
+        HdrPolicy.passthrough.reportsHdr('bt.1886', colormatrix: 'dolbyvision'),
+        isTrue,
+      );
+      expect(
+        HdrPolicy.auto.reportsHdr(null, colormatrix: 'dolbyvision'),
+        isTrue,
+      );
+      expect(
+        HdrPolicy.forceSdr.reportsHdr('bt.1886', colormatrix: 'dolbyvision'),
+        isFalse,
+      );
+      expect(
+        HdrPolicy.auto.reportsHdr('bt.1886', colormatrix: 'bt.709'),
+        isFalse,
+      );
     });
 
     // Headless mpv exposes no decoded video params, so the decoded source's

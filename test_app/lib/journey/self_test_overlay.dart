@@ -23,23 +23,49 @@ import 'rerun_list.dart';
 import 'state_snapshot.dart';
 
 /// 'tv' = D-pad remote driver, 'phone' = touch driver, 'desktop' = keyboard and mouse.
-/// Unset: phones (iOS, Android) get the touch driver, everything else the desktop one;
-/// Android TV builds pass `--dart-define=GENOTV_DRIVER=tv`.
+/// Unset/empty: TV builds (`app.isTv == true`, covering Android TV and Apple TV /
+/// tvOS) automatically select `'tv'`; phones (iOS, Android) get `'phone'`, and
+/// everything else gets `'desktop'`.
 const _driverDefine = String.fromEnvironment('GENOTV_DRIVER');
-String get _driverKind => _driverDefine.isNotEmpty
-    ? _driverDefine
-    : (Platform.isIOS || Platform.isAndroid ? 'phone' : 'desktop');
+
+/// Resolves the journey driver kind (`'tv'`, `'phone'`, or `'desktop'`).
+String resolveDriverKind({
+  required bool isTv,
+  String driverDefine = _driverDefine,
+  bool? isMobileOs,
+}) {
+  final explicit = driverDefine.trim();
+  if (explicit.isNotEmpty) return explicit;
+  if (isTv) return 'tv';
+  final mobile = isMobileOs ?? (Platform.isIOS || Platform.isAndroid);
+  return mobile ? 'phone' : 'desktop';
+}
 
 /// Optional comma-separated step ids (`--dart-define=GENOTV_STEPS=P35,P60`):
 /// only those steps run (for re-checking a few without the whole stage).
 /// Same matching as the rerun list (rerun_list.dart).
 const _onlySteps = String.fromEnvironment('GENOTV_STEPS');
 
-JourneyDriver _newDriver(void Function(String) log) => switch (_driverKind) {
-  'tv' => TvDriver(platformName: Platform.operatingSystem, log: log),
-  'phone' => TouchDriver(platformName: Platform.operatingSystem),
-  _ => ElementDriver(platformName: Platform.operatingSystem),
-};
+/// Builds the [JourneyDriver] for this device, defaulting to [TvDriver]
+/// whenever [isTv] is true and [driverDefine] is unset or empty.
+JourneyDriver createJourneyDriver({
+  required bool isTv,
+  required void Function(String) log,
+  String driverDefine = _driverDefine,
+  String? platformName,
+  bool? isMobileOs,
+}) {
+  final os = platformName ?? Platform.operatingSystem;
+  return switch (resolveDriverKind(
+    isTv: isTv,
+    driverDefine: driverDefine,
+    isMobileOs: isMobileOs,
+  )) {
+    'tv' => TvDriver(platformName: os, log: log),
+    'phone' => TouchDriver(platformName: os),
+    _ => ElementDriver(platformName: os),
+  };
+}
 
 enum StageState { waiting, running, done, failed }
 
@@ -55,7 +81,10 @@ class TestRun extends ChangeNotifier {
   int rerunCount = 0;
 
   Future<void> _loadRerun() async {
-    final device = _newDriver(app.logger.info).name;
+    final device = createJourneyDriver(
+      isTv: app.isTv,
+      log: app.logger.info,
+    ).name;
     rerun = rerunEntries(
       await rootBundle.loadString('assets/rerun.txt'),
       device,
@@ -124,7 +153,10 @@ class TestRun extends ChangeNotifier {
           if (steps.any((s) => s.section == id)) id: StageState.waiting,
       });
     notifyListeners();
-    final inner = _newDriver(app.logger.info);
+    final inner = createJourneyDriver(
+      isTv: app.isTv,
+      log: app.logger.info,
+    );
     final ctx = JourneyContext(
       driver: LoggingDriver(inner, app.logger),
       app: app,

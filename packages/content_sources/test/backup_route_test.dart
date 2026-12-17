@@ -431,7 +431,8 @@ void main() {
       await (await r.send(client, 'GET', deadUri, {})).drain<void>();
       expect(failed, hasLength(1));
       expect(proxy.hits, hasLength(2));
-      // Forced second failure in a row is reported as twice.
+      // Circuit opens on the 3rd consecutive failure in a row.
+      expect(table.markFailed(key, 'direct'), isFalse);
       expect(table.markFailed(key, 'direct'), isTrue);
     });
 

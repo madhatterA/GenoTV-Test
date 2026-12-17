@@ -30,6 +30,7 @@ class _RowShell extends StatelessWidget {
     this.tag,
     this.trailing,
     this.onActivate,
+    this.focusNode,
   });
 
   final String title;
@@ -37,6 +38,7 @@ class _RowShell extends StatelessWidget {
   final String? tag;
   final Widget? trailing;
   final VoidCallback? onActivate;
+  final FocusNode? focusNode;
 
   @override
   Widget build(BuildContext context) {
@@ -81,6 +83,7 @@ class _RowShell extends StatelessWidget {
         descriptionWidget: both,
         trailing: trailing,
         onActivate: onActivate,
+        focusNode: focusNode,
       ),
       if (tag != null)
         Padding(
@@ -136,6 +139,7 @@ class SettingToggleRow extends StatelessWidget {
     required this.onChanged,
     this.tag,
     this.description,
+    this.focusNode,
     super.key,
   });
 
@@ -144,12 +148,14 @@ class SettingToggleRow extends StatelessWidget {
   final String? description;
   final bool value;
   final ValueChanged<bool> onChanged;
+  final FocusNode? focusNode;
 
   @override
   Widget build(BuildContext context) => _RowShell(
     title: title,
     description: description,
     tag: tag,
+    focusNode: focusNode,
     onActivate: () => onChanged(!value),
     trailing: AppSwitch(value: value),
   );
@@ -164,6 +170,7 @@ class SettingChoiceRow extends StatelessWidget {
     required this.onChanged,
     this.tag,
     this.description,
+    this.focusNode,
     super.key,
   });
 
@@ -174,12 +181,14 @@ class SettingChoiceRow extends StatelessWidget {
   final List<String> options;
   final String Function(String) labelOf;
   final ValueChanged<String> onChanged;
+  final FocusNode? focusNode;
 
   @override
   Widget build(BuildContext context) => _RowShell(
     title: title,
     description: description,
     tag: tag,
+    focusNode: focusNode,
     onActivate: () async {
       final picked = await showAppChoiceDialog<String>(
         context: context,
@@ -222,6 +231,7 @@ class SettingTextRow extends StatefulWidget {
     this.tag,
     this.description,
     this.multiline = false,
+    this.focusNode,
     super.key,
   });
 
@@ -233,6 +243,7 @@ class SettingTextRow extends StatefulWidget {
   final String initial;
   final ValueChanged<String> onChanged;
   final String? Function(String)? validate;
+  final FocusNode? focusNode;
 
   @override
   State<SettingTextRow> createState() => _SettingTextRowState();
@@ -266,6 +277,7 @@ class _SettingTextRowState extends State<SettingTextRow> {
         ),
         child: AppTextField(
           controller: _controller,
+          focusNode: widget.focusNode,
           hint: AppStrings.of(context).common_default,
           minLines: widget.multiline ? 3 : 1,
           maxLines: widget.multiline ? 8 : 1,
@@ -291,13 +303,16 @@ class SettingStepperRow extends StatefulWidget {
     required this.step,
     required this.unit,
     required this.onChanged,
+    this.settingId,
     this.tag,
     this.description,
     this.zeroLabel,
+    this.focusNode,
     super.key,
   });
 
   final String title;
+  final String? settingId;
   final String? tag;
   final String? description;
 
@@ -309,6 +324,7 @@ class SettingStepperRow extends StatefulWidget {
   final double step;
   final String unit;
   final ValueChanged<double> onChanged;
+  final FocusNode? focusNode;
 
   static String format(double v) => v == v.truncateToDouble()
       ? v.toInt().toString()
@@ -323,6 +339,9 @@ class _SettingStepperRowState extends State<SettingStepperRow> {
   final _minus = FocusNode(debugLabel: 'stepper-minus');
   final _plus = FocusNode(debugLabel: 'stepper-plus');
 
+  bool get _minusEnabled => widget.value > widget.min;
+  bool get _plusEnabled => widget.value < widget.max;
+
   @override
   void dispose() {
     _minus.dispose();
@@ -332,8 +351,25 @@ class _SettingStepperRowState extends State<SettingStepperRow> {
 
   void _move(double direction) {
     // Round away the binary noise of repeated 0.1 steps.
-    final next = (widget.value + direction * widget.step).clamp(widget.min, widget.max);
-    widget.onChanged((next * 1000).round() / 1000);
+    final next = (widget.value + direction * widget.step).clamp(
+      widget.min,
+      widget.max,
+    );
+    final rounded = (next * 1000).round() / 1000;
+    if (rounded <= widget.min &&
+        _minus.hasPrimaryFocus &&
+        _plus.canRequestFocus) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _plus.canRequestFocus) _plus.requestFocus();
+      });
+    } else if (rounded >= widget.max &&
+        _plus.hasPrimaryFocus &&
+        _minus.canRequestFocus) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _minus.canRequestFocus) _minus.requestFocus();
+      });
+    }
+    widget.onChanged(rounded);
   }
 
   Widget _button(
@@ -343,29 +379,88 @@ class _SettingStepperRowState extends State<SettingStepperRow> {
     double direction,
     bool enabled,
     FocusNode node,
-  ) => MergeSemantics(
-    child: FocusableAction(
-      key: ValueKey<String>('${widget.title}-$label'),
-      focusNode: node,
-      enabled: enabled,
-      onActivate: () => _move(direction),
-      semanticLabel: AppStrings.of(context).settings_adjust(label, widget.title),
-      focusRadius: BorderRadius.circular(RivuletRadius.full),
-      child: TintedSurface(
-        radius: RivuletRadius.full,
-        child: SizedBox.square(
-          dimension: AdaptiveBehavior.sizesOf(context).iconButton,
-          child: Icon(icon, size: AdaptiveBehavior.sizesOf(context).iconGlyph),
+  ) {
+    final action = MergeSemantics(
+      child: FocusableAction(
+        key: ValueKey<String>('${widget.title}-$label'),
+        focusNode: node,
+        enabled: enabled,
+        onActivate: () => _move(direction),
+        semanticLabel: AppStrings.of(context).settings_adjust(label, widget.title),
+        focusRadius: BorderRadius.circular(RivuletRadius.full),
+        child: TintedSurface(
+          radius: RivuletRadius.full,
+          child: SizedBox.square(
+            dimension: AdaptiveBehavior.sizesOf(context).iconButton,
+            child: Icon(icon, size: AdaptiveBehavior.sizesOf(context).iconGlyph),
+          ),
         ),
       ),
-    ),
-  );
+    );
+    final id = widget.settingId;
+    if (id == null) return action;
+    return KeyedSubtree(
+      key: ValueKey<String>(
+        'stepper-$id-${direction < 0 ? 'decrease' : 'increase'}',
+      ),
+      child: action,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final colors = RivuletTokens.of(context).colors;
     final styles = RivuletTokens.of(context).typeStyles;
-    return Focus(
+    final strings = AppStrings.of(context);
+    final stepperCluster = FocusTraversalGroup(
+      policy: OrderedTraversalPolicy(),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          _button(
+            context,
+            PhosphorIconsRegular.minus,
+            strings.settings_decrease,
+            -1,
+            _minusEnabled,
+            _minus,
+          ),
+          ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: 52, maxWidth: 84),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: RivuletSpacing.s8),
+              child: Center(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: AppText(
+                    widget.value == 0 && widget.zeroLabel != null
+                        ? widget.zeroLabel!
+                        : strings.settings_valueUnit(
+                            strings.localeName == 'fa'
+                                ? NumberFormat('0.##', 'fa').format(widget.value)
+                                : SettingStepperRow.format(widget.value),
+                            settingUnit(widget.unit, strings),
+                          ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: styles.body.copyWith(color: colors.textPrimary),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          _button(
+            context,
+            PhosphorIconsRegular.plus,
+            strings.settings_increase,
+            1,
+            _plusEnabled,
+            _plus,
+          ),
+        ],
+      ),
+    );
+    Widget row = Focus(
       canRequestFocus: false,
       skipTraversal: true,
       // DESIGN_SPEC §6.4 rule 6: Left/Right change the value.
@@ -380,60 +475,35 @@ class _SettingStepperRowState extends State<SettingStepperRow> {
         // On a button the arrow moves between "-" and "+" first; at the end of the pair it changes the value.
         if (direction > 0 && _minus.hasPrimaryFocus && _plus.canRequestFocus) {
           _plus.requestFocus();
-        } else if (direction < 0 && _plus.hasPrimaryFocus && _minus.canRequestFocus) {
+        } else if (direction < 0 &&
+            _plus.hasPrimaryFocus &&
+            _minus.canRequestFocus) {
           _minus.requestFocus();
         } else {
           _move(direction);
         }
         return KeyEventResult.handled;
       },
-      child: Padding(
-        padding: EdgeInsets.zero,
-        child: _RowShell(
-          title: widget.title,
-          description: widget.description,
-          tag: widget.tag,
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              _button(
-                context,
-                PhosphorIconsRegular.minus,
-                AppStrings.of(context).settings_decrease,
-                -1,
-                widget.value > widget.min,
-                _minus,
-              ),
-              SizedBox(
-                width: 104,
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: AppText(
-                    widget.value == 0 && widget.zeroLabel != null
-                        ? widget.zeroLabel!
-                        : AppStrings.of(context).settings_valueUnit(
-                            AppStrings.of(context).localeName == 'fa'
-                                ? NumberFormat('0.##', 'fa').format(widget.value)
-                                : SettingStepperRow.format(widget.value),
-                            settingUnit(widget.unit, AppStrings.of(context)),
-                          ),
-                    style: styles.body.copyWith(color: colors.textPrimary),
-                  ),
-                ),
-              ),
-              _button(
-                context,
-                PhosphorIconsRegular.plus,
-                AppStrings.of(context).settings_increase,
-                1,
-                widget.value < widget.max,
-                _plus,
-              ),
-            ],
-          ),
-        ),
+      child: _RowShell(
+        title: widget.title,
+        description: widget.description,
+        tag: widget.tag,
+        trailing: stepperCluster,
       ),
     );
+    if (widget.focusNode != null) {
+      row = Focus(
+        focusNode: widget.focusNode,
+        skipTraversal: true,
+        onFocusChange: (focused) {
+          if (!focused) return;
+          final target = _minusEnabled ? _minus : _plus;
+          if (target.canRequestFocus) target.requestFocus();
+        },
+        child: row,
+      );
+    }
+    return row;
   }
 }
 
@@ -447,6 +517,7 @@ class SettingListRow extends StatelessWidget {
     required this.labelOf,
     this.tag,
     this.description,
+    this.focusNode,
     super.key,
   });
 
@@ -457,6 +528,7 @@ class SettingListRow extends StatelessWidget {
   final List<String> selected;
   final String Function(String) labelOf;
   final ValueChanged<List<String>> onChanged;
+  final FocusNode? focusNode;
 
   @override
   Widget build(BuildContext context) {
@@ -465,25 +537,26 @@ class SettingListRow extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _RowShell(title: title, description: description, tag: tag),
-        for (final option in options)
+        for (var i = 0; i < options.length; i++)
           Semantics(
-            checked: selected.contains(option),
+            checked: selected.contains(options[i]),
             child: AppRow(
-              key: ValueKey<String>('list-option-$option'),
-              label: labelOf(option),
+              key: ValueKey<String>('list-option-${options[i]}'),
+              focusNode: i == 0 ? focusNode : null,
+              label: labelOf(options[i]),
               onActivate: () => onChanged(<String>[
                 for (final o in options)
-                  if (o == option
+                  if (o == options[i]
                       ? !selected.contains(o)
                       : selected.contains(o))
                     o,
               ]),
               trailing: Icon(
-                selected.contains(option)
+                selected.contains(options[i])
                     ? PhosphorIconsFill.checkSquare
                     : PhosphorIconsRegular.square,
                 size: AdaptiveBehavior.sizesOf(context).iconGlyph,
-                color: selected.contains(option)
+                color: selected.contains(options[i])
                     ? tokens.colors.accent
                     : tokens.colors.textSecondary,
               ),
@@ -496,14 +569,24 @@ class SettingListRow extends StatelessWidget {
 
 /// A row that opens another page.
 class SettingPageRow extends StatelessWidget {
-  const SettingPageRow({required this.title, required this.onOpen, super.key});
+  const SettingPageRow({
+    required this.title,
+    required this.onOpen,
+    this.focusNode,
+    super.key,
+  });
 
   final String title;
   final VoidCallback onOpen;
+  final FocusNode? focusNode;
 
   @override
-  Widget build(BuildContext context) =>
-      AppRow(label: title, caret: true, onActivate: onOpen);
+  Widget build(BuildContext context) => AppRow(
+    label: title,
+    caret: true,
+    focusNode: focusNode,
+    onActivate: onOpen,
+  );
 }
 
 /// A row that runs an action when activated and shows its outcome beside the
@@ -515,6 +598,7 @@ class SettingActionRow extends StatefulWidget {
     this.icon = PhosphorIconsRegular.trash,
     this.confirm,
     this.onDone,
+    this.focusNode,
     super.key,
   });
 
@@ -529,6 +613,7 @@ class SettingActionRow extends StatefulWidget {
 
   /// Runs the action and returns the outcome text.
   final Future<String> Function() run;
+  final FocusNode? focusNode;
 
   @override
   State<SettingActionRow> createState() => _SettingActionRowState();
@@ -604,6 +689,7 @@ class _SettingActionRowState extends State<SettingActionRow> {
     title: widget.title,
     // The outcome sits under the title (two lines, ellipsis) so a long path never squeezes the title.
     description: _outcome.isEmpty ? null : _outcome,
+    focusNode: widget.focusNode,
     onActivate: _go,
     trailing: _busy
         ? const OrbLoader.small()
@@ -635,6 +721,7 @@ class SettingRow extends StatelessWidget {
     required this.onOpenPage,
     this.choices,
     this.note,
+    this.focusNode,
     super.key,
   });
 
@@ -645,6 +732,7 @@ class SettingRow extends StatelessWidget {
 
   final Map<String, String>? choices;
   final String? note;
+  final FocusNode? focusNode;
 
   Future<void> _write(Object value) async {
     await values.write(def, value);
@@ -658,22 +746,35 @@ class SettingRow extends StatelessWidget {
   );
 
   Widget _control(BuildContext context) {
-    final title = settingLabel(def, AppStrings.of(context));
+    final strings = AppStrings.of(context);
+    final title = settingLabel(def, strings);
     const String? tag = null;
     final notes = [
-      applyNote(def, AppStrings.of(context)),
+      applyNote(def, strings),
       note,
     ].whereType<String>().join('\n');
     final description = notes.isEmpty ? null : notes;
-    if (choices != null) {
+    final effectiveChoices =
+        choices ??
+        (def.id == 'subtitles.font'
+            ? subtitleFontChoices(strings, current: values.read<String>(def))
+            : null);
+    if (effectiveChoices != null) {
       final saved = values.read<String>(def);
+      final normalized =
+          def.id == 'subtitles.font' && (saved.isEmpty || saved == 'Default')
+          ? 'DejaVu Sans'
+          : saved;
       return SettingChoiceRow(
         title: title,
         tag: tag,
         description: description,
-        value: choices!.containsKey(saved) ? saved : choices!.keys.first,
-        options: choices!.keys.toList(),
-        labelOf: (value) => choices![value] ?? value,
+        focusNode: focusNode,
+        value: effectiveChoices.containsKey(normalized)
+            ? normalized
+            : effectiveChoices.keys.first,
+        options: effectiveChoices.keys.toList(),
+        labelOf: (value) => effectiveChoices[value] ?? value,
         onChanged: _write,
       );
     }
@@ -683,6 +784,7 @@ class SettingRow extends StatelessWidget {
           title: title,
           description: description,
           tag: tag,
+          focusNode: focusNode,
           value: values.read<bool>(def),
           onChanged: _write,
         );
@@ -691,25 +793,28 @@ class SettingRow extends StatelessWidget {
           title: title,
           description: description,
           tag: tag,
+          focusNode: focusNode,
           value: values.read<String>(def),
           options: <String>[
             if (!def.choices.contains(def.defaultValue)) def.defaultValue,
             ...def.choices,
           ],
-          labelOf: (v) => choiceLabel(def, v, AppStrings.of(context)),
+          labelOf: (v) => choiceLabel(def, v, strings),
           onChanged: _write,
         );
       case SettingKind.number:
         return SettingStepperRow(
           title: title,
+          settingId: def.id,
           description: description,
           tag: tag,
+          focusNode: focusNode,
           value: values.read<double>(def),
           min: def.min!,
           max: def.max!,
           step: def.step!,
           unit: def.unit!,
-          zeroLabel: _zeroLabel(def, AppStrings.of(context)),
+          zeroLabel: _zeroLabel(def, strings),
           onChanged: _write,
         );
       case SettingKind.text:
@@ -718,6 +823,7 @@ class SettingRow extends StatelessWidget {
           title: title,
           description: description,
           tag: tag,
+          focusNode: focusNode,
           initial: values.read<String>(def),
           multiline: def.id == 'advanced.customMpvOptions',
           validate: def.id == 'languages.trackPriority'
@@ -731,8 +837,7 @@ class SettingRow extends StatelessWidget {
                             part.isEmpty ||
                             values.validatePriority(part) != null,
                       );
-                  return AppStrings.of(context)
-                      .settings_invalidTrackRule(token);
+                  return strings.settings_invalidTrackRule(token);
                 }
               : null,
           onChanged: _write,
@@ -742,13 +847,18 @@ class SettingRow extends StatelessWidget {
           title: title,
           description: description,
           tag: tag,
+          focusNode: focusNode,
           options: def.choices,
           selected: values.read<List<String>>(def),
-          labelOf: (value) => choiceLabel(def, value, AppStrings.of(context)),
+          labelOf: (value) => choiceLabel(def, value, strings),
           onChanged: _write,
         );
       case SettingKind.page:
-        return SettingPageRow(title: title, onOpen: onOpenPage);
+        return SettingPageRow(
+          title: title,
+          focusNode: focusNode,
+          onOpen: onOpenPage,
+        );
     }
   }
 }

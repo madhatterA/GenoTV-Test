@@ -211,7 +211,9 @@ class CacheBudget {
           name.endsWith('.partial') ||
           name.endsWith('.partial.aria2') ||
           name.endsWith('.partial.evicted') ||
-          name.startsWith('aria2-window-');
+          name.startsWith('aria2-window-') ||
+          name.startsWith('torrent-window-') ||
+          name.startsWith('torrent-ephemeral-');
       if (!ours ||
           open.contains(name) ||
           open.contains('$name.aria2') ||
@@ -222,7 +224,9 @@ class CacheBudget {
       // A seek window's folder exists a moment before its job lists it as
       // open: while any stream is open, leave every window alone (they are
       // short-lived; leftovers go once nothing is open).
-      if (name.startsWith('aria2-window-') && keys.isNotEmpty) continue;
+      if (name.startsWith('aria2-window-') && keys.isNotEmpty) {
+        continue;
+      }
       // A control or marker file belongs to its `.partial` (removed, trimmed
       // and measured with it); alone it is an orphan.
       final partial = name.endsWith('.partial.aria2')
@@ -350,7 +354,9 @@ class CacheBudget {
           name.endsWith('.partial') ||
           name.endsWith('.partial.aria2') ||
           name.endsWith('.partial.evicted') ||
-          name.startsWith('aria2-window-');
+          name.startsWith('aria2-window-') ||
+          name.startsWith('torrent-window-') ||
+          name.startsWith('torrent-ephemeral-');
       if (!appCache ||
           open.contains(name) ||
           open.contains('$name.aria2') ||
@@ -358,7 +364,9 @@ class CacheBudget {
           protectedTops.any((t) => name == '$t.aria2' || name == '$t.evicted')) {
         continue;
       }
-      if (name.startsWith('aria2-window-') && keys.isNotEmpty) continue;
+      if (name.startsWith('aria2-window-') && keys.isNotEmpty) {
+        continue;
+      }
       final partial = name.endsWith('.partial.aria2')
           ? name.substring(0, name.length - '.aria2'.length)
           : name.endsWith('.partial.evicted')
@@ -378,7 +386,10 @@ class CacheBudget {
       } on PathNotFoundException {
         continue;
       }
-      if (name.startsWith('aria2-window-') || partial != null) {
+      if (name.startsWith('aria2-window-') ||
+          name.startsWith('torrent-window-') ||
+          name.startsWith('torrent-ephemeral-') ||
+          partial != null) {
         // Staging windows and dangling sidecars left after a crash are always orphans.
         shouldRemove = true;
       } else if (lastUsed.isBefore(cutoff)) {

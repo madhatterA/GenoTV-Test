@@ -227,8 +227,8 @@ void main() {
           .firstWhere((node) => node.debugLabel == 'player-surface')
           .requestFocus();
       await tester.pump();
-      await tester.sendKeyEvent(LogicalKeyboardKey.select);
-      await tester.pump();
+      await tester.binding.handlePopRoute();
+      await tester.pump(const Duration(milliseconds: 350));
     }
 
     testWidgets('Left/Right seek -10 s / +10 s even with controls hidden', (

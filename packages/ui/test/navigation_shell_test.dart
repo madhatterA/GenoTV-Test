@@ -140,7 +140,7 @@ void main() {
     );
   });
 
-  testWidgets('desktop panel is 300 wide, full height, at the left edge', (
+  testWidgets('desktop panel is 260 wide, full height, at the left edge', (
     tester,
   ) async {
     await setLogicalSize(tester, const Size(1920, 1080));
@@ -151,7 +151,7 @@ void main() {
     final panel = tester.getRect(
       find.byKey(const ValueKey<String>('menu-panel')),
     );
-    expect(panel.right, 300);
+    expect(panel.right, 260);
     expect(panel.top, 0);
     expect(panel.height, 1080);
   });

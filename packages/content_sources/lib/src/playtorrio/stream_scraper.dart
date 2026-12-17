@@ -89,6 +89,9 @@ class ScraperManager {
     }
   }
 
+  /// Default per-scraper wall timeout so a hung site cannot stall resolution.
+  static const Duration defaultScraperTimeout = Duration(seconds: 5);
+
   Stream<StreamSource> scrapeAll({
     required String type,
     required String title,
@@ -98,6 +101,7 @@ class ScraperManager {
     String? imdbId,
     // Added for Playtorrio Direct's progress bar: (scrapers done, total).
     void Function(int done, int total)? onProgress,
+    Duration scraperTimeout = defaultScraperTimeout,
   }) {
     final controller = StreamController<StreamSource>();
 
@@ -126,6 +130,7 @@ class ScraperManager {
     final seenHashes = <String>{};
     final seenUrls = <String>{};
     final List<StreamSubscription> currentRunSubs = [];
+    final List<Timer> currentRunTimers = [];
 
     void checkClose() {
       if (pendingScrapers <= 0 && !controller.isClosed) {
@@ -134,6 +139,10 @@ class ScraperManager {
     }
 
     controller.onCancel = () {
+      for (final t in currentRunTimers) {
+        t.cancel();
+      }
+      currentRunTimers.clear();
       for (final s in currentRunSubs) {
         s.cancel();
       }
@@ -142,7 +151,24 @@ class ScraperManager {
     };
 
     for (final scraper in activeScrapers) {
-      final sub = scraper
+      var settled = false;
+      Timer? timer;
+      late final StreamSubscription<StreamSource> sub;
+
+      void finishScraper() {
+        if (settled) return;
+        settled = true;
+        timer?.cancel();
+        _activeSubscriptions.remove(sub);
+        pendingScrapers--;
+        onProgress?.call(
+          activeScrapers.length - pendingScrapers,
+          activeScrapers.length,
+        );
+        checkClose();
+      }
+
+      sub = scraper
           .scrapeStream(
             type: type,
             title: title,
@@ -153,7 +179,7 @@ class ScraperManager {
           )
           .listen(
             (rawSource) {
-              if (controller.isClosed) return;
+              if (controller.isClosed || settled) return;
 
               final source =
                   (rawSource.providerId == null ||
@@ -193,15 +219,17 @@ class ScraperManager {
             },
             onError: (Object e) =>
                 debugPrint('${scraper.providerName} failed: $e'),
-            onDone: () {
-              pendingScrapers--;
-              onProgress?.call(
-                activeScrapers.length - pendingScrapers,
-                activeScrapers.length,
-              );
-              checkClose();
-            },
+            onDone: finishScraper,
           );
+      timer = Timer(scraperTimeout, () {
+        if (settled) return;
+        debugPrint(
+          '[ScraperManager] ${scraper.providerName} timed out after ${scraperTimeout.inMilliseconds}ms',
+        );
+        unawaited(sub.cancel());
+        finishScraper();
+      });
+      currentRunTimers.add(timer);
       currentRunSubs.add(sub);
       _activeSubscriptions.add(sub);
     }

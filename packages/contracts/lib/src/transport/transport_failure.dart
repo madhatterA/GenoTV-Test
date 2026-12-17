@@ -99,7 +99,15 @@ final class TransportFailure extends AppFailure {
         message: 'Not enough free disk space for the media cache',
       );
 
+  /// Not enough available memory for the playback/transport cache.
+  const TransportFailure.memoryInsufficient({required super.cause, super.stack})
+    : super(
+        code: _memoryInsufficient,
+        message: 'Not enough available memory for the media cache',
+      );
+
   static const String _diskInsufficient = 'transport.disk.insufficient_space';
+  static const String _memoryInsufficient = 'transport.memory.insufficient';
   static const String _httpNoRangeSupport = 'transport.http.no_range_support';
   static const String _httpValidatorChanged =
       'transport.http.validator_changed';

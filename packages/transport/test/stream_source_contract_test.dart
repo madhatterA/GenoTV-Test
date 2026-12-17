@@ -85,6 +85,75 @@ void main() {
       await handle.dispose();
     }
   });
+
+  test('HTTP 404/403/410 terminal failures rethrow instead of returning a fallback handle', () async {
+    for (final statusCode in [
+      HttpStatus.notFound,
+      HttpStatus.forbidden,
+      HttpStatus.gone,
+    ]) {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((request) async {
+        request.response.statusCode = statusCode;
+        await request.response.close();
+      });
+      final directory = await Directory.systemTemp.createTemp('http-terminal-');
+      addTearDown(() => directory.delete(recursive: true));
+      final source = createStreamSource(
+        logger: MemoryLogger(),
+        cacheDir: directory,
+      );
+      addTearDown((source as StreamSourceImpl).dispose);
+      await expectLater(
+        source.open(
+          SourceSpec(
+            kind: SourceKind.httpUrl,
+            uri: Uri.parse('http://127.0.0.1:${server.port}/missing.mp4'),
+          ),
+        ),
+        throwsA(
+          isA<TransportFailure>().having(
+            (e) => e.code,
+            'code',
+            'transport.http.unreachable',
+          ),
+        ),
+        reason: 'HTTP $statusCode must fail fast',
+      );
+    }
+  });
+
+  test('HTTP origin without Range support still returns a direct-mpv fallback handle', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((request) async {
+      request.response
+        ..statusCode = HttpStatus.ok
+        ..contentLength = payload.length
+        ..add(payload);
+      await request.response.close();
+    });
+    final directory = await Directory.systemTemp.createTemp('http-no-range-');
+    addTearDown(() => directory.delete(recursive: true));
+    final source = createStreamSource(
+      logger: MemoryLogger(),
+      cacheDir: directory,
+    );
+    addTearDown((source as StreamSourceImpl).dispose);
+    final uri = Uri.parse('http://127.0.0.1:${server.port}/no-range.mp4');
+    final handle = await source.open(
+      SourceSpec(kind: SourceKind.httpUrl, uri: uri),
+    );
+    try {
+      expect(handle.playbackUri, uri);
+      final status = await handle.status.first;
+      expect(status.state, SourceState.failed);
+      expect(status.failure?.code, 'transport.http.no_range_support');
+    } finally {
+      await handle.dispose();
+    }
+  });
 }
 
 Future<List<int>> _readRange(Uri uri, ByteRange range) async {

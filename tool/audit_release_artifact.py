@@ -47,11 +47,101 @@ KNOWN_MBEDTLS_MARKER_LIBS = {
     "lib/x86_64/libmpv.so": "ca66e3986ec9fc00a7e0ad6bdd028c6affcbb6fb311f0ef3e2b12f73ce571140",
 }
 APP_IDS = {
+    "android": "com.genotv.video_player",
+    "ios": "com.genotv.videoplayer",
+    "macos": "com.genotv.videoplayer",
+    "tvos": "com.genotv.videoplayer",
+}
+TEST_APP_IDS = {
     "android": "com.genotv.video_player.test",
     "ios": "org.genotv.test",
     "macos": "com.genotv.videoplayer.test",
     "tvos": "com.genotv.videoplayer.test",
 }
+
+
+def _app_ids_for(artifact_prefix: str) -> dict[str, str]:
+    return TEST_APP_IDS if artifact_prefix == "GenoTV-Test" else APP_IDS
+STALE_APP_VERSIONS = frozenset({"0.4.0+2"})
+PUBSPEC_VERSION_RE = re.compile(r"^version:\s*([^\s#]+)", re.MULTILINE)
+DEBUG_LOG_DEFAULT_VERSION_RE = re.compile(
+    r"String\.fromEnvironment\(\s*'GENOTV_APP_VERSION'\s*,\s*defaultValue:\s*'([^']*)'",
+    re.DOTALL,
+)
+
+
+def read_pubspec_version(path: pathlib.Path) -> str:
+    if not path.is_file():
+        raise RuntimeError(f"pubspec missing: {path}")
+    match = PUBSPEC_VERSION_RE.search(path.read_text(encoding="utf-8"))
+    if not match:
+        raise RuntimeError(f"pubspec version missing in {path}")
+    version = match.group(1).strip()
+    if not re.fullmatch(r"\d+(?:\.\d+){1,2}\+\d+", version):
+        raise RuntimeError(f"pubspec version invalid in {path}: {version}")
+    return version
+
+
+def read_debug_log_default_version(path: pathlib.Path) -> str:
+    if not path.is_file():
+        raise RuntimeError(f"debug_log.dart missing: {path}")
+    match = DEBUG_LOG_DEFAULT_VERSION_RE.search(path.read_text(encoding="utf-8"))
+    if not match or not match.group(1).strip():
+        raise RuntimeError(f"GENOTV_APP_VERSION defaultValue missing in {path}")
+    return match.group(1).strip()
+
+
+def check_version_parity(
+    repo_root: pathlib.Path | None = None,
+    *,
+    expected_app_version: str | None = None,
+    require_app_version: bool = False,
+    require_test_app: bool = False,
+) -> str:
+    """Verify app/pubspec.yaml, optional test_app/pubspec.yaml, debug_log.dart,
+    and optional GENOTV_APP_VERSION all match 100% identically and never fall back
+    to stale versions such as '0.4.0+2'."""
+    root = repo_root or pathlib.Path.cwd()
+    app_version = read_pubspec_version(root / "app" / "pubspec.yaml")
+    test_app_pubspec = root / "test_app" / "pubspec.yaml"
+    test_app_version: str | None = None
+    if require_test_app or test_app_pubspec.is_file():
+        if not test_app_pubspec.is_file():
+            raise RuntimeError(
+                f"test_app/pubspec.yaml missing (required by --require-test-app): {test_app_pubspec}"
+            )
+        test_app_version = read_pubspec_version(test_app_pubspec)
+    debug_log_version = read_debug_log_default_version(
+        root / "packages" / "core" / "lib" / "src" / "logging" / "debug_log.dart"
+    )
+    checked: list[tuple[str, str]] = [
+        ("app/pubspec.yaml", app_version),
+        ("packages/core/lib/src/logging/debug_log.dart", debug_log_version),
+    ]
+    if test_app_version is not None:
+        checked.append(("test_app/pubspec.yaml", test_app_version))
+    for label, value in checked:
+        if value in STALE_APP_VERSIONS:
+            raise RuntimeError(f"Stale version fallback {value!r} forbidden in {label}")
+    if test_app_version is not None and test_app_version != app_version:
+        raise RuntimeError(
+            f"Version parity mismatch: test_app/pubspec.yaml ({test_app_version}) != app/pubspec.yaml ({app_version})"
+        )
+    if debug_log_version != app_version:
+        raise RuntimeError(
+            f"Version parity mismatch: debug_log.dart defaultValue ({debug_log_version}) != app/pubspec.yaml ({app_version})"
+        )
+    if require_app_version or expected_app_version is not None:
+        provided = (expected_app_version or "").strip()
+        if not provided:
+            raise RuntimeError("GENOTV_APP_VERSION is missing or empty")
+        if provided in STALE_APP_VERSIONS:
+            raise RuntimeError(f"Stale GENOTV_APP_VERSION {provided!r} is forbidden")
+        if provided != app_version:
+            raise RuntimeError(
+                f"Version parity mismatch: GENOTV_APP_VERSION ({provided}) != app/pubspec.yaml ({app_version})"
+            )
+    return app_version
 RECIPE_PATHS = (
     "packages/playback/tool",
     "packages/transport/tool",
@@ -110,12 +200,31 @@ ANDROID_ABIS = {
 }
 
 
-def check_android(path: pathlib.Path, variant: str) -> None:
+def check_android(
+    path: pathlib.Path,
+    variant: str,
+    *,
+    expected_version: str | None = None,
+    artifact_prefix: str = "GenoTV",
+) -> None:
     aapt = locate_tool("aapt")
     badging = subprocess.check_output([aapt, "dump", "badging", str(path)], text=True, stderr=subprocess.DEVNULL)
     match = re.search(r"^package: name='([^']+)'", badging, re.MULTILINE)
-    if not match or match.group(1) != APP_IDS["android"]:
+    if not match or match.group(1) != _app_ids_for(artifact_prefix)["android"]:
         raise RuntimeError("Android package identifier did not match the GenoTV namespace")
+    if expected_version:
+        expected_name, _, expected_build = expected_version.strip().partition("+")
+        name_match = re.search(r"versionName='([^']+)'", badging)
+        if not name_match or name_match.group(1) not in {expected_name, f"{expected_name}-alpha"}:
+            raise RuntimeError(
+                f"Android versionName ({name_match.group(1) if name_match else 'missing'}) did not match {expected_name}"
+            )
+        if expected_build:
+            code_match = re.search(r"versionCode='([^']+)'", badging)
+            if not code_match or code_match.group(1) != expected_build:
+                raise RuntimeError(
+                    f"Android versionCode ({code_match.group(1) if code_match else 'missing'}) did not match {expected_build}"
+                )
     expected_abis = ANDROID_ABIS.get(variant)
     if expected_abis is not None:
         native_code = re.search(r"^native-code:\s*(.*)$", badging, re.MULTILINE)
@@ -128,15 +237,23 @@ def check_android(path: pathlib.Path, variant: str) -> None:
         raise RuntimeError("Android package was not signed with the temporary neutral CI certificate")
 
 
-def check_apple(platform: str, payload: list[tuple[str, bytes]]) -> None:
-    plist_names = (
+def check_apple(
+    platform: str,
+    payload: list[tuple[str, bytes]],
+    *,
+    expected_version: str | None = None,
+    artifact_prefix: str = "GenoTV",
+) -> None:
+    macos_plists = (
         ("GenoTVTest.app/Contents/Info.plist", "Runner.app/Contents/Info.plist")
-        if platform == "macos" else ("Runner.app/Info.plist",)
+        if artifact_prefix == "GenoTV-Test"
+        else ("GenoTV.app/Contents/Info.plist", "Runner.app/Contents/Info.plist")
     )
+    plist_names = macos_plists if platform == "macos" else ("Runner.app/Info.plist",)
     candidates = [(name, data) for name, data in payload if name.endswith(plist_names)]
     if not candidates:
         raise RuntimeError("Apple app Info.plist was not found in the package")
-    expected = APP_IDS[platform]
+    expected = _app_ids_for(artifact_prefix)[platform]
     matches = 0
     for _, data in candidates:
         try:
@@ -148,6 +265,18 @@ def check_apple(platform: str, payload: list[tuple[str, bytes]]) -> None:
             version = str(info.get("CFBundleShortVersionString", ""))
             if not re.fullmatch(r"\d+(?:\.\d+){1,2}", version):
                 raise RuntimeError("Apple bundle version is not numeric")
+            if expected_version:
+                expected_name, _, expected_build = expected_version.strip().partition("+")
+                if version != expected_name:
+                    raise RuntimeError(
+                        f"Apple CFBundleShortVersionString ({version}) did not match {expected_name}"
+                    )
+                if expected_build:
+                    bundle_build = str(info.get("CFBundleVersion", ""))
+                    if bundle_build != expected_build:
+                        raise RuntimeError(
+                            f"Apple CFBundleVersion ({bundle_build}) did not match {expected_build}"
+                        )
     if matches != 1:
         raise RuntimeError("Apple bundle identifier did not match exactly one GenoTV app bundle")
 
@@ -261,7 +390,7 @@ def environment_markers() -> list[bytes]:
     return markers
 
 
-def audit_dmg(path: pathlib.Path) -> tuple[int, list[tuple[str, bytes]], int]:
+def audit_dmg(path: pathlib.Path, *, artifact_prefix: str = "GenoTV") -> tuple[int, list[tuple[str, bytes]], int]:
     markers = environment_markers()
     subprocess.run(["hdiutil", "verify", "-quiet", str(path)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     with tempfile.TemporaryDirectory(prefix="genotv-dmg-audit-") as temporary:
@@ -274,7 +403,12 @@ def audit_dmg(path: pathlib.Path) -> tuple[int, list[tuple[str, bytes]], int]:
             stderr=subprocess.DEVNULL,
         )
         try:
-            bundles = [mount / name for name in ("GenoTVTest.app", "Runner.app") if (mount / name).is_dir()]
+            bundle_names = (
+                ("GenoTVTest.app", "Runner.app")
+                if artifact_prefix == "GenoTV-Test"
+                else ("GenoTV.app", "Runner.app")
+            )
+            bundles = [mount / name for name in bundle_names if (mount / name).is_dir()]
             shortcut = mount / "Applications"
             if len(bundles) != 1 or not shortcut.is_symlink() or shortcut.readlink() != pathlib.Path("/Applications"):
                 raise RuntimeError("DMG must contain one GenoTV app bundle and an Applications shortcut")
@@ -297,7 +431,12 @@ def audit_dmg(path: pathlib.Path) -> tuple[int, list[tuple[str, bytes]], int]:
             subprocess.run(["hdiutil", "detach", "-quiet", str(mount)], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def audit_installer(installer: pathlib.Path, source: pathlib.Path) -> int:
+def audit_installer(
+    installer: pathlib.Path,
+    source: pathlib.Path,
+    *,
+    artifact_prefix: str = "GenoTV",
+) -> int:
     with installer.open("rb") as package:
         if package.read(2) != b"MZ":
             raise RuntimeError("Windows installer is not a PE executable")
@@ -318,7 +457,8 @@ def audit_installer(installer: pathlib.Path, source: pathlib.Path) -> int:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-        if not (installed / "genotv_test.exe").is_file() or not (installed / "flutter_windows.dll").is_file():
+        exe_name = "genotv_test.exe" if artifact_prefix == "GenoTV-Test" else "video_player.exe"
+        if not (installed / exe_name).is_file() or not (installed / "flutter_windows.dll").is_file():
             raise RuntimeError("Windows installer did not install the app executable and Flutter runtime")
         if not (installed / "data" / "flutter_assets").is_dir():
             raise RuntimeError("Windows installer did not install Flutter assets")
@@ -767,6 +907,7 @@ def _reuse_native_from_run(
     token: str,
     temporary: pathlib.Path,
     relabel: str,
+    artifact_prefix: str = "GenoTV",
 ) -> str | None:
     try:
         api = "https://api.github.com/repos/" + repository
@@ -799,7 +940,7 @@ def _reuse_native_from_run(
             or job.get("head_sha") != source_commit
         ):
             return "job validation: platform producer not successful"
-        artifact_name = f"GenoTV-Test-native-{platform}-{label}"
+        artifact_name = f"{artifact_prefix}-native-{platform}-{label}"
         inventory = _github_json(f"{api}/actions/runs/{run_id}/artifacts?per_page=100", token, "artifact inventory")
         artifact = next((item for item in inventory.get("artifacts", []) if item.get("name") == artifact_name), None)
         if not artifact:
@@ -883,6 +1024,7 @@ def reuse_native(
     repository: str,
     require_reuse: bool = False,
     relabel: str = "",
+    artifact_prefix: str = "GenoTV",
 ) -> bool:
     def unavailable(reason: str) -> bool:
         write_hit(False)
@@ -903,6 +1045,8 @@ def reuse_native(
         return unavailable("input: artifact label invalid")
     if relabel and not re.fullmatch(r"[A-Za-z0-9._-]+", relabel):
         return unavailable("input: replacement artifact label invalid")
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", artifact_prefix):
+        return unavailable("input: artifact prefix invalid")
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if not token:
         return unavailable("authentication: token missing; workflow requires actions:read")
@@ -910,7 +1054,15 @@ def reuse_native(
     failures = []
     for candidate in run_ids:
         failure = _reuse_native_from_run(
-            candidate, platform, label, branch, repository, token, temporary, relabel
+            candidate,
+            platform,
+            label,
+            branch,
+            repository,
+            token,
+            temporary,
+            relabel,
+            artifact_prefix=artifact_prefix,
         )
         if failure is None:
             write_hit(True)
@@ -924,8 +1076,15 @@ def main() -> int:
     parser.add_argument(
         "--platform",
         choices=(*APP_IDS, "windows", "android-phone", "android-tv-64", "android-tv-32", "macos-dmg", "windows-installer"),
-        required=True,
+        required=False,
     )
+    parser.add_argument("--check-version-parity", action="store_true")
+    parser.add_argument("--repo-root", type=pathlib.Path, default=None)
+    parser.add_argument("--expected-app-version", default=None)
+    parser.add_argument("--require-app-version", action="store_true")
+    parser.add_argument("--require-test-app", action="store_true")
+    parser.add_argument("--expected-version", default=None)
+    parser.add_argument("--artifact-prefix", default="GenoTV")
     parser.add_argument("--verify-native", action="store_true")
     parser.add_argument("--reuse-native", action="store_true")
     parser.add_argument("--label", default="")
@@ -937,9 +1096,26 @@ def main() -> int:
     parser.add_argument("--allow-android-recipe-delta", action="store_true")
     parser.add_argument("artifact", type=pathlib.Path, nargs="?")
     args = parser.parse_args()
+    if args.check_version_parity:
+        try:
+            version = check_version_parity(
+                args.repo_root,
+                expected_app_version=args.expected_app_version,
+                require_app_version=args.require_app_version,
+                require_test_app=args.require_test_app,
+            )
+        except (OSError, RuntimeError) as error:
+            print(f"Version parity check failed: {error}", file=sys.stderr)
+            return 1
+        print(f"Version parity passed: version={version}")
+        return 0
+    if not args.platform:
+        parser.error("--platform is required")
     if args.reuse_native:
-        if args.require_reuse and args.platform not in {"windows", "android", "macos"}:
-            parser.error("--require-reuse is only supported for the Windows, Android, and macOS native producers")
+        if args.require_reuse and args.platform not in {"windows", "android", "macos", "ios", "tvos"}:
+            parser.error(
+                "--require-reuse is only supported for the Windows, Android, macOS, iOS, and tvOS native producers"
+            )
         return 0 if reuse_native(
             args.native_run_id,
             args.platform,
@@ -948,6 +1124,7 @@ def main() -> int:
             os.environ.get("GITHUB_REPOSITORY", ""),
             args.require_reuse,
             relabel=args.relabel,
+            artifact_prefix=args.artifact_prefix,
         ) else 1
     if not args.artifact:
         parser.error("artifact path is required")
@@ -966,17 +1143,22 @@ def main() -> int:
             print(f"Native artifact restore passed: platform={args.platform}, provenance=matched")
             return 0
         if args.platform == "macos-dmg":
-            entries, plists, findings = audit_dmg(args.artifact)
+            entries, plists, findings = audit_dmg(args.artifact, artifact_prefix=args.artifact_prefix)
             if not entries or findings:
                 raise RuntimeError(f"DMG audit failed for {findings} entries")
-            check_apple("macos", plists)
+            check_apple(
+                "macos",
+                plists,
+                expected_version=args.expected_version,
+                artifact_prefix=args.artifact_prefix,
+            )
             print(f"Package audit passed: platform=macos-dmg, entries={entries}, personal_path_findings=0")
             print("Apple package status: unsigned; owner signing is required for installation/distribution")
             return 0
         if args.platform == "windows-installer":
             if not args.source_directory or not args.source_directory.is_dir():
                 parser.error("--source-directory is required for windows-installer audits")
-            entries = audit_installer(args.artifact, args.source_directory)
+            entries = audit_installer(args.artifact, args.source_directory, artifact_prefix=args.artifact_prefix)
             print(f"Package audit passed: platform=windows-installer, installed_entries={entries}, personal_path_findings=0")
             print("Windows installer status: unsigned; no publisher certificate is attached")
             return 0
@@ -1001,7 +1183,6 @@ def main() -> int:
                 if app_platform in {"ios", "macos", "tvos"} and (
                     name.endswith("Runner.app/Info.plist")
                     or name.endswith("Runner.app/Contents/Info.plist")
-                    or name.endswith("GenoTVTest.app/Contents/Info.plist")
                 ):
                     apple_plists.append((name, data))
                 has_profile |= name.endswith("embedded.mobileprovision")
@@ -1016,9 +1197,19 @@ def main() -> int:
                 print(f"  additional_entries={len(finding_entries) - 50}", file=sys.stderr)
             raise RuntimeError(f"personal or absolute build path marker found in {findings} package entries")
         if app_platform == "android":
-            check_android(args.artifact, args.platform)
+            check_android(
+                args.artifact,
+                args.platform,
+                expected_version=args.expected_version,
+                artifact_prefix=args.artifact_prefix,
+            )
         elif app_platform in {"ios", "macos", "tvos"}:
-            check_apple(app_platform, apple_plists)
+            check_apple(
+                app_platform,
+                apple_plists,
+                expected_version=args.expected_version,
+                artifact_prefix=args.artifact_prefix,
+            )
             if has_profile:
                 raise RuntimeError("Unsigned Apple test package unexpectedly contains a provisioning profile")
     except subprocess.CalledProcessError as error:

@@ -24,12 +24,21 @@ bool verboseLoggingRuntime = false;
 /// True when debug detail is wanted: the build flag or the viewer's switch.
 bool get debugLoggingOn => genotvDebugLog || verboseLoggingRuntime;
 
+/// Default version fallback matching `version:` in `app/pubspec.yaml`
+/// (single source of truth).
+const String defaultGenotvAppVersion = '0.4.4+21';
+
+const String _rawGenotvAppVersion = String.fromEnvironment(
+  'GENOTV_APP_VERSION',
+  defaultValue: '0.4.4+21',
+);
+
 /// Version + build shown in the log file name; override with
 /// `--dart-define=GENOTV_APP_VERSION=...` (pubspec `version`).
-const genotvAppVersion = String.fromEnvironment(
-  'GENOTV_APP_VERSION',
-  defaultValue: '0.4.0+2',
-);
+/// Empty defines fall back to [defaultGenotvAppVersion].
+const String genotvAppVersion = _rawGenotvAppVersion == ''
+    ? defaultGenotvAppVersion
+    : _rawGenotvAppVersion;
 
 /// Default per-file byte cap for debug log runs (independently bounded).
 const int defaultDebugLogMaxBytes = 10 * 1024 * 1024;

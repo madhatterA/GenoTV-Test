@@ -125,6 +125,7 @@
   "failure_transportTorrentFileNotFound": "The requested file is not in the torrent. Choose another file.",
   "failure_transportEngineUnavailable": "The streaming engine failed to start on this device. Restart the app; if it keeps happening, reinstall it.",
   "failure_transportDiskInsufficient": "There is not enough free storage space to start this stream. Free up space or lower the cache size limit in Settings, then try again.",
+  "failure_transportMemoryInsufficient": "Not enough memory is available to buffer this stream right now. Close other apps or lower the cache size limit in Settings, then try again.",
   "failure_transportLocalNotFound": "The local file could not be found. Check that it has not been moved or deleted.",
   "failure_transportLocalNotReadable": "The local file could not be read. Check the file permissions.",
   "failure_transportLocalEmpty": "The local file is empty. Choose another file.",
@@ -535,6 +536,9 @@
   },
   "@failure_transportDiskInsufficient": {
     "description": "Failure UI: transportDiskInsufficient; displayed in error states."
+  },
+  "@failure_transportMemoryInsufficient": {
+    "description": "Failure UI: transportMemoryInsufficient; displayed in error states."
   },
   "@failure_transportLocalNotFound": {
     "description": "Failure UI: transportLocalNotFound; displayed in error states."
@@ -1689,6 +1693,8 @@
   "player_transportTorrentFileError": "The torrent could not access its files.",
   "player_transportTorrentFileNotFound": "The requested torrent file was not found.",
   "player_transportEngineUnavailable": "The native transport engine is unavailable.",
+  "player_transportDiskInsufficient": "Not enough free storage space for the media cache.",
+  "player_transportMemoryInsufficient": "Not enough available memory to buffer this stream.",
   "player_transportUnknownTransport": "The source reported an unknown transport failure.",
   "settings_choiceMbps": "{value} Mbps",
   "settings_choiceGB": "{value} GB",

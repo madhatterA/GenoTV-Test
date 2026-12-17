@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ui/src/browse/choice_dialog.dart';
 import 'package:ui/ui.dart';
 
 const _cardKey = ValueKey<String>('ring-card');
@@ -137,4 +138,249 @@ void main() {
     await tester.pumpAndSettle();
     expect(SchedulerBinding.instance.transientCallbackCount, 0);
   });
+
+  testWidgets(
+    'N09: desktop showAppDialog preserves InputMode.keyboard ring, traps all 4 arrows, autofocuses row 0 on unmatched current, supports Backspace, and restores opener focus',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+      try {
+        final openerNode = FocusNode(debugLabel: 'opener');
+        final sidebarNode = FocusNode(debugLabel: 'sidebar');
+        addTearDown(() {
+          openerNode.dispose();
+          sidebarNode.dispose();
+        });
+
+        int? picked;
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: const [AppStrings.delegate],
+            theme: AppTheme.dark(tv: false),
+            home: MediaQuery(
+              data: const MediaQueryData(size: Size(1280, 800)),
+              child: AdaptiveBehavior(
+                capabilities: const PlatformCapabilities(),
+                child: Scaffold(
+                  body: Row(
+                    children: [
+                      AppButton.secondary(
+                        label: 'Sidebar',
+                        focusNode: sidebarNode,
+                        onActivate: () {},
+                      ),
+                      Builder(
+                        builder: (ctx) => AppButton.primary(
+                          label: 'Open Dialog',
+                          focusNode: openerNode,
+                          onActivate: () async {
+                            picked = await showChoiceDialog<int>(
+                              ctx,
+                              title: 'Pick one',
+                              options: const [
+                                (value: 1, label: 'Alpha'),
+                                (value: 2, label: 'Beta'),
+                              ],
+                              current: 99, // unmatched -> fallback to row 0
+                            );
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        // Enter Desktop keyboard mode and open dialog via keyboard.
+        openerNode.requestFocus();
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pumpAndSettle();
+        expect(_ring, findsOneWidget);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+
+        // Dialog opens with InputMode.keyboard preserved -> focus ring stays visible!
+        expect(find.text('Alpha'), findsOneWidget);
+        expect(_ring, findsOneWidget);
+        // Unmatched current autofocused row 0 (Alpha).
+        expect(
+          FocusManager.instance.primaryFocus?.context
+              ?.findAncestorWidgetOfExactType<AppRow>()
+              ?.label,
+          'Alpha',
+        );
+
+        // All 4 directional arrows stay trapped inside the dialog (never jump to sidebarNode).
+        for (final key in const [
+          LogicalKeyboardKey.arrowLeft,
+          LogicalKeyboardKey.arrowRight,
+          LogicalKeyboardKey.arrowUp,
+          LogicalKeyboardKey.arrowDown,
+          LogicalKeyboardKey.arrowLeft,
+        ]) {
+          await tester.sendKeyEvent(key);
+          await tester.pump();
+          expect(sidebarNode.hasFocus, isFalse);
+          expect(openerNode.hasFocus, isFalse);
+        }
+
+        // Backspace dismisses dialog when not editing text and restores opener focus.
+        await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+        await tester.pumpAndSettle();
+        expect(find.text('Alpha'), findsNothing);
+        expect(picked, isNull);
+        expect(openerNode.hasFocus, isTrue);
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    },
+  );
+
+  testWidgets('N09: Backspace inside dialog EditableText does not dismiss', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    try {
+      final controller = TextEditingController(text: 'abc');
+      addTearDown(controller.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: const [AppStrings.delegate],
+          theme: AppTheme.dark(tv: false),
+          home: AdaptiveBehavior(
+            capabilities: const PlatformCapabilities(),
+            child: Scaffold(
+              body: Builder(
+                builder: (ctx) => AppButton.primary(
+                  label: 'Open',
+                  onActivate: () => showAppDialog<void>(
+                    context: ctx,
+                    builder: (_) => TextField(
+                      autofocus: true,
+                      controller: controller,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      expect(find.byType(TextField), findsOneWidget);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+      await tester.pumpAndSettle();
+      // Dialog remains open while typing in EditableText.
+      expect(find.byType(TextField), findsOneWidget);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
+  testWidgets(
+    'N12: numpadEnter/select enter keyboard mode, activate FocusableAction/activateOnSelect, sync focusNode, and clear _pressed on blur',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+      try {
+        final nodeA = FocusNode(debugLabel: 'nodeA');
+        final nodeB = FocusNode(debugLabel: 'nodeB');
+        final other = FocusNode(debugLabel: 'other');
+        addTearDown(() {
+          nodeA.dispose();
+          nodeB.dispose();
+          other.dispose();
+        });
+
+        var count = 0;
+        var activeNode = nodeA;
+        late StateSetter rebuild;
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: const [AppStrings.delegate],
+            theme: AppTheme.dark(tv: false),
+            home: AdaptiveBehavior(
+              capabilities: const PlatformCapabilities(),
+              child: StatefulBuilder(
+                builder: (ctx, setState) {
+                  rebuild = setState;
+                  return Scaffold(
+                    body: Column(
+                      children: [
+                        FocusableAction(
+                          focusNode: activeNode,
+                          onActivate: () => count++,
+                          child: const Text('Act'),
+                        ),
+                        FocusableAction(
+                          focusNode: other,
+                          onActivate: () {},
+                          child: const Text('Other'),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+
+        nodeA.requestFocus();
+        await tester.pump();
+        // numpadEnter switches to InputMode.keyboard and activates on key up.
+        await tester.sendKeyEvent(LogicalKeyboardKey.numpadEnter);
+        await tester.pumpAndSettle();
+        expect(count, 1);
+        expect(_ring, findsOneWidget);
+
+        // Hold Enter down, blur to other node before key up -> _pressed clears,
+        // and later key up does not spuriously activate.
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.enter);
+        await tester.pump();
+        other.requestFocus();
+        await tester.pumpAndSettle();
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        expect(count, 1);
+
+        // Swapping widget.focusNode in didUpdateWidget attaches the new node.
+        rebuild(() => activeNode = nodeB);
+        await tester.pump();
+        nodeB.requestFocus();
+        await tester.pump();
+        await tester.sendKeyEvent(
+          LogicalKeyboardKey.select,
+          platform: 'android',
+        );
+        await tester.pumpAndSettle();
+        expect(count, 2);
+
+        // activateOnSelect helper accepts numpadEnter and select.
+        var helperCalls = 0;
+        final handler = activateOnSelect(() => helperCalls++);
+        final dummyNode = FocusNode();
+        addTearDown(dummyNode.dispose);
+        expect(
+          handler(
+            dummyNode,
+            const KeyUpEvent(
+              physicalKey: PhysicalKeyboardKey.numpadEnter,
+              logicalKey: LogicalKeyboardKey.numpadEnter,
+              timeStamp: Duration.zero,
+            ),
+          ),
+          KeyEventResult.handled,
+        );
+        expect(helperCalls, 1);
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    },
+  );
 }

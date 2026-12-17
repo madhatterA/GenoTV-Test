@@ -277,6 +277,14 @@ class _PlayerScreenState extends State<PlayerScreen>
   final FocusNode _audioOpenerNode = FocusNode(debugLabel: 'player-box-audio');
   final FocusNode _castOpenerNode = FocusNode(debugLabel: 'player-box-cast');
   final FocusNode _statsOpenerNode = FocusNode(debugLabel: 'player-box-stats');
+  final FocusNode _upNextOpenerNode = FocusNode(
+    debugLabel: 'rail-action-upNext',
+  );
+  final FocusNode _playPauseNode = FocusNode(debugLabel: 'player-play-pause');
+  final FocusNode _scrubberNode = FocusNode(debugLabel: tvSeekBarLabel);
+  final FocusNode _backNode = FocusNode(debugLabel: 'player-back');
+  VoidCallback? _dismissCastModal;
+  bool _panelDismissing = false;
   PlayerStatsController? _stats;
   bool _showStats = false;
 
@@ -321,21 +329,25 @@ class _PlayerScreenState extends State<PlayerScreen>
       unawaited(
         showAppDialog<void>(
           context: context,
-          builder: (dialogContext) => Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              AppText(
-                AppStrings.of(context).player_castTo,
-                style: RivuletTokens.of(context).typeStyles.title,
-              ),
-              const SizedBox(height: RivuletSpacing.s16),
-              CastPicker(
-                controller: widget.cast!,
-                dismiss: () => Navigator.of(dialogContext).pop(),
-              ),
-            ],
-          ),
+          builder: (dialogContext) {
+            _dismissCastModal = () => Navigator.of(dialogContext).maybePop();
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                AppText(
+                  AppStrings.of(context).player_castTo,
+                  style: RivuletTokens.of(context).typeStyles.title,
+                ),
+                const SizedBox(height: RivuletSpacing.s16),
+                CastPicker(
+                  controller: widget.cast!,
+                  dismiss: () => Navigator.of(dialogContext).pop(),
+                ),
+              ],
+            );
+          },
         ).whenComplete(() {
+          _dismissCastModal = null;
           if (mounted) _chrome.closePanel();
         }),
       );
@@ -347,27 +359,31 @@ class _PlayerScreenState extends State<PlayerScreen>
       unawaited(
         showAppSheet<void>(
           context,
-          (sheetContext) => Padding(
-            padding: const EdgeInsets.all(RivuletSpacing.s24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                AppText(
-                  AppStrings.of(context).player_castTo,
-                  style: RivuletTokens.of(context).typeStyles.title,
-                ),
-                const SizedBox(height: RivuletSpacing.s16),
-                Flexible(
-                  child: CastPicker(
-                    controller: widget.cast!,
-                    dismiss: () => Navigator.of(sheetContext).pop(),
+          (sheetContext) {
+            _dismissCastModal = () => Navigator.of(sheetContext).maybePop();
+            return Padding(
+              padding: const EdgeInsets.all(RivuletSpacing.s24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  AppText(
+                    AppStrings.of(context).player_castTo,
+                    style: RivuletTokens.of(context).typeStyles.title,
                   ),
-                ),
-              ],
-            ),
-          ),
+                  const SizedBox(height: RivuletSpacing.s16),
+                  Flexible(
+                    child: CastPicker(
+                      controller: widget.cast!,
+                      dismiss: () => Navigator.of(sheetContext).pop(),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
         ).whenComplete(() {
+          _dismissCastModal = null;
           if (mounted) _chrome.closePanel();
         }),
       );
@@ -379,6 +395,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
     setState(() {
       _boxPanel = panel;
+      _panelDismissing = false;
       _boxPanelKey = GlobalKey();
     });
     _chrome.openPanel();
@@ -417,24 +434,35 @@ class _PlayerScreenState extends State<PlayerScreen>
     _touchSub = touches?.listen(_onRemoteTouch);
   }
 
-  /// When a pad touch began with the controls hidden: the touch itself shows
-  /// the rail (scrub drift), which must not turn a skip click into navigation.
-  DateTime? _touchBeganHiddenAt;
+  /// Active for 2 s after a pad touch began with controls hidden: the touch
+  /// itself can show the rail (scrub drift), which must not turn a skip click
+  /// into navigation. Timer-driven so fake-async tests advance deterministically.
+  Timer? _touchBeganHiddenTimer;
 
   void _onRemoteTouch(SiriTouch touch) {
-    if (touch.phase == 'started') {
-      _touchBeganHiddenAt = _chrome.visible ? null : DateTime.now();
-    }
+    final state = _viewModel.state;
     if (_chrome.mode == ChromeMode.panel ||
-        _chrome.mode == ChromeMode.postVideo) {
+        _chrome.mode == ChromeMode.postVideo ||
+        _chrome.mode == ChromeMode.error ||
+        _chrome.mode == ChromeMode.exiting ||
+        _isLoading(state) ||
+        state.duration <= Duration.zero) {
       return;
+    }
+    if (touch.phase == 'started') {
+      _touchBeganHiddenTimer?.cancel();
+      if (!_chrome.visible) {
+        _touchBeganHiddenTimer = Timer(const Duration(seconds: 2), () {});
+      }
     }
     final event = _swipe.add(touch);
     if (event == null) return;
     switch (event) {
       case SwipeScrubEvent.update:
         _chrome.enterScrubbing();
-        setState(() => _swipePreview = _swipe.preview);
+        final preview = _swipe.preview;
+        if (preview != null) _requestThumbnailAt(preview);
+        setState(() => _swipePreview = preview);
       case SwipeScrubEvent.commit:
         final target = _swipe.preview!;
         _swipe.clear();
@@ -444,6 +472,22 @@ class _PlayerScreenState extends State<PlayerScreen>
       case SwipeScrubEvent.cancel:
         _chrome.exitScrubbing();
         setState(() => _swipePreview = null);
+    }
+  }
+
+  void _cancelSwipe() {
+    _swipe.clear();
+    _chrome.exitScrubbing();
+    if (_swipePreview != null && mounted) {
+      setState(() => _swipePreview = null);
+    }
+  }
+
+  void _requestThumbnailAt(Duration position) {
+    final preview = widget.thumbnailPreview;
+    final partId = widget.thumbnailPartId;
+    if (preview != null && partId != null) {
+      unawaited(preview.requestThumbnail(partId: partId, time: position));
     }
   }
 
@@ -569,7 +613,11 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
     HardwareKeyboard.instance.removeHandler(_keepControlsOnKey);
     _mediaKeyGuard?.cancel();
+    _backDebounceTimer?.cancel();
+    _touchBeganHiddenTimer?.cancel();
     _jumpCommit?.cancel();
+    _jumpRowTimer?.cancel();
+    _keySeekTimer?.cancel();
     unawaited(_touchSub?.cancel());
     _optionEvents?.cancel();
     _mediaInfoSub?.cancel();
@@ -594,6 +642,10 @@ class _PlayerScreenState extends State<PlayerScreen>
     _subtitleOpenerNode.dispose();
     _castOpenerNode.dispose();
     _statsOpenerNode.dispose();
+    _upNextOpenerNode.dispose();
+    _playPauseNode.dispose();
+    _scrubberNode.dispose();
+    _backNode.dispose();
     _stats?.dispose();
     _audioOpenerNode.dispose();
     _skipPillNode.dispose();
@@ -643,94 +695,99 @@ class _PlayerScreenState extends State<PlayerScreen>
       // either case, matching `surface_goldens_test.dart`'s existing note
       // about `PreviewPlayerScreen` needing the same ancestor for text.
       // The screen should not depend on its host providing this.
-      child: Material(
-        type: MaterialType.transparency,
-        child: PlayerGestureSurface(
-          chromeVisible: _chrome.visible,
-          enabled: _chrome.mode != ChromeMode.postVideo,
-          // A tap on the video while a panel is open only closes the panel.
-          onToggleChrome: () {
-            if (_chrome.mode != ChromeMode.panel) return _chrome.toggle();
-            final host = _boxPanelKey.currentState;
-            host != null ? host.dismiss() : _chrome.closePanel();
-          },
-          onRevealChrome: _chrome.reveal,
-          onPlayPause: () =>
-              _emitCommand(UiCommandType.playPause, CommandSource.keyboard),
-          onSeekBackward: () {
-            _emitCommand(UiCommandType.stepSeekBackward, CommandSource.touch);
-            _badge.showSeek(AppStrings.of(context), -_seek.tapSeekSeconds);
-          },
-          onSeekForward: () {
-            _emitCommand(UiCommandType.stepSeekForward, CommandSource.touch);
-            _badge.showSeek(AppStrings.of(context), _seek.tapSeekSeconds);
-          },
-          onVolumeSwipe: phone ? _swipeVolume : null,
-          onBrightnessSwipe: phone && _brightnessScope != null
-              ? (d) => unawaited(_swipeBrightness(d))
-              : null,
-          onSwipeEnd: phone ? () => _prefs?.saveVolume(_volume.value) : null,
-          onPinch: phone ? _setFill : null,
-          onScrubBackward: () => _emitCommand(
-            UiCommandType.scrubNudgeBackward,
-            CommandSource.keyboard,
-          ),
-          onScrubForward: () => _emitCommand(
-            UiCommandType.scrubNudgeForward,
-            CommandSource.keyboard,
-          ),
-          onScrubCommit: () =>
-              _emitCommand(UiCommandType.selectDown, CommandSource.keyboard),
-          onScrubCancel: () =>
-              _emitCommand(UiCommandType.menuBack, CommandSource.keyboard),
-          onToggleStats: _stats == null ? null : _toggleStatsOverlay,
-          onKeySeek: desktop ? _seekKey : null,
-          onKeyVolume: desktop ? _stepVolume : null,
-          onToggleMute: desktop ? _toggleMute : null,
-          onToggleFullscreen: desktop && _prefs != null
-              ? _toggleFullscreen
-              : null,
-          onToggleSubtitles: desktop ? _toggleSubtitles : null,
-          scrubActive: _shuttle.isActive,
-          onTvKey: _isTv ? _handleTvKey : null,
-          overlay: Stack(
-            fit: StackFit.expand,
-            children: <Widget>[
-              SourceBufferScope(
-                status: widget.sourceStatus,
-                child: LivePlaybackState(
-                  live: _viewModel.live,
-                  child: AnimatedBuilder(
-                    animation: Listenable.merge(<Listenable>[
-                      _chrome,
-                      _chromeTick,
-                      ?widget.cast?.state,
-                    ]),
-                    builder: (context, _) =>
-                        _buildChrome(context, reduceMotion),
+      child: Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        onKeyEvent: _handleRootKey,
+        child: Material(
+          type: MaterialType.transparency,
+          child: PlayerGestureSurface(
+            chromeVisible: _chrome.visible,
+            enabled: _chrome.mode != ChromeMode.postVideo,
+            // A tap on the video while a panel is open only closes the panel.
+            onToggleChrome: () {
+              if (_chrome.mode != ChromeMode.panel) return _chrome.toggle();
+              final host = _boxPanelKey.currentState;
+              host != null ? host.dismiss() : _chrome.closePanel();
+            },
+            onRevealChrome: _chrome.reveal,
+            onPlayPause: () =>
+                _emitCommand(UiCommandType.playPause, CommandSource.keyboard),
+            onSeekBackward: () {
+              _emitCommand(UiCommandType.stepSeekBackward, CommandSource.touch);
+              _badge.showSeek(AppStrings.of(context), -_seek.tapSeekSeconds);
+            },
+            onSeekForward: () {
+              _emitCommand(UiCommandType.stepSeekForward, CommandSource.touch);
+              _badge.showSeek(AppStrings.of(context), _seek.tapSeekSeconds);
+            },
+            onVolumeSwipe: phone ? _swipeVolume : null,
+            onBrightnessSwipe: phone && _brightnessScope != null
+                ? (d) => unawaited(_swipeBrightness(d))
+                : null,
+            onSwipeEnd: phone ? () => _prefs?.saveVolume(_volume.value) : null,
+            onPinch: phone ? _setFill : null,
+            onScrubBackward: () => _emitCommand(
+              UiCommandType.scrubNudgeBackward,
+              CommandSource.keyboard,
+            ),
+            onScrubForward: () => _emitCommand(
+              UiCommandType.scrubNudgeForward,
+              CommandSource.keyboard,
+            ),
+            onScrubCommit: () =>
+                _emitCommand(UiCommandType.selectDown, CommandSource.keyboard),
+            onToggleStats: _stats == null ? null : _toggleStatsOverlay,
+            onKeySeek: desktop ? _seekKey : null,
+            onKeyVolume: desktop ? _stepVolume : null,
+            onToggleMute: desktop ? _toggleMute : null,
+            onToggleFullscreen: desktop && _prefs != null
+                ? _toggleFullscreen
+                : null,
+            onToggleSubtitles: desktop ? _toggleSubtitles : null,
+            onEnterControls: desktop ? () => _focusPrimaryControl() : null,
+            scrubActive: _shuttle.isActive,
+            onTvKey: _isTv ? _handleTvKey : null,
+            onTvKeyRepeat: _isTv ? _handleTvKeyRepeat : null,
+            overlay: Stack(
+              fit: StackFit.expand,
+              children: <Widget>[
+                SourceBufferScope(
+                  status: widget.sourceStatus,
+                  child: LivePlaybackState(
+                    live: _viewModel.live,
+                    child: AnimatedBuilder(
+                      animation: Listenable.merge(<Listenable>[
+                        _chrome,
+                        _chromeTick,
+                        ?widget.cast?.state,
+                      ]),
+                      builder: (context, _) =>
+                          _buildChrome(context, reduceMotion),
+                    ),
                   ),
                 ),
+                PlayerBadgeOverlay(controller: _badge),
+                if (phone) LevelHud(controller: _levelHud),
+              ],
+            ),
+            child: AnimatedBuilder(
+              animation: _chrome,
+              builder: (context, _) => AnimatedPadding(
+                duration: reduceMotion
+                    ? Duration.zero
+                    : const Duration(milliseconds: 350),
+                curve: Curves.easeOutCubic,
+                padding: _chrome.mode == ChromeMode.postVideo
+                    ? EdgeInsets.fromLTRB(
+                        RivuletSpacing.s48,
+                        RivuletSpacing.s64 + RivuletSpacing.s32,
+                        MediaQuery.sizeOf(context).width * 0.42,
+                        RivuletSpacing.s64 * 2 + RivuletSpacing.s40,
+                      )
+                    : EdgeInsets.zero,
+                child: _surface!,
               ),
-              PlayerBadgeOverlay(controller: _badge),
-              if (phone) LevelHud(controller: _levelHud),
-            ],
-          ),
-          child: AnimatedBuilder(
-            animation: _chrome,
-            builder: (context, _) => AnimatedPadding(
-              duration: reduceMotion
-                  ? Duration.zero
-                  : const Duration(milliseconds: 350),
-              curve: Curves.easeOutCubic,
-              padding: _chrome.mode == ChromeMode.postVideo
-                  ? EdgeInsets.fromLTRB(
-                      RivuletSpacing.s48,
-                      RivuletSpacing.s64 + RivuletSpacing.s32,
-                      MediaQuery.sizeOf(context).width * 0.42,
-                      RivuletSpacing.s64 * 2 + RivuletSpacing.s40,
-                    )
-                  : EdgeInsets.zero,
-              child: _surface!,
             ),
           ),
         ),
@@ -848,7 +905,11 @@ class _PlayerScreenState extends State<PlayerScreen>
           // Hides with the rest of the controls (same chrome timer); stays up
           // on the error screen and while casting, where it is the only exit.
           ExcludeFocus(
-            excluding: _isTv && !backVisible,
+            excluding:
+                !backVisible ||
+                mode == ChromeMode.panel ||
+                mode == ChromeMode.error ||
+                mode == ChromeMode.postVideo,
             child: IgnorePointer(
               ignoring: !backVisible,
               child: AnimatedOpacity(
@@ -868,6 +929,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                           : const EdgeInsets.all(RivuletSpacing.s8),
                       child: AppIconButton(
                         key: const ValueKey<String>('player-back'),
+                        focusNode: _backNode,
                         glass: true,
                         icon: PhosphorIconsRegular.arrowLeft,
                         semanticLabel: AppStrings.of(context).player_close,
@@ -880,17 +942,20 @@ class _PlayerScreenState extends State<PlayerScreen>
             ),
           ),
         if (formFactor == FormFactor.phone)
-          IgnorePointer(
-            ignoring: !railVisible,
-            child: AnimatedOpacity(
-              opacity: railVisible ? 1 : 0,
-              duration: reduceMotion
-                  ? Duration.zero
-                  : const Duration(milliseconds: 180),
-              child: Center(
-                child: PlayerPhonePrimaryTransport(
-                  controller: widget.controller,
-                  state: state,
+          ExcludeFocus(
+            excluding: !railVisible || mode == ChromeMode.panel,
+            child: IgnorePointer(
+              ignoring: !railVisible,
+              child: AnimatedOpacity(
+                opacity: railVisible ? 1 : 0,
+                duration: reduceMotion
+                    ? Duration.zero
+                    : const Duration(milliseconds: 180),
+                child: Center(
+                  child: PlayerPhonePrimaryTransport(
+                    controller: widget.controller,
+                    state: state,
+                  ),
                 ),
               ),
             ),
@@ -905,7 +970,8 @@ class _PlayerScreenState extends State<PlayerScreen>
           right: 0,
           bottom: 0,
           child: ExcludeFocus(
-            excluding: _isTv && !railVisible,
+            excluding:
+                !railVisible || (mode == ChromeMode.panel && !_panelDismissing),
             child: IgnorePointer(
               ignoring: !railVisible,
               child: AnimatedOpacity(
@@ -1020,6 +1086,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                           ),
                           child: TransportControlButton(
                             key: const ValueKey('rail-action-upNext'),
+                            focusNode: _upNextOpenerNode,
                             icon: PhosphorIconsRegular.stack,
                             semanticLabel: AppStrings.of(context).player_upNext,
                             touchTargetEnabled:
@@ -1059,18 +1126,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                   markers: progressMarkers,
                   thumbnail: widget.thumbnailPreview?.currentThumbnail,
                   onScrubStart: _chrome.enterScrubbing,
-                  onScrubUpdate: (position) {
-                    final preview = widget.thumbnailPreview;
-                    final partId = widget.thumbnailPartId;
-                    if (preview != null && partId != null) {
-                      unawaited(
-                        preview.requestThumbnail(
-                          partId: partId,
-                          time: position,
-                        ),
-                      );
-                    }
-                  },
+                  onScrubUpdate: _requestThumbnailAt,
                   onScrubEnd: (position) {
                     _chrome.exitScrubbing();
                     widget.controller.seek(position);
@@ -1078,59 +1134,67 @@ class _PlayerScreenState extends State<PlayerScreen>
                   previewPosition: _shuttle.isActive
                       ? _shuttle.previewPosition
                       : _jumpPreview ?? _swipePreview,
+                  isExternalScrubbing:
+                      _shuttle.isActive ||
+                      _jumpPreview != null ||
+                      _swipePreview != null,
+                  playPauseFocusNode: _playPauseNode,
+                  scrubberFocusNode: _scrubberNode,
+                  onScrubberKeyEvent: _handleScrubberKey,
+                  onScrubberFocusChange: _onScrubberFocusChange,
                 ),
               ),
             ),
           ),
         ),
-        if (_swipePreview != null)
-          Positioned.fill(
-            child: IgnorePointer(
-              child: Center(
-                child: AppText(
-                  key: const ValueKey<String>('swipe-scrub-time'),
-                  formatProgressTime(_swipePreview!),
-                  style: RivuletTokens.of(context).typeStyles.display,
-                ),
-              ),
-            ),
-          ),
         if (activeMarker != null && _railHeight > 0)
           Positioned(
             left: 0,
             right: 0,
             bottom: _railHeight - skipPillOffset,
-            child: IgnorePointer(
-              ignoring: !skipPillVisible,
-              child: AnimatedOpacity(
-                key: const ValueKey<String>('skip-pill'),
-                opacity: skipPillVisible ? 1 : 0,
-                duration: reduceMotion
-                    ? Duration.zero
-                    : const Duration(milliseconds: 180),
-                // `PlayerContainerViewController.swift:299-303`: right-aligned
-                // with the scrubber's right end, i.e. the rail's own
-                // horizontal padding (14 compact, `railPadH` otherwise).
-                child: Align(
-                  alignment: Alignment.centerRight,
-                  child: Padding(
-                    padding: EdgeInsets.only(
-                      right: formFactor == FormFactor.phone
-                          ? RivuletSpacing.s16
-                          : RivuletTokens.of(context).geometry.railPadH,
-                    ),
-                    child: SkipMarkerButton(
-                      marker: activeMarker,
-                      position: state.position,
-                      autoSkipDuration: widget.autoSkipDuration,
-                      isPaused: !state.isPlaying || !skipPillVisible,
-                      focusNode: _skipPillNode,
-                      onDirectionalPress: (_) {
-                        if (_chrome.visible) return false;
-                        _chrome.reveal();
-                        return true;
-                      },
-                      onSkip: () => widget.controller.seek(activeMarker.end),
+            child: ExcludeFocus(
+              excluding: !skipPillVisible,
+              child: IgnorePointer(
+                ignoring: !skipPillVisible,
+                child: AnimatedOpacity(
+                  key: const ValueKey<String>('skip-pill'),
+                  opacity: skipPillVisible ? 1 : 0,
+                  duration: reduceMotion
+                      ? Duration.zero
+                      : const Duration(milliseconds: 180),
+                  // `PlayerContainerViewController.swift:299-303`: right-aligned
+                  // with the scrubber's right end, i.e. the rail's own
+                  // horizontal padding (14 compact, `railPadH` otherwise).
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: Padding(
+                      padding: EdgeInsets.only(
+                        right: formFactor == FormFactor.phone
+                            ? RivuletSpacing.s16
+                            : RivuletTokens.of(context).geometry.railPadH,
+                      ),
+                      child: SkipMarkerButton(
+                        marker: activeMarker,
+                        position: state.position,
+                        autoSkipDuration: widget.autoSkipDuration,
+                        isPaused: !state.isPlaying || !skipPillVisible,
+                        focusNode: _skipPillNode,
+                        onDirectionalPress: (key) {
+                          if (key == LogicalKeyboardKey.arrowDown) {
+                            if (!_chrome.visible) _chrome.reveal();
+                            WidgetsBinding.instance.addPostFrameCallback((_) {
+                              if (mounted && _chrome.mode == ChromeMode.rail) {
+                                _focusPrimaryControl();
+                              }
+                            });
+                            return true;
+                          }
+                          if (_chrome.visible) return false;
+                          _chrome.reveal();
+                          return true;
+                        },
+                        onSkip: () => widget.controller.seek(activeMarker.end),
+                      ),
                     ),
                   ),
                 ),
@@ -1142,6 +1206,14 @@ class _PlayerScreenState extends State<PlayerScreen>
           PlayerPanelHost(
             key: _boxPanelKey,
             opener: _boxOpener,
+            fallbackFocus: _playPauseNode,
+            formFactor: formFactor,
+            onBackHandled: _armBackDebounce,
+            onDismissing: () {
+              if (!_panelDismissing && mounted) {
+                setState(() => _panelDismissing = true);
+              }
+            },
             anchorLink: _boxPanel == 'cast' ? _castLink : null,
             railKey: _railKey,
             panelWidth: _boxPanel == 'options' ? 560 : 320,
@@ -1154,7 +1226,10 @@ class _PlayerScreenState extends State<PlayerScreen>
               'stats' => AppStrings.of(context).player_download,
               _ => AppStrings.of(context).player_options,
             },
-            onDismissed: _chrome.closePanel,
+            onDismissed: () {
+              _panelDismissing = false;
+              _chrome.closePanel();
+            },
             builder: (context, dismiss) => KeyedSubtree(
               key: const ValueKey('player-overlay'),
               child: _boxPanel == 'options'
@@ -1235,6 +1310,7 @@ class _PlayerScreenState extends State<PlayerScreen>
             onDismiss: _dismissPostVideo,
             onOpenShow: widget.onOpenShow,
             onOpenSeason: widget.onOpenSeason,
+            onBackHandled: _armBackDebounce,
           ),
         IgnorePointer(
           child: AnimatedOpacity(
@@ -1257,38 +1333,60 @@ class _PlayerScreenState extends State<PlayerScreen>
       state.position == Duration.zero &&
       state.duration == Duration.zero;
 
-  DateTime? _tvControlsHiddenByBack;
+  /// Fake-clock-safe 300 ms anti-cascade debounce after ANY Back layer
+  /// dismissal; wall-clock fallback also honors real-time delays in legacy
+  /// callers.
+  Timer? _backDebounceTimer;
+  DateTime? _backDebounceWall;
+  static const Duration _backDebounceDuration = Duration(milliseconds: 300);
+
+  void _armBackDebounce() {
+    _backDebounceTimer?.cancel();
+    _backDebounceWall = DateTime.now();
+    _backDebounceTimer = Timer(_backDebounceDuration, () {});
+  }
+
+  bool _isBackDebounced() {
+    if (!(_backDebounceTimer?.isActive ?? false)) return false;
+    final wall = _backDebounceWall;
+    if (wall != null && DateTime.now().difference(wall) >= _backDebounceDuration) {
+      _backDebounceTimer?.cancel();
+      return false;
+    }
+    return true;
+  }
+
   bool _chromeShownBySkip = false;
 
-  /// TV seek bar jumps: presses in a row in one direction grow (seconds).
-  static const _jumpLadder = <int>[20, 20, 30, 30, 60, 60, 120, 180, 300, 600];
+  /// Remote & Desktop scrubber acceleration ladder (seconds per step/repeat).
+  static const _jumpLadder = <int>[10, 10, 30, 30, 60, 60, 120, 180, 300, 600];
   Duration? _jumpPreview;
   Timer? _jumpCommit;
-  DateTime? _jumpAt;
+  Timer? _jumpRowTimer;
   bool _jumpForward = true;
   int _jumpCount = 0;
 
-  /// Moves the preview playhead by the next ladder step; one real seek lands
-  /// 0.7 s after the last press (each seek on a stream refills the buffer).
+  /// Moves the preview playhead by the next ladder step; enters scrubbing mode
+  /// so HUD auto-hide pauses, drives `ProgressRail` readout + thumbnails, and
+  /// lands one real seek 0.7 s after the last press (or immediately on Select).
   void _tvJump(bool forward) {
-    final now = DateTime.now();
+    final state = widget.controller.currentState;
+    if (state.duration <= Duration.zero) return;
     final inRow =
-        _jumpAt != null &&
-        _jumpForward == forward &&
-        now.difference(_jumpAt!) < RivuletMotion.tvJumpRow;
+        (_jumpRowTimer?.isActive ?? false) && _jumpForward == forward;
     _jumpCount = inRow ? _jumpCount + 1 : 0;
     _jumpForward = forward;
-    _jumpAt = now;
+    _jumpRowTimer?.cancel();
+    _jumpRowTimer = Timer(RivuletMotion.tvJumpRow, () {});
     final step =
         _jumpLadder[math.min(_jumpCount, _jumpLadder.length - 1)] *
         (forward ? 1 : -1);
-    final state = widget.controller.currentState;
     var target = (_jumpPreview ?? state.position) + Duration(seconds: step);
     if (target < Duration.zero) target = Duration.zero;
-    if (state.duration > Duration.zero && target > state.duration) {
-      target = state.duration;
-    }
+    if (target > state.duration) target = state.duration;
+    _chrome.enterScrubbing();
     setState(() => _jumpPreview = target);
+    _requestThumbnailAt(target);
     _badge.showSeek(AppStrings.of(context), step);
     _jumpCommit?.cancel();
     _jumpCommit = Timer(RivuletMotion.tvJumpCommit, _commitJump);
@@ -1296,15 +1394,75 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   void _commitJump() {
     _jumpCommit?.cancel();
+    _jumpRowTimer?.cancel();
     final target = _jumpPreview;
     if (target == null || !mounted) return;
     setState(() => _jumpPreview = null);
+    _chrome.exitScrubbing();
     unawaited(widget.controller.seek(target));
   }
 
-  /// TV: every press, whichever control handles it, restarts the auto-hide.
+  void _cancelJump() {
+    _jumpCommit?.cancel();
+    _jumpRowTimer?.cancel();
+    if (_jumpPreview == null) return;
+    if (mounted) {
+      setState(() => _jumpPreview = null);
+    } else {
+      _jumpPreview = null;
+    }
+    _chrome.exitScrubbing();
+  }
+
+  void _onScrubberFocusChange(bool focused) {
+    if (!focused && _jumpPreview != null) {
+      _cancelJump();
+    }
+  }
+
+  KeyEventResult _handleScrubberKey(FocusNode node, KeyEvent event) {
+    final key = event.logicalKey;
+    final horizontal =
+        key == LogicalKeyboardKey.arrowLeft ||
+        key == LogicalKeyboardKey.arrowRight;
+    if ((event is KeyDownEvent || event is KeyRepeatEvent) && horizontal) {
+      _tvJump(key == LogicalKeyboardKey.arrowRight);
+      return KeyEventResult.handled;
+    }
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final isSelect =
+        key == LogicalKeyboardKey.select ||
+        key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter ||
+        key == LogicalKeyboardKey.gameButtonA ||
+        key == LogicalKeyboardKey.space;
+    if (isSelect) {
+      if (_jumpPreview != null) {
+        _commitJump();
+      } else {
+        unawaited(
+          _viewModel.isPlaying
+              ? widget.controller.pause()
+              : widget.controller.play(),
+        );
+      }
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowUp ||
+        key == LogicalKeyboardKey.arrowDown) {
+      if (_jumpPreview != null) {
+        _cancelJump();
+      }
+      return KeyEventResult.ignored;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  /// Every form factor: any KeyDown or KeyRepeat while the rail is visible
+  /// restarts the 5 s auto-hide timer.
   bool _keepControlsOnKey(KeyEvent event) {
-    if (event is KeyDownEvent && _isTv && _chrome.mode == ChromeMode.rail) {
+    if ((event is KeyDownEvent || event is KeyRepeatEvent) &&
+        _chrome.mode == ChromeMode.rail) {
       _chrome.reveal();
     }
     return false;
@@ -1316,21 +1474,37 @@ class _PlayerScreenState extends State<PlayerScreen>
       (widget.formFactor ?? AdaptiveBehavior.formFactorOf(context)) ==
       FormFactor.tv;
 
-  /// TV remote keys. Media keys work from anywhere; D-pad Left/Right seek
-  /// -10 s / +10 s, Up/Down reveal the controls
-  /// and then move focus into them, Select toggles the controls — only while
-  /// no control holds focus (a focused control handles its own keys).
-  KeyEventResult _handleTvKey(LogicalKeyboardKey key, bool surfaceFocused) {
-    final controller = widget.controller;
-    final isMedia =
+  bool get _isOverlayBlockingPlayback =>
+      _chrome.mode == ChromeMode.panel ||
+      _chrome.mode == ChromeMode.error ||
+      _chrome.mode == ChromeMode.postVideo ||
+      _chrome.mode == ChromeMode.exiting;
+
+  /// Root key handler on `PlayerScreen`: handles Back/Escape unconditionally
+  /// (regardless of `chromeVisible` or which control/overlay holds focus, after
+  /// panels/postVideo get first refusal) and media transport keys (gated on
+  /// non-panel/error/postVideo/exiting states with badges & stacking).
+  KeyEventResult _handleRootKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.escape ||
+        key == LogicalKeyboardKey.goBack ||
+        key == LogicalKeyboardKey.browserBack ||
+        key == LogicalKeyboardKey.gameButtonB) {
+      _handleBack();
+      return KeyEventResult.handled;
+    }
+    final isMediaPlay =
         key == LogicalKeyboardKey.mediaPlayPause ||
         key == LogicalKeyboardKey.mediaPlay ||
         key == LogicalKeyboardKey.mediaPause;
-    if (isMedia) {
+    if (isMediaPlay) {
+      if (_isOverlayBlockingPlayback) return KeyEventResult.handled;
       // One Siri Remote press can arrive as the key and again as a system
       // media command; the second must not undo the first.
       if (_mediaKeyGuard?.isActive ?? false) return KeyEventResult.handled;
-      _mediaKeyGuard = Timer(const Duration(milliseconds: 300), () {});
+      _mediaKeyGuard = Timer(PlayerChromeController.dismissBlockDuration, () {});
+      final controller = widget.controller;
       unawaited(switch (key) {
         LogicalKeyboardKey.mediaPlay => controller.play(),
         // The Siri Remote's one button arrives as Media Pause on every press
@@ -1343,19 +1517,97 @@ class _PlayerScreenState extends State<PlayerScreen>
       if (key != LogicalKeyboardKey.mediaPlay) _chrome.reveal();
       return KeyEventResult.handled;
     }
+    final isMediaForward =
+        key == LogicalKeyboardKey.mediaFastForward ||
+        key == LogicalKeyboardKey.mediaSkipForward;
+    final isMediaRewind =
+        key == LogicalKeyboardKey.mediaRewind ||
+        key == LogicalKeyboardKey.mediaSkipBackward;
+    final isTrackNext = key == LogicalKeyboardKey.mediaTrackNext;
+    final isTrackPrev = key == LogicalKeyboardKey.mediaTrackPrevious;
+    if (isMediaForward || isMediaRewind || isTrackNext || isTrackPrev) {
+      if (_isOverlayBlockingPlayback || _isLoading(_viewModel.state)) {
+        return KeyEventResult.handled;
+      }
+      if (isMediaForward) {
+        _seekByDelta(30, revealChrome: true);
+      } else if (isMediaRewind) {
+        _seekByDelta(-10, revealChrome: true);
+      } else if (isTrackNext) {
+        if (widget.onPlayNext != null) {
+          widget.onPlayNext!();
+        } else {
+          final state = widget.controller.currentState;
+          final nextChapter = SeekController.chapterTarget(
+            from: state.position,
+            chapterStarts: state.chapters.map((c) => c.start).toList(),
+            forward: true,
+          );
+          if (nextChapter != null) {
+            unawaited(_seek.chapterJump(forward: true));
+            _chrome.reveal();
+          } else {
+            _seekByDelta(30, revealChrome: true);
+          }
+        }
+      } else if (isTrackPrev) {
+        final state = widget.controller.currentState;
+        final prevChapter = SeekController.chapterTarget(
+          from: state.position,
+          chapterStarts: state.chapters.map((c) => c.start).toList(),
+          forward: false,
+        );
+        if (prevChapter != null) {
+          unawaited(_seek.chapterJump(forward: false));
+          _chrome.reveal();
+        } else {
+          _seekByDelta(-10, revealChrome: true);
+        }
+      }
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  KeyEventResult _handleTvKeyRepeat(
+    LogicalKeyboardKey key,
+    bool surfaceFocused,
+  ) {
+    if (_isOverlayBlockingPlayback || _isLoading(_viewModel.state)) {
+      return KeyEventResult.ignored;
+    }
+    final horizontal =
+        key == LogicalKeyboardKey.arrowLeft ||
+        key == LogicalKeyboardKey.arrowRight;
+    if (!horizontal) return KeyEventResult.ignored;
+    if (isTvSeekBar(FocusManager.instance.primaryFocus) || surfaceFocused) {
+      if (_viewModel.state.duration > Duration.zero) {
+        _tvJump(key == LogicalKeyboardKey.arrowRight);
+        return KeyEventResult.handled;
+      }
+    }
+    return KeyEventResult.ignored;
+  }
+
+  /// TV remote keys. D-pad Left/Right seek -10 s / +10 s when HUD is hidden
+  /// (holding accelerates via `_handleTvKeyRepeat`); Up/Down reveal the HUD
+  /// and focus the primary control on the very first press; Select toggles
+  /// Play/Pause and reveals the controls consistently on Android TV & Apple TV.
+  KeyEventResult _handleTvKey(LogicalKeyboardKey key, bool surfaceFocused) {
+    if (_isOverlayBlockingPlayback) return KeyEventResult.ignored;
+    final controller = widget.controller;
     final isArrow =
         key == LogicalKeyboardKey.arrowLeft ||
         key == LogicalKeyboardKey.arrowRight ||
         key == LogicalKeyboardKey.arrowUp ||
         key == LogicalKeyboardKey.arrowDown;
     final isSelect =
-        key == LogicalKeyboardKey.select || key == LogicalKeyboardKey.enter;
-    final hiddenTouch = _touchBeganHiddenAt;
+        key == LogicalKeyboardKey.select ||
+        key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter ||
+        key == LogicalKeyboardKey.gameButtonA;
     final controlsWereShown =
-        _chrome.visible &&
-        (hiddenTouch == null ||
-            DateTime.now().difference(hiddenTouch) >
-                const Duration(seconds: 2));
+        _chrome.visible && !(_touchBeganHiddenTimer?.isActive ?? false);
     final horizontal =
         key == LogicalKeyboardKey.arrowLeft ||
         key == LogicalKeyboardKey.arrowRight;
@@ -1366,26 +1618,23 @@ class _PlayerScreenState extends State<PlayerScreen>
     if ((isArrow || isSelect) && _chrome.mode == ChromeMode.rail) {
       _chrome.reveal();
     }
-    if (_chrome.mode == ChromeMode.panel) return KeyEventResult.ignored;
-    if (isTvSeekBar(FocusManager.instance.primaryFocus)) {
-      if (horizontal) {
-        _tvJump(key == LogicalKeyboardKey.arrowRight);
-        return KeyEventResult.handled;
-      }
-      if (isSelect && _jumpPreview != null) {
-        _commitJump();
-        return KeyEventResult.handled;
-      }
-    }
     if (!surfaceFocused) return KeyEventResult.ignored;
+    if (key == LogicalKeyboardKey.space) {
+      unawaited(
+        _viewModel.isPlaying ? controller.pause() : controller.play(),
+      );
+      _chrome.reveal();
+      return KeyEventResult.handled;
+    }
     if (horizontal &&
         controlsWereShown &&
         !_chromeShownBySkip &&
-        _focusFirstControl()) {
+        _focusPrimaryControl()) {
       // Controls on screen: Left/Right belong to them, never to the skip.
       return KeyEventResult.handled;
     }
     if (horizontal) {
+      if (_isLoading(_viewModel.state)) return KeyEventResult.handled;
       _seekKey(key == LogicalKeyboardKey.arrowRight);
       if (!controlsWereShown) _chromeShownBySkip = true;
       _chrome.reveal();
@@ -1395,49 +1644,47 @@ class _PlayerScreenState extends State<PlayerScreen>
         key == LogicalKeyboardKey.arrowDown) {
       if (!_chrome.visible) {
         _chrome.reveal();
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _chrome.mode == ChromeMode.rail) {
+            _focusPrimaryControl();
+          }
+        });
         return KeyEventResult.handled;
       }
-      return _focusFirstControl()
+      return _focusPrimaryControl()
           ? KeyEventResult.handled
           : KeyEventResult.ignored;
     }
     if (isSelect) {
-      // Apple TV (Infuse style): click centre plays/pauses and shows the controls.
-      if (_touchStream != null) {
-        unawaited(
-          _viewModel.isPlaying ? controller.pause() : controller.play(),
-        );
-        _chrome.reveal();
-        return KeyEventResult.handled;
-      }
-      _chrome.toggle();
+      // Unified TV (Android TV + Apple TV) hidden-HUD Select: toggle play/pause
+      // and reveal the controls consistently across remotes.
+      unawaited(
+        _viewModel.isPlaying ? controller.pause() : controller.play(),
+      );
+      _chrome.reveal();
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
   }
 
-  /// Moves focus to the top-left control in the lower half (the Pause button).
-  bool _focusFirstControl() {
-    final height = MediaQuery.sizeOf(context).height;
-    final controls =
-        FocusScope.of(context).traversalDescendants
-            .where(
-              (n) =>
-                  n.canRequestFocus &&
-                  !n.skipTraversal &&
-                  n is! FocusScopeNode &&
-                  n.rect.center.dy > height / 2,
-            )
-            .toList()
-          ..sort((first, second) {
-            final vertical = first.rect.top.compareTo(second.rect.top);
-            return vertical != 0
-                ? vertical
-                : first.rect.left.compareTo(second.rect.left);
-          });
-    if (controls.isEmpty) return false;
-    controls.first.requestFocus();
-    return true;
+  /// Explicitly focuses the primary transport control (Play/Pause, falling back
+  /// to Scrubber or rail actions) — never collides with `SkipMarkerButton`.
+  bool _focusPrimaryControl({bool preferScrubber = false}) {
+    final candidates = <FocusNode>[
+      if (preferScrubber) _scrubberNode,
+      _playPauseNode,
+      if (!preferScrubber) _scrubberNode,
+      _subtitleOpenerNode,
+      _audioOpenerNode,
+      _panelOpenerNode,
+    ];
+    for (final node in candidates) {
+      if (node.context != null && node.canRequestFocus) {
+        node.requestFocus();
+        return true;
+      }
+    }
+    return false;
   }
 
   @override
@@ -1512,17 +1759,15 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   Duration? _keySeekTarget;
-  DateTime? _keySeekAt;
+  Timer? _keySeekTimer;
 
   /// +/-10 s from the keyboard or D-pad, with the badge. Presses in quick
   /// succession add up from the last target (the engine's position lags).
-  void _seekKey(bool forward) {
-    final seconds = forward ? 10 : -10;
+  void _seekKey(bool forward) => _seekByDelta(forward ? 10 : -10);
+
+  void _seekByDelta(int seconds, {bool revealChrome = false}) {
     final state = widget.controller.currentState;
-    final now = DateTime.now();
-    final recent =
-        _keySeekAt != null &&
-        now.difference(_keySeekAt!) < RivuletMotion.keySeekStack;
+    final recent = (_keySeekTimer?.isActive ?? false) && _keySeekTarget != null;
     final base = recent ? _keySeekTarget! : state.position;
     var target = base + Duration(seconds: seconds);
     if (target < Duration.zero) target = Duration.zero;
@@ -1530,9 +1775,11 @@ class _PlayerScreenState extends State<PlayerScreen>
       target = state.duration;
     }
     _keySeekTarget = target;
-    _keySeekAt = now;
+    _keySeekTimer?.cancel();
+    _keySeekTimer = Timer(RivuletMotion.keySeekStack, () {});
     unawaited(widget.controller.seek(target));
     _badge.showSeek(AppStrings.of(context), seconds);
+    if (revealChrome) _chrome.reveal();
   }
 
   void _toggleFullscreen() {
@@ -1571,44 +1818,86 @@ class _PlayerScreenState extends State<PlayerScreen>
     );
   }
 
+  /// Deterministic 9-tier Back / Escape / Menu stack with unified 300 ms
+  /// anti-cascade debounce after ANY layer dismissal:
+  /// 1. Nested panel sub-page (OnlineSubtitlesPanel / SubtitleSourcesPanel)
+  /// 2. Open panel (PlayerPanelHost or Navigator-hosted Cast dialog/sheet)
+  /// 3. Active scrub (_jumpPreview / _swipePreview) or shuttle
+  /// 4. Active StatsOverlay
+  /// 5. ChromeMode.postVideo (1st cancels countdown, 2nd dismisses)
+  /// 6. ChromeMode.error (after 300 ms guard, exits player cleanly)
+  /// 7. Visible HUD on TV (ChromeMode.rail -> hidden)
+  /// 8. Desktop player-owned fullscreen -> exit fullscreen
+  /// 9. Exit player (400 ms fade)
   bool _handleBack() {
+    if (_chrome.mode == ChromeMode.exiting) return true;
+    if (_isBackDebounced()) return true;
+    // Tiers 1 & 2: nested sub-panel -> panel / Cast dialog.
     if (_chrome.mode == ChromeMode.panel) {
-      _boxPanelKey.currentState?.dismiss();
+      _armBackDebounce();
+      final host = _boxPanelKey.currentState;
+      if (host != null) {
+        host.handleBack();
+      } else if (_dismissCastModal != null) {
+        final close = _dismissCastModal!;
+        _dismissCastModal = null;
+        close();
+      } else {
+        _chrome.closePanel();
+      }
+      return true;
+    }
+    // Tier 3: active scrub or shuttle.
+    if (_jumpPreview != null) {
+      _armBackDebounce();
+      _cancelJump();
+      return true;
+    }
+    if (_swipePreview != null) {
+      _armBackDebounce();
+      _cancelSwipe();
       return true;
     }
     if (_shuttle.isActive) {
+      _armBackDebounce();
       unawaited(_shuttle.cancel());
       _chrome.exitShuttle();
       return true;
     }
+    // Tier 4: active StatsOverlay.
+    if (_showStats) {
+      _armBackDebounce();
+      setState(() => _showStats = false);
+      return true;
+    }
+    // Tier 5: PostVideoOverlay.
     if (_chrome.mode == ChromeMode.postVideo) {
+      _armBackDebounce();
       _postVideoKey.currentState?.handleBack();
       return true;
     }
-    // TV: Back closes the controls first, then the player. The remote's Back
-    // can reach this twice for one press (key event and system back); the
-    // repeat must not also close the player.
-    if (_isTv) {
-      final now = DateTime.now();
-      final last = _tvControlsHiddenByBack;
-      if (last != null &&
-          now.difference(last) < const Duration(milliseconds: 300)) {
-        return true;
-      }
-      if (_chrome.mode == ChromeMode.rail) {
-        _tvControlsHiddenByBack = now;
-        _chrome.toggle();
-        return true;
-      }
+    // Tier 6: ChromeMode.error -> exit player cleanly after 300 ms guard.
+    if (_chrome.mode == ChromeMode.error) {
+      if (!_chrome.canDismissError) return true;
+      _chrome.requestExit();
+      return true;
     }
-    // Desktop: Esc leaves a fullscreen the player turned on first; the app's own
-    // fullscreen (set before this video) is never turned off from here.
+    // Tier 7: TV hides visible HUD before exiting player.
+    if (_isTv && _chrome.mode == ChromeMode.rail) {
+      _armBackDebounce();
+      _chrome.toggle();
+      return true;
+    }
+    // Tier 8: Desktop leaves a fullscreen the player turned on first; the app's
+    // own fullscreen (set before this video) is never turned off from here.
     final fullscreen = _prefs?.fullscreen;
     if (!_isTv && _ownFullscreen && fullscreen != null && fullscreen.value) {
+      _armBackDebounce();
       _ownFullscreen = false;
       _prefs!.setFullscreen(false);
       return true;
     }
+    // Tier 9: exit player.
     return _chrome.handleBack();
   }
 
@@ -1759,6 +2048,11 @@ class _OverlayPanel extends StatelessWidget {
     this.onScrubUpdate,
     this.onScrubEnd,
     this.previewPosition,
+    this.isExternalScrubbing = false,
+    this.playPauseFocusNode,
+    this.scrubberFocusNode,
+    this.onScrubberKeyEvent,
+    this.onScrubberFocusChange,
     this.volume,
     this.onVolumeChanged,
     this.onVolumeChangeEnd,
@@ -1795,6 +2089,12 @@ class _OverlayPanel extends StatelessWidget {
   final ValueChanged<Duration>? onScrubUpdate;
   final ValueChanged<Duration>? onScrubEnd;
   final Duration? previewPosition;
+  final bool isExternalScrubbing;
+  final FocusNode? playPauseFocusNode;
+  final FocusNode? scrubberFocusNode;
+  final KeyEventResult Function(FocusNode node, KeyEvent event)?
+  onScrubberKeyEvent;
+  final ValueChanged<bool>? onScrubberFocusChange;
 
   @override
   Widget build(BuildContext context) {
@@ -1827,11 +2127,17 @@ class _OverlayPanel extends StatelessWidget {
       onScrubUpdate: onScrubUpdate,
       onScrubEnd: onScrubEnd,
       previewPosition: previewPosition,
+      isExternalScrubbing: isExternalScrubbing,
+      formFactor: formFactor,
+      scrubberFocusNode: scrubberFocusNode,
+      onScrubberKeyEvent: onScrubberKeyEvent,
+      onScrubberFocusChange: onScrubberFocusChange,
       showPlate: formFactor == FormFactor.desktop,
       elapsedUnderPlayhead: formFactor == FormFactor.tv,
       leadingButton: formFactor == FormFactor.tv
           ? TransportControlButton(
               key: const ValueKey<String>('play-pause'),
+              focusNode: playPauseFocusNode,
               autofocus: true,
               icon: state.isPlaying
                   ? PhosphorIconsRegular.pause
@@ -1877,6 +2183,11 @@ class _OverlayPanel extends StatelessWidget {
             onScrubUpdate: onScrubUpdate,
             onScrubEnd: onScrubEnd,
             previewPosition: previewPosition,
+            isExternalScrubbing: isExternalScrubbing,
+            playPauseFocusNode: playPauseFocusNode,
+            scrubberFocusNode: scrubberFocusNode,
+            onScrubberKeyEvent: onScrubberKeyEvent,
+            onScrubberFocusChange: onScrubberFocusChange,
             volume: volume,
             onVolumeChanged: onVolumeChanged,
             onVolumeChangeEnd: onVolumeChangeEnd,

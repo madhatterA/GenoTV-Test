@@ -20,8 +20,12 @@ import '../components/app_row.dart';
 import '../components/app_sheet.dart';
 import '../components/orb_loader.dart';
 import '../components/tinted_surface.dart';
+import '../focus/focusable_action.dart';
 import '../l10n/app_text.dart';
+import '../navigation/app_shell.dart';
+import '../navigation/back_dispatcher.dart';
 import '../navigation/page_back_button.dart';
+import '../navigation/page_entry_focus.dart';
 import '../navigation/page_top_inset.dart';
 import '../platform/adaptive_behavior.dart';
 import '../platform/form_factor.dart';
@@ -89,34 +93,210 @@ class PlaySourceScreen extends StatefulWidget {
 }
 
 class _PlaySourceScreenState extends State<PlaySourceScreen> {
-  final FocusNode _firstProviderNode = FocusNode(
-    debugLabel: 'play-source-first-provider',
+  final Map<String, FocusNode> _providerNodes = <String, FocusNode>{};
+  final FocusNode _insertLinkNode = FocusNode(
+    debugLabel: 'play-source-insert-link',
   );
   final FocusNode _firstStreamNode = FocusNode(
     debugLabel: 'play-source-first-stream',
   );
+  final FocusScopeNode _providerScopeNode = FocusScopeNode(
+    debugLabel: 'play-source-provider-scope',
+  );
+  final FocusScopeNode _streamScopeNode = FocusScopeNode(
+    debugLabel: 'play-source-stream-scope',
+  );
+  final FocusNode _errorFocusNode = FocusNode(
+    debugLabel: 'play-source-error-focus',
+  );
+  final FocusNode _backButtonNode = FocusNode(
+    debugLabel: 'play-source-back-button',
+  );
+
+  BackDispatcher? _backDispatcher;
+  VoidCallback? _unregisterBack;
+  PageEntry? _pageEntry;
+  FocusNode? _registeredEntryNode;
+
+  FocusNode _providerNodeFor(String id) => _providerNodes.putIfAbsent(
+    id,
+    () => FocusNode(debugLabel: 'play-source-provider-$id'),
+  );
+
+  void _syncProviderNodes() {
+    final activeIds = <String>{
+      for (final provider in widget.providers) provider.id,
+    };
+    final removed = <String>[
+      for (final id in _providerNodes.keys)
+        if (!activeIds.contains(id)) id,
+    ];
+    for (final id in removed) {
+      final node = _providerNodes.remove(id);
+      if (node != null) {
+        if (_registeredEntryNode == node) {
+          _pageEntry?.release(node);
+          _registeredEntryNode = null;
+        }
+        node.dispose();
+      }
+    }
+    for (final provider in widget.providers) {
+      _providerNodeFor(provider.id);
+    }
+  }
+
+  FocusNode? _activeProviderNode() {
+    final selectedId = widget.selectedProviderId;
+    if (selectedId != null) {
+      final selected = _providerNodes[selectedId];
+      if (selected != null) return selected;
+    }
+    if (widget.providers.isNotEmpty) {
+      return _providerNodeFor(widget.providers.first.id);
+    }
+    if (widget.onInsertLink != null) return _insertLinkNode;
+    return null;
+  }
+
+  FocusNode? _entryNode() {
+    final streams = widget.streams;
+    if (streams is UiStreamListReady && streams.streams.isNotEmpty) {
+      return _firstStreamNode;
+    }
+    return _activeProviderNode();
+  }
+
+  void _registerPageEntry() {
+    final target = _entryNode();
+    if (target == _registeredEntryNode) return;
+    if (_registeredEntryNode != null) {
+      _pageEntry?.release(_registeredEntryNode!);
+    }
+    _registeredEntryNode = target;
+    if (target != null) {
+      _pageEntry = PageEntryFocus.register(context, target);
+    }
+  }
+
+  bool _handleBack() {
+    if (!mounted) return false;
+    widget.onBack();
+    return true;
+  }
+
+  bool _focusActiveProvider() {
+    final target = _activeProviderNode();
+    if (target == null || target.context == null || !target.canRequestFocus) {
+      return false;
+    }
+    target.requestFocus();
+    return true;
+  }
+
+  bool _focusStreamPane() {
+    switch (widget.streams) {
+      case UiStreamListReady(:final streams):
+        if (streams.isNotEmpty &&
+            _firstStreamNode.context != null &&
+            _firstStreamNode.canRequestFocus) {
+          _firstStreamNode.requestFocus();
+          return true;
+        }
+        final fallback = _firstFocusableDescendant(_streamScopeNode);
+        if (fallback != null) {
+          fallback.requestFocus();
+          return true;
+        }
+        return false;
+      case UiStreamListFailed():
+        final action =
+            _firstFocusableDescendant(_errorFocusNode) ??
+            _firstFocusableDescendant(_streamScopeNode);
+        if (action != null) {
+          action.requestFocus();
+          return true;
+        }
+        return false;
+      case UiStreamListNone() || UiStreamListLoading():
+        final control = _firstFocusableDescendant(_streamScopeNode);
+        if (control != null) {
+          control.requestFocus();
+          return true;
+        }
+        return false;
+    }
+  }
+
+  bool _focusBackButton() {
+    final back = _firstFocusableDescendant(_backButtonNode);
+    if (back == null) return false;
+    back.requestFocus();
+    return true;
+  }
 
   @override
   void dispose() {
-    _firstProviderNode.dispose();
+    _unregisterBack?.call();
+    _unregisterBack = null;
+    _backDispatcher = null;
+    if (_registeredEntryNode != null) {
+      _pageEntry?.release(_registeredEntryNode!);
+      _registeredEntryNode = null;
+    }
+    for (final node in _providerNodes.values) {
+      node.dispose();
+    }
+    _providerNodes.clear();
+    _insertLinkNode.dispose();
     _firstStreamNode.dispose();
+    _providerScopeNode.dispose();
+    _streamScopeNode.dispose();
+    _errorFocusNode.dispose();
+    _backButtonNode.dispose();
     super.dispose();
   }
 
   @override
   void initState() {
     super.initState();
+    _syncProviderNodes();
+    _registerPageEntry();
     if (widget.streams is UiStreamListReady) _focusStreamsAfterFrame();
   }
 
-  void _focusStreamsAfterFrame() =>
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _firstStreamNode.requestFocus();
-      });
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final dispatcher = AppShellScope.maybeOf(context);
+    if (dispatcher != _backDispatcher) {
+      _unregisterBack?.call();
+      _backDispatcher = dispatcher;
+      _unregisterBack = dispatcher?.register(_handleBack);
+    }
+  }
+
+  void _focusStreamsAfterFrame() {
+    final streams = widget.streams;
+    if (streams is! UiStreamListReady || streams.streams.isEmpty) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final mode = AdaptiveBehavior.of(context).inputMode;
+      if (!focusRingVisibleFor(mode)) return;
+      final current = widget.streams;
+      if (current is! UiStreamListReady || current.streams.isEmpty) return;
+      if (_firstStreamNode.context != null &&
+          _firstStreamNode.canRequestFocus) {
+        _firstStreamNode.requestFocus();
+      }
+    });
+  }
 
   @override
   void didUpdateWidget(PlaySourceScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _syncProviderNodes();
+    _registerPageEntry();
     final becameReady =
         widget.streams is UiStreamListReady &&
         (oldWidget.selectedProviderId != widget.selectedProviderId ||
@@ -136,73 +316,102 @@ class _PlaySourceScreenState extends State<PlaySourceScreen> {
     final inSheet = AppSheet.contains(context);
     final sizes = AdaptiveBehavior.sizesOf(context);
     final backdrop = widget.backdropArtwork;
-    return Shortcuts(
-      shortcuts: const <ShortcutActivator, Intent>{
-        SingleActivator(LogicalKeyboardKey.escape): _BackIntent(),
-        // Backspace pops here too, matching the detail pages' `PopOnEscape`.
-        SingleActivator(LogicalKeyboardKey.backspace): _BackIntent(),
+    return PopScope<void>(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) widget.onBack();
       },
-      child: Actions(
-        actions: <Type, Action<Intent>>{
-          _BackIntent: CallbackAction<_BackIntent>(
-            onInvoke: (_) {
-              widget.onBack();
-              return null;
-            },
-          ),
+      child: Shortcuts(
+        shortcuts: const <ShortcutActivator, Intent>{
+          SingleActivator(LogicalKeyboardKey.escape): _BackIntent(),
+          // Backspace pops here too, matching the detail pages' `PopOnEscape`.
+          SingleActivator(LogicalKeyboardKey.backspace): _BackIntent(),
+          SingleActivator(LogicalKeyboardKey.goBack): _BackIntent(),
+          SingleActivator(LogicalKeyboardKey.browserBack): _BackIntent(),
+          SingleActivator(LogicalKeyboardKey.gameButtonB): _BackIntent(),
         },
-        child: Focus(
-          canRequestFocus: false,
-          child: Listener(
-            // A mouse's dedicated back button surfaces as a pointer button
-            // (`kBackMouseButton`), not a `LogicalKeyboardKey` — needs its
-            // own listener rather than the `Shortcuts` map above.
-            onPointerDown: (event) {
-              if (event.buttons & kBackMouseButton != 0) widget.onBack();
-            },
-            child: Builder(
-              builder: (context) {
-                final content = Material(
-                  color: Colors.transparent,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: <Widget>[
-                      if (!inSheet && backdrop != null)
-                        Positioned(
-                          top: 0,
-                          left: 0,
-                          right: 0,
-                          height: sizes.heroHeight,
-                          child: RepaintBoundary(
-                            child: AmbientFade(
-                              child: HeroBackdropArt(
-                                artwork: Uri.parse(backdrop),
-                                kind: MediaKind.movie,
-                                height: sizes.heroHeight,
+        child: Actions(
+          actions: <Type, Action<Intent>>{
+            _BackIntent: CallbackAction<_BackIntent>(
+              onInvoke: (_) {
+                widget.onBack();
+                return null;
+              },
+            ),
+          },
+          child: Focus(
+            canRequestFocus: false,
+            child: Listener(
+              // A mouse's dedicated back button surfaces as a pointer button
+              // (`kBackMouseButton`), not a `LogicalKeyboardKey` — needs its
+              // own listener rather than the `Shortcuts` map above.
+              onPointerDown: (event) {
+                if (event.buttons & kBackMouseButton != 0) widget.onBack();
+              },
+              child: Builder(
+                builder: (context) {
+                  final content = Material(
+                    color: Colors.transparent,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: <Widget>[
+                        if (!inSheet && backdrop != null)
+                          Positioned(
+                            top: 0,
+                            left: 0,
+                            right: 0,
+                            height: sizes.heroHeight,
+                            child: RepaintBoundary(
+                              child: AmbientFade(
+                                child: HeroBackdropArt(
+                                  artwork: Uri.parse(backdrop),
+                                  kind: MediaKind.movie,
+                                  height: sizes.heroHeight,
+                                ),
                               ),
                             ),
                           ),
+                        SafeArea(
+                          top: false,
+                          child: _body(
+                            context,
+                            inSheet,
+                            sizes,
+                            overMedia: !inSheet && backdrop != null,
+                          ),
                         ),
-                      SafeArea(
-                        top: false,
-                        child: _body(
-                          context,
-                          inSheet,
-                          sizes,
-                          overMedia: !inSheet && backdrop != null,
-                        ),
-                      ),
-                      if (!inSheet)
-                        Positioned(
-                          top: 0,
-                          left: 0,
-                          child: PageBackButton(onPressed: widget.onBack),
-                        ),
-                    ],
-                  ),
-                );
-                return inSheet ? content : AmbientBackground(child: content);
-              },
+                        if (!inSheet)
+                          Positioned(
+                            top: 0,
+                            left: 0,
+                            child: Focus(
+                              focusNode: _backButtonNode,
+                              canRequestFocus: false,
+                              skipTraversal: true,
+                              onKeyEvent: (_, event) {
+                                if (event is KeyDownEvent &&
+                                    event.logicalKey ==
+                                        LogicalKeyboardKey.arrowDown) {
+                                  final moved =
+                                      sizes.formFactor == FormFactor.phone &&
+                                          widget.selectedProviderId != null
+                                      ? _focusStreamPane()
+                                      : _focusActiveProvider();
+                                  return moved
+                                      ? KeyEventResult.handled
+                                      : KeyEventResult.ignored;
+                                }
+                                return KeyEventResult.ignored;
+                              },
+                              child: PageBackButton(onPressed: widget.onBack),
+                            ),
+                          ),
+                      ],
+                    ),
+                  );
+                  return inSheet ? content : AmbientBackground(child: content);
+                },
+              ),
             ),
           ),
         ),
@@ -217,39 +426,60 @@ class _PlaySourceScreenState extends State<PlaySourceScreen> {
     required bool overMedia,
   }) {
     final gutter = RivuletSpacing.gutterOf(context);
-    final providers = _ProviderList(
-      overMedia: overMedia,
-      providers: widget.providers,
-      selectedId: widget.selectedProviderId,
-      onSelected: widget.onProviderSelected,
-      firstFocusNode: _firstProviderNode,
-      onInsertLink: widget.onInsertLink,
-      onLogin: widget.onLogin,
-      onArrowRight: () {
-        if (widget.streams is UiStreamListReady) {
-          _firstStreamNode.requestFocus();
-        }
-      },
+    final isPhone = sizes.formFactor == FormFactor.phone;
+    final focusRingVisible = focusRingVisibleFor(
+      AdaptiveBehavior.of(context).inputMode,
     );
-    Widget streams(VoidCallback onArrowLeft) => _StreamPanel(
-      overMedia: overMedia,
-      streams: widget.streams,
-      providerName: _providerName,
-      onSelected: widget.onStreamSelected,
-      onRetry: widget.onRetry,
-      onLogin: widget.onLogin,
-      onRefresh: widget.onRefresh,
-      onOtherSources: sizes.formFactor == FormFactor.phone
-          ? widget.onOtherSources
-          : null,
-      onBack: widget.onBack,
-      firstFocusNode: _firstStreamNode,
-      onArrowLeft: onArrowLeft,
+    final hasReadyStreams =
+        widget.streams is UiStreamListReady &&
+        (widget.streams as UiStreamListReady).streams.isNotEmpty;
+    final focusStreamsOnMount = hasReadyStreams && focusRingVisible;
+    final providers = _paneKey(
+      scope: _providerScopeNode,
+      autofocusScope: !focusStreamsOnMount,
+      crossPaneKey: isPhone ? null : LogicalKeyboardKey.arrowRight,
+      onCrossPane: isPhone ? null : _focusStreamPane,
+      onArrowUp: inSheet ? null : _focusBackButton,
+      child: _ProviderList(
+        overMedia: overMedia,
+        providers: widget.providers,
+        selectedId: widget.selectedProviderId,
+        onSelected: widget.onProviderSelected,
+        nodeFor: _providerNodeFor,
+        insertLinkNode: _insertLinkNode,
+        autofocusProvider: !focusStreamsOnMount,
+        onInsertLink: widget.onInsertLink,
+        onLogin: widget.onLogin,
+      ),
+    );
+    Widget streams(bool Function() onArrowLeft) => _paneKey(
+      scope: _streamScopeNode,
+      autofocusScope: isPhone || focusStreamsOnMount,
+      crossPaneKey: LogicalKeyboardKey.arrowLeft,
+      onCrossPane: onArrowLeft,
+      onArrowUp: inSheet ? null : _focusBackButton,
+      child: _StreamPanel(
+        overMedia: overMedia,
+        streams: widget.streams,
+        providerName: _providerName,
+        onSelected: widget.onStreamSelected,
+        onRetry: widget.onRetry,
+        onLogin: widget.onLogin,
+        onRefresh: widget.onRefresh,
+        onOtherSources: isPhone ? widget.onOtherSources : null,
+        onBack: widget.onBack,
+        firstFocusNode: _firstStreamNode,
+        errorFocusNode: _errorFocusNode,
+        autofocusFirstStream: focusStreamsOnMount,
+      ),
     );
     final Widget panes;
-    if (sizes.formFactor == FormFactor.phone) {
+    if (isPhone) {
       panes = widget.selectedProviderId != null
-          ? streams(widget.onBack)
+          ? streams(() {
+              widget.onBack();
+              return true;
+            })
           : providers;
     } else {
       panes = Row(
@@ -257,7 +487,7 @@ class _PlaySourceScreenState extends State<PlaySourceScreen> {
         children: <Widget>[
           Expanded(child: providers),
           const SizedBox(width: RivuletSpacing.s24),
-          Expanded(child: streams(_firstProviderNode.requestFocus)),
+          Expanded(child: streams(_focusActiveProvider)),
         ],
       );
     }
@@ -390,20 +620,108 @@ class _Header extends StatelessWidget {
   }
 }
 
-/// Wraps a row so Right/Left move focus to the other pane.
-Widget _paneKey(LogicalKeyboardKey key, VoidCallback onKey, Widget child) =>
-    Focus(
-      canRequestFocus: false,
-      skipTraversal: true,
-      onKeyEvent: (_, event) {
-        if (event is KeyDownEvent && event.logicalKey == key) {
-          onKey();
-          return KeyEventResult.handled;
-        }
-        return KeyEventResult.ignored;
-      },
-      child: child,
-    );
+FocusNode? _firstFocusableDescendant(FocusNode node) {
+  for (final child in node.traversalDescendants) {
+    if (child is! FocusScopeNode &&
+        child.canRequestFocus &&
+        !child.skipTraversal &&
+        child.context != null) {
+      return child;
+    }
+  }
+  return null;
+}
+
+FocusNode? _enclosingFocusableAncestor(
+  FocusNode node, {
+  required FocusNode stopAt,
+}) {
+  for (
+    var parent = node.parent;
+    parent != null && parent != stopAt;
+    parent = parent.parent
+  ) {
+    if (parent is! FocusScopeNode &&
+        parent.canRequestFocus &&
+        !parent.skipTraversal &&
+        parent.context != null) {
+      return parent;
+    }
+  }
+  return null;
+}
+
+bool _moveInnerHorizontal(
+  FocusNode primary,
+  TraversalDirection direction, {
+  required FocusScopeNode scope,
+}) {
+  if (primary.focusInDirection(direction)) return true;
+  if (direction == TraversalDirection.right) {
+    final child = _firstFocusableDescendant(primary);
+    if (child != null) {
+      child.requestFocus();
+      return true;
+    }
+  } else if (direction == TraversalDirection.left) {
+    final ancestor = _enclosingFocusableAncestor(primary, stopAt: scope);
+    if (ancestor != null) {
+      ancestor.requestFocus();
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Wraps a pane in its own [FocusScope] so horizontal keys try inner
+/// traversal first (reaching trailing `BuyButton` / `stream-info` controls and
+/// sibling chips) and jump across panes only when inner traversal returns
+/// `false`. Returns [KeyEventResult.ignored] if the target pane has no
+/// focusable control.
+Widget _paneKey({
+  required FocusScopeNode scope,
+  required bool autofocusScope,
+  required Widget child,
+  LogicalKeyboardKey? crossPaneKey,
+  bool Function()? onCrossPane,
+  bool Function()? onArrowUp,
+}) => Focus(
+  canRequestFocus: false,
+  skipTraversal: true,
+  onKeyEvent: (_, event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final primary = FocusManager.instance.primaryFocus;
+    if (primary == null) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.arrowRight ||
+        key == LogicalKeyboardKey.arrowLeft) {
+      final direction = key == LogicalKeyboardKey.arrowRight
+          ? TraversalDirection.right
+          : TraversalDirection.left;
+      if (_moveInnerHorizontal(primary, direction, scope: scope)) {
+        return KeyEventResult.handled;
+      }
+      if (key == crossPaneKey && onCrossPane != null) {
+        return onCrossPane()
+            ? KeyEventResult.handled
+            : KeyEventResult.ignored;
+      }
+      return KeyEventResult.ignored;
+    }
+    if (key == LogicalKeyboardKey.arrowUp && onArrowUp != null) {
+      if (primary.focusInDirection(TraversalDirection.up)) {
+        return KeyEventResult.handled;
+      }
+      return onArrowUp() ? KeyEventResult.handled : KeyEventResult.ignored;
+    }
+    return KeyEventResult.ignored;
+  },
+  child: FocusScope(
+    node: scope,
+    autofocus: autofocusScope,
+    child: child,
+  ),
+);
 
 class _ProviderList extends StatelessWidget {
   const _ProviderList({
@@ -411,8 +729,9 @@ class _ProviderList extends StatelessWidget {
     required this.providers,
     required this.selectedId,
     required this.onSelected,
-    required this.firstFocusNode,
-    required this.onArrowRight,
+    required this.nodeFor,
+    required this.insertLinkNode,
+    required this.autofocusProvider,
     this.onInsertLink,
     this.onLogin,
   });
@@ -421,8 +740,9 @@ class _ProviderList extends StatelessWidget {
   final List<UiProviderOption> providers;
   final String? selectedId;
   final ValueChanged<String> onSelected;
-  final FocusNode firstFocusNode;
-  final VoidCallback onArrowRight;
+  final FocusNode Function(String id) nodeFor;
+  final FocusNode insertLinkNode;
+  final bool autofocusProvider;
 
   /// Adds the final "Insert link…" row when set.
   final VoidCallback? onInsertLink;
@@ -431,64 +751,62 @@ class _ProviderList extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = RivuletTokens.of(context).colors;
+    final hasSelected =
+        selectedId != null && providers.any((p) => p.id == selectedId);
     final rows = <Widget>[
       for (var i = 0; i < providers.length; i++)
-        _paneKey(
-          LogicalKeyboardKey.arrowRight,
-          onArrowRight,
-          AppRow(
-            key: ValueKey<String>('provider-row-${providers[i].id}'),
-            label: providers[i].name,
-            description:
-                providers[i].message ??
-                (providers[i].unreachable
-                    ? AppStrings.of(context).play_providerUnreachable
-                    : null),
-            leading:
-                providers[i].state == UiProviderState.failed ||
-                    providers[i].unreachable
-                ? Icon(
-                    PhosphorIconsRegular.warningCircle,
-                    size: AdaptiveBehavior.sizesOf(context).iconGlyph,
-                    color: colors.danger,
-                  )
-                : null,
-            trailing: providers[i].state != UiProviderState.loading
-                ? (!providers[i].needsLogin || onLogin == null
-                      ? null
-                      : BuyButton(
-                          key: ValueKey<String>('provider-login-${providers[i].id}'),
-                          login: true,
-                          onActivate: onLogin,
-                        ))
-                : providers[i].progress != null
-                ? AppText(
-                    formatPercent(context, providers[i].progress!),
-                    key: const ValueKey<String>('provider-progress'),
-                    style: RivuletTokens.of(context).typeStyles.caption,
-                  )
-                : const OrbLoader.small(
-                    key: ValueKey<String>('provider-loading'),
-                    state: OrbState.searching,
-                  ),
-            selected: providers[i].id == selectedId,
-            autofocus: i == 0,
-            focusNode: i == 0 ? firstFocusNode : null,
-            onActivate: () => onSelected(providers[i].id),
-          ),
+        AppRow(
+          key: ValueKey<String>('provider-row-${providers[i].id}'),
+          label: providers[i].name,
+          description:
+              providers[i].message ??
+              (providers[i].unreachable
+                  ? AppStrings.of(context).play_providerUnreachable
+                  : null),
+          leading:
+              providers[i].state == UiProviderState.failed ||
+                  providers[i].unreachable
+              ? Icon(
+                  PhosphorIconsRegular.warningCircle,
+                  size: AdaptiveBehavior.sizesOf(context).iconGlyph,
+                  color: colors.danger,
+                )
+              : null,
+          trailing: providers[i].state != UiProviderState.loading
+              ? (!providers[i].needsLogin || onLogin == null
+                    ? null
+                    : BuyButton(
+                        key: ValueKey<String>(
+                          'provider-login-${providers[i].id}',
+                        ),
+                        login: true,
+                        onActivate: onLogin,
+                      ))
+              : providers[i].progress != null
+              ? AppText(
+                  formatPercent(context, providers[i].progress!),
+                  key: const ValueKey<String>('provider-progress'),
+                  style: RivuletTokens.of(context).typeStyles.caption,
+                )
+              : const OrbLoader.small(
+                  key: ValueKey<String>('provider-loading'),
+                  state: OrbState.searching,
+                ),
+          selected: providers[i].id == selectedId,
+          autofocus:
+              autofocusProvider &&
+              (hasSelected ? providers[i].id == selectedId : i == 0),
+          focusNode: nodeFor(providers[i].id),
+          onActivate: () => onSelected(providers[i].id),
         ),
       if (onInsertLink != null)
-        _paneKey(
-          LogicalKeyboardKey.arrowRight,
-          onArrowRight,
-          AppRow(
-            key: const ValueKey<String>('provider-row-insert-link'),
-            icon: PhosphorIconsRegular.link,
-            label: AppStrings.of(context).play_insertLink,
-            autofocus: providers.isEmpty,
-            focusNode: providers.isEmpty ? firstFocusNode : null,
-            onActivate: onInsertLink,
-          ),
+        AppRow(
+          key: const ValueKey<String>('provider-row-insert-link'),
+          icon: PhosphorIconsRegular.link,
+          label: AppStrings.of(context).play_insertLink,
+          autofocus: autofocusProvider && providers.isEmpty,
+          focusNode: insertLinkNode,
+          onActivate: onInsertLink,
         ),
     ];
     return ListView(
@@ -510,7 +828,8 @@ class _StreamPanel extends StatefulWidget {
     required this.onOtherSources,
     required this.onBack,
     required this.firstFocusNode,
-    required this.onArrowLeft,
+    required this.errorFocusNode,
+    required this.autofocusFirstStream,
   });
 
   final bool overMedia;
@@ -523,7 +842,8 @@ class _StreamPanel extends StatefulWidget {
   final VoidCallback? onOtherSources;
   final VoidCallback onBack;
   final FocusNode firstFocusNode;
-  final VoidCallback onArrowLeft;
+  final FocusNode errorFocusNode;
+  final bool autofocusFirstStream;
 
   @override
   State<_StreamPanel> createState() => _StreamPanelState();
@@ -640,34 +960,29 @@ class _StreamPanelState extends State<_StreamPanel> {
                 overMedia: widget.overMedia,
                 children: <Widget>[
                   if (best != null)
-                    _paneKey(
-                      LogicalKeyboardKey.arrowLeft,
-                      widget.onArrowLeft,
-                      AppRow(
-                        key: const ValueKey<String>('stream-play-best'),
-                        icon: PhosphorIconsRegular.play,
-                        label: AppStrings.of(context).play_best,
-                        caret: true,
-                        autofocus: true,
-                        focusNode: widget.firstFocusNode,
-                        onActivate: () => widget.onSelected(best),
-                      ),
+                    AppRow(
+                      key: const ValueKey<String>('stream-play-best'),
+                      icon: PhosphorIconsRegular.play,
+                      label: AppStrings.of(context).play_best,
+                      caret: true,
+                      autofocus: widget.autofocusFirstStream,
+                      focusNode: widget.firstFocusNode,
+                      onActivate: () => widget.onSelected(best),
                     ),
                   for (var i = 0; i < visible.length; i++)
-                    _paneKey(
-                      LogicalKeyboardKey.arrowLeft,
-                      widget.onArrowLeft,
-                      _StreamRow(
-                        key: ValueKey<String>('stream-row-$i'),
-                        spec: visible[i],
-                        health: health[visible[i].uri.toString()],
-                        providerName: widget.providerName,
-                        autofocus: best == null && i == 0,
-                        focusNode: best == null && i == 0
-                            ? widget.firstFocusNode
-                            : null,
-                        onTap: () => widget.onSelected(visible[i]),
-                      ),
+                    _StreamRow(
+                      key: ValueKey<String>('stream-row-$i'),
+                      spec: visible[i],
+                      health: health[visible[i].uri.toString()],
+                      providerName: widget.providerName,
+                      autofocus:
+                          widget.autofocusFirstStream &&
+                          best == null &&
+                          i == 0,
+                      focusNode: best == null && i == 0
+                          ? widget.firstFocusNode
+                          : null,
+                      onTap: () => widget.onSelected(visible[i]),
                     ),
                 ],
               ),
@@ -732,22 +1047,27 @@ class _StreamPanelState extends State<_StreamPanel> {
           ],
         ),
       ),
-      UiStreamListFailed(:final message, :final needsLogin) => ErrorView(
-        key: const ValueKey<String>('play-source-failed'),
-        failure: UnexpectedFailure(cause: message),
-        message: message,
-        showDetails: false,
-        title: needsLogin && widget.onLogin != null
-            ? AppStrings.of(context).providers_loginRequired
-            : null,
-        primaryLabel: needsLogin && widget.onLogin != null
-            ? AppStrings.of(context).providers_login
-            : null,
-        onRetry: needsLogin && widget.onLogin != null
-            ? widget.onLogin
-            : widget.onRetry,
-        onBack: widget.onBack,
-        fullScreen: true,
+      UiStreamListFailed(:final message, :final needsLogin) => Focus(
+        focusNode: widget.errorFocusNode,
+        canRequestFocus: false,
+        skipTraversal: true,
+        child: ErrorView(
+          key: const ValueKey<String>('play-source-failed'),
+          failure: UnexpectedFailure(cause: message),
+          message: message,
+          showDetails: false,
+          title: needsLogin && widget.onLogin != null
+              ? AppStrings.of(context).providers_loginRequired
+              : null,
+          primaryLabel: needsLogin && widget.onLogin != null
+              ? AppStrings.of(context).providers_login
+              : null,
+          onRetry: needsLogin && widget.onLogin != null
+              ? widget.onLogin
+              : widget.onRetry,
+          onBack: widget.onBack,
+          fullScreen: true,
+        ),
       ),
       UiStreamListReady(:final streams) => _readyTimed(streams),
     };

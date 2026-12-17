@@ -67,6 +67,9 @@ class PlayFlowRoute extends StatefulWidget {
     required this.onPlayLink,
     required this.onLinkAccepted,
     required this.pickTorrent,
+    this.initialProviderId,
+    this.autoSelectFirstReady = false,
+    this.resolveTimeout = const Duration(seconds: 15),
     this.logger,
     this.prefetch,
     this.routes,
@@ -80,6 +83,19 @@ class PlayFlowRoute extends StatefulWidget {
 
   final MediaItem media;
   final List<PlayProviderEntry> providers;
+
+  /// Previously used provider id to restore immediately on open when enabled
+  /// and not signed out.
+  final String? initialProviderId;
+
+  /// When true and [initialProviderId] is absent (or requires login),
+  /// automatically selects the first ready/usable provider instead of stalling
+  /// on signed-out providers.
+  final bool autoSelectFirstReady;
+
+  /// Maximum time to wait for a single provider's resolve before failing over
+  /// or surfacing an error.
+  final Duration resolveTimeout;
 
   /// Called with the chosen stream and the provider row it came from.
   final void Function(SourceSpec spec, PlayProviderEntry entry)
@@ -131,7 +147,107 @@ class _PlayFlowRouteState extends State<PlayFlowRoute> {
   final Map<String, String?> _messages = <String, String?>{};
   // Providers that failed because the user is not signed in.
   final Set<String> _signedOut = <String>{};
+  // Active timeout timers, cancelled on completion/switch/dispose so tests
+  // and route exits never leak pending timers.
+  final Set<Timer> _timers = <Timer>{};
+  Timer? _activeSelectTimer;
+  // Auto-selection tracking: cleared as soon as the user manually picks a
+  // provider or taps "Other sources".
+  bool _autoSelected = false;
+  bool _autoSelectPending = false;
+  bool _rememberedSelection = false;
+  final Set<String> _autoTried = <String>{};
   int _requestId = 0;
+
+  PlayProviderEntry? _entryById(String id) {
+    for (final entry in widget.providers) {
+      if (entry.id == id) return entry;
+    }
+    return null;
+  }
+
+  /// Sorts ready/authenticated/anonymous providers ahead of unreachable/failed,
+  /// signed-out (`provider.auth_required`), and disabled providers, preserving
+  /// original relative order within each tier.
+  List<PlayProviderEntry> _orderedProviders() {
+    int rank(PlayProviderEntry entry) {
+      if (entry.provider == null) return 4;
+      if (_signedOut.contains(entry.id)) return 3;
+      final state = _states[entry.id] ?? UiProviderState.idle;
+      if (state == UiProviderState.ready) return 0;
+      if (state == UiProviderState.failed || !entry.isReachable) return 2;
+      return 1;
+    }
+
+    final indexed = widget.providers.indexed.toList()
+      ..sort((a, b) {
+        final byRank = rank(a.$2).compareTo(rank(b.$2));
+        return byRank != 0 ? byRank : a.$1.compareTo(b.$1);
+      });
+    return <PlayProviderEntry>[for (final entry in indexed) entry.$2];
+  }
+
+  PlayProviderEntry? _nextAutoCandidate() {
+    for (final entry in _orderedProviders()) {
+      if (entry.provider == null) continue;
+      if (_signedOut.contains(entry.id)) continue;
+      if (_autoTried.contains(entry.id)) continue;
+      if (_states[entry.id] == UiProviderState.failed) continue;
+      return entry;
+    }
+    return null;
+  }
+
+  Future<List<SourceSpec>> _withTimeout(
+    Future<List<SourceSpec>> future, {
+    VoidCallback? onTimeout,
+    bool trackAsActive = false,
+  }) {
+    final completer = Completer<List<SourceSpec>>();
+    late final Timer timer;
+    timer = Timer(widget.resolveTimeout, () {
+      _timers.remove(timer);
+      if (_activeSelectTimer == timer) _activeSelectTimer = null;
+      if (!completer.isCompleted) {
+        onTimeout?.call();
+        completer.completeError(
+          TimeoutException(
+            'Provider resolve timed out',
+            widget.resolveTimeout,
+          ),
+        );
+      }
+    });
+    _timers.add(timer);
+    if (trackAsActive) {
+      _cancelActiveSelectTimer();
+      _activeSelectTimer = timer;
+    }
+    future.then(
+      (value) {
+        timer.cancel();
+        _timers.remove(timer);
+        if (_activeSelectTimer == timer) _activeSelectTimer = null;
+        if (!completer.isCompleted) completer.complete(value);
+      },
+      onError: (Object error, StackTrace stack) {
+        timer.cancel();
+        _timers.remove(timer);
+        if (_activeSelectTimer == timer) _activeSelectTimer = null;
+        if (!completer.isCompleted) completer.completeError(error, stack);
+      },
+    );
+    return completer.future;
+  }
+
+  void _cancelActiveSelectTimer() {
+    final timer = _activeSelectTimer;
+    if (timer != null) {
+      timer.cancel();
+      _timers.remove(timer);
+      _activeSelectTimer = null;
+    }
+  }
 
   @override
   void initState() {
@@ -147,27 +263,102 @@ class _PlayFlowRouteState extends State<PlayFlowRoute> {
     final prefetched = widget.prefetch?.media.id == widget.media.id
         ? widget.prefetch!.results
         : const <String, Future<List<SourceSpec>>>{};
-    _prefetched.addAll(prefetched);
-    for (final MapEntry(key: id, value: result) in prefetched.entries) {
+    for (final MapEntry(key: id, value: rawResult) in prefetched.entries) {
+      final entry = _entryById(id);
+      final result = _withTimeout(rawResult, onTimeout: entry?.cancel);
+      _prefetched[id] = result;
       _states[id] = UiProviderState.loading;
       result.then<void>(
-        (_) {
-          if (mounted && _selectedId != id) {
-            setState(() => _states[id] = UiProviderState.ready);
-          }
-        },
-        onError: (Object error) {
-          if (mounted && _selectedId != id) {
-            setState(() {
-              _states[id] = UiProviderState.failed;
-              if (_isAuth(error)) _signedOut.add(id);
-              _messages[id] = error is ProviderFailure
-                  ? error.message
-                  : AppStrings.of(context).play_providerUnavailable;
-            });
-          }
-        },
+        (streams) => _onPrefetchSucceeded(id, streams),
+        onError: (Object error) => _onPrefetchFailed(id, error),
       );
+    }
+
+    final remembered = widget.initialProviderId == null
+        ? null
+        : _entryById(widget.initialProviderId!);
+    if (remembered != null &&
+        remembered.provider != null &&
+        !_signedOut.contains(remembered.id)) {
+      _startInitialAutoSelect(remembered.id, remembered: true);
+    } else if (widget.autoSelectFirstReady) {
+      if (_prefetched.isNotEmpty) {
+        _autoSelectPending = true;
+      } else {
+        final first = _nextAutoCandidate();
+        if (first != null) {
+          _startInitialAutoSelect(first.id, remembered: false);
+        }
+      }
+    }
+  }
+
+  void _startInitialAutoSelect(String id, {required bool remembered}) {
+    _selectedId = id;
+    _autoSelected = true;
+    _rememberedSelection = remembered;
+    _autoSelectPending = false;
+    _autoTried.add(id);
+    _states[id] = UiProviderState.loading;
+    _streams = const UiStreamListLoading();
+    final requestId = ++_requestId;
+    unawaited(_resolveSelected(id, fresh: false, requestId: requestId));
+  }
+
+  void _onPrefetchSucceeded(String id, List<SourceSpec> streams) {
+    if (!mounted || _selectedId == id) return;
+    setState(() => _states[id] = UiProviderState.ready);
+    if (_autoSelectPending) {
+      if (streams.isNotEmpty) {
+        _autoSelectPending = false;
+        unawaited(_select(id, userInitiated: false));
+      } else {
+        _maybeFinishPendingPrefetch();
+      }
+    }
+  }
+
+  void _onPrefetchFailed(String id, Object error) {
+    if (!mounted || _selectedId == id) return;
+    setState(() {
+      _states[id] = UiProviderState.failed;
+      if (_isAuth(error)) _signedOut.add(id);
+      _messages[id] = error is ProviderFailure
+          ? error.message
+          : AppStrings.of(context).play_providerUnavailable;
+    });
+    if (_autoSelectPending) {
+      _maybeFinishPendingPrefetch();
+    }
+  }
+
+  void _maybeFinishPendingPrefetch() {
+    if (!_autoSelectPending || !mounted) return;
+    final anyLoading = _prefetched.keys.any(
+      (id) => _states[id] == UiProviderState.loading,
+    );
+    if (anyLoading) return;
+    _autoSelectPending = false;
+    final untried = _nextAutoCandidate();
+    if (untried != null) {
+      unawaited(_select(untried.id, userInitiated: false));
+      return;
+    }
+    final ordered = _orderedProviders();
+    if (ordered.isEmpty) return;
+    final fallback = ordered.first;
+    if (_states[fallback.id] == UiProviderState.failed) {
+      setState(() {
+        _selectedId = fallback.id;
+        _autoSelected = true;
+        _streams = UiStreamListFailed(
+          _messages[fallback.id] ??
+              AppStrings.of(context).play_providerUnavailable,
+          needsLogin: _signedOut.contains(fallback.id),
+        );
+      });
+    } else {
+      unawaited(_select(fallback.id, userInitiated: false));
     }
   }
 
@@ -208,6 +399,11 @@ class _PlayFlowRouteState extends State<PlayFlowRoute> {
 
   @override
   void dispose() {
+    _cancelActiveSelectTimer();
+    for (final timer in _timers) {
+      timer.cancel();
+    }
+    _timers.clear();
     unawaited(_arrivalsSub?.cancel());
     for (final checker in _checkers.values) {
       checker.dispose();
@@ -219,7 +415,20 @@ class _PlayFlowRouteState extends State<PlayFlowRoute> {
   final Map<String, Future<List<SourceSpec>>> _prefetched =
       <String, Future<List<SourceSpec>>>{};
 
-  Future<void> _select(String id, {bool fresh = false}) async {
+  Future<void> _select(
+    String id, {
+    bool fresh = false,
+    bool userInitiated = true,
+  }) async {
+    if (userInitiated) {
+      _autoSelected = false;
+      _autoSelectPending = false;
+      _rememberedSelection = false;
+    } else {
+      _autoSelected = true;
+      _autoSelectPending = false;
+      _autoTried.add(id);
+    }
     final entry = widget.providers.firstWhere((e) => e.id == id);
     if (entry.provider == null) {
       setState(() {
@@ -234,6 +443,15 @@ class _PlayFlowRouteState extends State<PlayFlowRoute> {
       _states[id] = UiProviderState.loading;
       _streams = const UiStreamListLoading();
     });
+    await _resolveSelected(id, fresh: fresh, requestId: requestId);
+  }
+
+  Future<void> _resolveSelected(
+    String id, {
+    required bool fresh,
+    required int requestId,
+  }) async {
+    final entry = widget.providers.firstWhere((e) => e.id == id);
     try {
       final prefetched = _prefetched.remove(id);
       if (fresh) {
@@ -245,19 +463,41 @@ class _PlayFlowRouteState extends State<PlayFlowRoute> {
           ? null
           : entry.arrivals?.listen((spec) => checker.add([spec]));
       if (checker != null && !fresh) {
-        final saved = await widget.savedHealth?.call(entry.provider!.id, widget.media);
+        final saved = await widget.savedHealth?.call(
+          entry.provider!.id,
+          widget.media,
+        );
         checker.seed({
           for (final e in (saved ?? const <String, String>{}).entries)
             e.key: ?StreamHealth.values.asNameMap()[e.value],
         });
       }
-      final streams = await (fresh || prefetched == null
-          ? entry.provider!.resolve(widget.media)
-          : prefetched);
+      final Future<List<SourceSpec>> resolveFuture =
+          fresh || prefetched == null
+          ? _withTimeout(
+              entry.provider!.resolve(widget.media),
+              onTimeout: entry.cancel,
+              trackAsActive: true,
+            )
+          : prefetched;
+      final streams = await resolveFuture;
       if (!mounted || requestId != _requestId) return;
       await _arrivalsSub?.cancel();
       _arrivalsSub = null;
       checker?.add(streams);
+      if (streams.isEmpty &&
+          _autoSelected &&
+          !_rememberedSelection &&
+          widget.autoSelectFirstReady) {
+        _states[id] = UiProviderState.ready;
+        _messages[id] = null;
+        _signedOut.remove(id);
+        final next = _nextAutoCandidate();
+        if (next != null) {
+          await _select(next.id, userInitiated: false);
+          return;
+        }
+      }
       setState(() {
         _states[id] = UiProviderState.ready;
         _messages[id] = null;
@@ -269,14 +509,22 @@ class _PlayFlowRouteState extends State<PlayFlowRoute> {
         'play-flow resolve ${entry.id} ${widget.media.id}: ${error.code}',
       );
       if (!mounted || requestId != _requestId) return;
+      final authFailure = _isAuth(error);
+      _states[id] = UiProviderState.failed;
+      if (authFailure) _signedOut.add(id);
+      _messages[id] = error.message;
+      if (_autoSelected &&
+          (authFailure ||
+              (!_rememberedSelection && widget.autoSelectFirstReady))) {
+        final next = _nextAutoCandidate();
+        if (next != null) {
+          _rememberedSelection = false;
+          await _select(next.id, userInitiated: false);
+          return;
+        }
+      }
       setState(() {
-        _states[id] = UiProviderState.failed;
-        if (_isAuth(error)) _signedOut.add(id);
-        _messages[id] = error.message;
-        _streams = UiStreamListFailed(
-          error.message,
-          needsLogin: _isAuth(error),
-        );
+        _streams = UiStreamListFailed(error.message, needsLogin: authFailure);
       });
     } catch (error, stack) {
       widget.logger?.warn(
@@ -286,9 +534,18 @@ class _PlayFlowRouteState extends State<PlayFlowRoute> {
       );
       if (!mounted || requestId != _requestId) return;
       final message = AppStrings.of(context).play_providerUnavailable;
+      _states[id] = UiProviderState.failed;
+      _messages[id] = message;
+      if (_autoSelected &&
+          !_rememberedSelection &&
+          widget.autoSelectFirstReady) {
+        final next = _nextAutoCandidate();
+        if (next != null) {
+          await _select(next.id, userInitiated: false);
+          return;
+        }
+      }
       setState(() {
-        _states[id] = UiProviderState.failed;
-        _messages[id] = message;
         _streams = UiStreamListFailed(message);
       });
     }
@@ -320,68 +577,77 @@ class _PlayFlowRouteState extends State<PlayFlowRoute> {
       ? entry.progress?.value
       : null;
 
-  Widget _screen() => PlaySourceScreen(
-    title: widget.media.title,
-    subtitle: widget.media.subtitle,
-    providers: <UiProviderOption>[
-      for (final entry in widget.providers)
-        UiProviderOption(
-          id: entry.id,
-          name: entry.name,
-          state: _states[entry.id] ?? UiProviderState.idle,
-          message: _messages[entry.id],
-          progress: _progressOf(entry),
-          unreachable: !entry.isReachable,
-          needsLogin:
-              _signedOut.contains(entry.id) &&
-              providerBuyUrls.containsKey(entry.id),
+  Widget _screen() {
+    final ordered = _orderedProviders();
+    return PlaySourceScreen(
+      title: widget.media.title,
+      subtitle: widget.media.subtitle,
+      providers: <UiProviderOption>[
+        for (final entry in ordered)
+          UiProviderOption(
+            id: entry.id,
+            name: entry.name,
+            state: _states[entry.id] ?? UiProviderState.idle,
+            message: _messages[entry.id],
+            progress: _progressOf(entry),
+            unreachable: !entry.isReachable,
+            needsLogin:
+                _signedOut.contains(entry.id) &&
+                providerBuyUrls.containsKey(entry.id),
+          ),
+      ],
+      selectedProviderId: _selectedId,
+      streams: switch (_streams) {
+        UiStreamListNone() when _autoSelectPending =>
+          const UiStreamListLoading(),
+        UiStreamListLoading() when _selectedId != null => UiStreamListLoading(
+          progress: _progressOf(
+            widget.providers.firstWhere((e) => e.id == _selectedId),
+          ),
         ),
-    ],
-    selectedProviderId: _selectedId,
-    streams: switch (_streams) {
-      UiStreamListLoading() when _selectedId != null => UiStreamListLoading(
-        progress: _progressOf(
-          widget.providers.firstWhere((e) => e.id == _selectedId),
-        ),
+        UiStreamListReady(:final streams) when _checkers[_selectedId] != null =>
+          UiStreamListReady(
+            streams,
+            health: Map.of(_checkers[_selectedId]!.health),
+          ),
+        final streams => streams,
+      },
+      onLogin: widget.onLogin == null
+          ? null
+          : () async {
+              await widget.onLogin!();
+              if (mounted && _selectedId != null) {
+                unawaited(_select(_selectedId!, fresh: true));
+              }
+            },
+      onProviderSelected: _select,
+      onOtherSources: () => setState(() {
+        _requestId++;
+        _cancelActiveSelectTimer();
+        _autoSelected = false;
+        _autoSelectPending = false;
+        _rememberedSelection = false;
+        if (_streams is UiStreamListLoading && _selectedId != null) {
+          _states[_selectedId!] = UiProviderState.idle;
+        }
+        unawaited(_arrivalsSub?.cancel());
+        _arrivalsSub = null;
+        _selectedId = null;
+        _streams = const UiStreamListNone();
+      }),
+      onStreamSelected: (spec) => widget.onStreamSelected(
+        spec,
+        widget.providers.firstWhere((e) => e.id == _selectedId),
       ),
-      UiStreamListReady(:final streams) when _checkers[_selectedId] != null =>
-        UiStreamListReady(
-          streams,
-          health: Map.of(_checkers[_selectedId]!.health),
-        ),
-      final streams => streams,
-    },
-    onLogin: widget.onLogin == null
-        ? null
-        : () async {
-            await widget.onLogin!();
-            if (mounted && _selectedId != null) {
-              unawaited(_select(_selectedId!, fresh: true));
-            }
-          },
-    onProviderSelected: _select,
-    onOtherSources: () => setState(() {
-      _requestId++;
-      if (_streams is UiStreamListLoading) {
-        _states[_selectedId!] = UiProviderState.idle;
-      }
-      unawaited(_arrivalsSub?.cancel());
-      _arrivalsSub = null;
-      _selectedId = null;
-      _streams = const UiStreamListNone();
-    }),
-    onStreamSelected: (spec) => widget.onStreamSelected(
-      spec,
-      widget.providers.firstWhere((e) => e.id == _selectedId),
-    ),
-    onBack: widget.onBack,
-    onInsertLink: _insertLink,
-    onRetry: _selectedId == null
-        ? null
-        : () => _select(_selectedId!, fresh: true),
-    onRefresh: _selectedId == null
-        ? null
-        : () => _select(_selectedId!, fresh: true),
-    backdropArtwork: widget.media.artwork?.toString(),
-  );
+      onBack: widget.onBack,
+      onInsertLink: _insertLink,
+      onRetry: _selectedId == null
+          ? null
+          : () => _select(_selectedId!, fresh: true),
+      onRefresh: _selectedId == null
+          ? null
+          : () => _select(_selectedId!, fresh: true),
+      backdropArtwork: widget.media.artwork?.toString(),
+    );
+  }
 }

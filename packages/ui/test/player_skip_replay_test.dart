@@ -167,6 +167,50 @@ void main() {
     );
 
     testWidgets(
+      'N04: SkipMarkerButton accepts gameButtonA/numpadEnter and does not swallow Space',
+      (tester) async {
+        var skips = 0;
+        var spaces = 0;
+        final node = FocusNode();
+        addTearDown(node.dispose);
+        await tester.pumpWidget(
+          _wrap(
+            Focus(
+              onKeyEvent: (_, event) {
+                if (event is KeyDownEvent &&
+                    event.logicalKey == LogicalKeyboardKey.space) {
+                  spaces++;
+                  return KeyEventResult.handled;
+                }
+                return KeyEventResult.ignored;
+              },
+              child: SkipMarkerButton(
+                marker: _introMarker,
+                onSkip: () => skips++,
+                focusNode: node,
+                autofocus: true,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        // Space must bubble to the parent (Play/Pause) rather than skipping intro.
+        await tester.sendKeyEvent(LogicalKeyboardKey.space);
+        await tester.pump();
+        expect(spaces, 1);
+        expect(skips, 0);
+
+        // gameButtonA release triggers skip.
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.gameButtonA);
+        await tester.pump();
+        expect(skips, 0);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.gameButtonA);
+        await tester.pump();
+        expect(skips, 1);
+      },
+    );
+
+    testWidgets(
       'directional input with chrome visible lets focus move (not consumed)',
       (tester) async {
         final node = FocusNode();

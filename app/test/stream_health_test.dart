@@ -170,7 +170,6 @@ void main() {
     home: PlayFlowRoute(
       media: const MediaItem(id: 'm', title: 'Movie', kind: MediaKind.movie),
       providers: [entry],
-      initialProviderId: entry.id,
       checkLink: check,
       savedHealth: saved,
       onStreamSelected: (_, _) {},
@@ -204,6 +203,8 @@ void main() {
         return (gates[spec.uri.path] = Completer<bool>()).future;
       },
     ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey<String>('provider-row-playtorrio_direct')));
     await tester.pump();
     await tester.pump();
     arrivals.add(_spec('one'));
@@ -245,6 +246,8 @@ void main() {
       },
     ));
     await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey<String>('provider-row-unprobed')));
+    await tester.pumpAndSettle();
     expect(checks, 0);
     expect(find.byKey(const ValueKey<String>('stream-health-checking')), findsNothing);
   });
@@ -271,6 +274,8 @@ void main() {
       },
       saved: (_, _) async => {'https://x.example/b.mkv': 'dead'},
     ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey<String>('provider-row-probed')));
     await tester.pump();
     await tester.pump();
     await tester.pump();

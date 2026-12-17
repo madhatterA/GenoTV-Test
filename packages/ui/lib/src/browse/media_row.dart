@@ -18,6 +18,7 @@ import '../components/artwork.dart';
 import '../components/app_text_button.dart';
 import '../components/tinted_surface.dart';
 import '../focus/focus_memory.dart';
+import '../focus/focusable_action.dart';
 import '../focus/focusable_card.dart';
 import '../focus/row_focus_policy.dart';
 import '../l10n/app_text.dart';
@@ -197,8 +198,14 @@ class _MediaRowState extends State<MediaRow>
       _ => null,
     };
     if (direction == null) return KeyEventResult.ignored;
-    FocusManager.instance.primaryFocus?.focusInDirection(direction);
-    return KeyEventResult.handled;
+    final moved =
+        FocusManager.instance.primaryFocus?.focusInDirection(direction) ??
+        false;
+    return moved
+        ? KeyEventResult.handled
+        : (direction == TraversalDirection.right
+              ? KeyEventResult.handled
+              : KeyEventResult.ignored);
   }
 
   void _page(double direction, double viewport, double poster) {
@@ -428,7 +435,7 @@ class _MediaRowState extends State<MediaRow>
       onKeyEvent: _onKey,
       onFocusChange: (focused) {
         if (!focused ||
-            !(AdaptiveBehavior.formFactorOf(context) == FormFactor.tv)) {
+            !focusRingVisibleFor(AdaptiveBehavior.of(context).inputMode)) {
           return;
         }
         FocusableCard.revealSection(context);

@@ -4,6 +4,7 @@ import '../../l10n/app_text.dart';
 import 'package:flutter/material.dart';
 import 'package:phosphor_flutter/phosphor_flutter.dart';
 
+import '../../focus/focusable_action.dart';
 import '../../theme/rivulet_tokens.dart';
 import '../../theme/stats_colors.dart';
 import 'player_stats.dart';
@@ -155,20 +156,29 @@ class _StatsPopoverState extends State<StatsPopover> {
             if (widget.onKeepDownloading != null)
               Align(
                 alignment: Alignment.centerRight,
-                child: TextButton.icon(
-                  key: const ValueKey<String>('stats-keep-downloading'),
-                  onPressed: _keep,
-                  icon: const Icon(PhosphorIconsRegular.downloadSimple, size: 18),
-                  label: AppText(AppStrings.of(context).downloads_keep),
+                child: FocusRing(
+                  child: TextButton.icon(
+                    key: const ValueKey<String>('stats-keep-downloading'),
+                    autofocus: true,
+                    onPressed: _keep,
+                    icon: const Icon(
+                      PhosphorIconsRegular.downloadSimple,
+                      size: 18,
+                    ),
+                    label: AppText(AppStrings.of(context).downloads_keep),
+                  ),
                 ),
               ),
             Align(
               alignment: Alignment.centerRight,
-              child: TextButton.icon(
-                key: const ValueKey<String>('stats-advanced'),
-                onPressed: widget.onAdvanced,
-                icon: const Icon(PhosphorIconsRegular.chartBar, size: 18),
-                label: AppText(AppStrings.of(context).player_advanced),
+              child: FocusRing(
+                child: TextButton.icon(
+                  key: const ValueKey<String>('stats-advanced'),
+                  autofocus: widget.onKeepDownloading == null,
+                  onPressed: widget.onAdvanced,
+                  icon: const Icon(PhosphorIconsRegular.chartBar, size: 18),
+                  label: AppText(AppStrings.of(context).player_advanced),
+                ),
               ),
             ),
           ],

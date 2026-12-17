@@ -77,9 +77,44 @@ void main() {
       http: ProviderHttp(),
       logger: logger,
       baseUrl: 'http://127.0.0.1:${server.port}',
+      enabled: true,
     );
   });
   tearDown(() => server.close(force: true));
+
+  test(
+    'disabled by default: returns empty with 0 HTTP calls and no TorrentGalaxy warning noise',
+    () async {
+      final disabled = TorrentGalaxySearch(
+        http: ProviderHttp(),
+        logger: logger,
+        baseUrl: 'http://127.0.0.1:${server.port}',
+      );
+      expect(disabled.enabled, isFalse);
+      expect(await disabled.search(_inception), isEmpty);
+      expect(paths, isEmpty);
+      expect(logger.records, isEmpty);
+
+      // Healthy torrent provider + disabled TorrentGalaxy completes cleanly.
+      final provider = TorrentSearchProvider(
+        searches: [
+          (_) async => [
+            TorrentResult.fromMagnet(
+              'magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&dn=Inception.2010.1080p',
+              releaseName: 'Inception.2010.1080p',
+              source: 'Knaben',
+              seeders: 42,
+            ),
+          ],
+          disabled.search,
+        ],
+        logger: logger,
+      );
+      final specs = await provider.resolve(_inception);
+      expect(specs, hasLength(1));
+      expect(logger.records, isEmpty);
+    },
+  );
 
   test('movie: filtered rows, one good detail page, failures logged', () async {
     final results = await search.search(_inception);

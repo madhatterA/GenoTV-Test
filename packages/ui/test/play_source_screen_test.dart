@@ -1,8 +1,7 @@
-import 'package:contracts/contracts.dart';
+import 'package:contracts/contracts.dart' hide PlatformCapabilities;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:phosphor_flutter/phosphor_flutter.dart';
 import 'package:ui/src/play_flow/stream_display.dart';
 import 'package:ui/ui.dart';
 
@@ -592,4 +591,394 @@ void main() {
       expect(find.textContaining('100% Uncut'), findsWidgets);
     },
   );
+
+  group('N22 two-pane remote & keyboard navigation', () {
+    Widget tvHost({
+      required List<UiProviderOption> providers,
+      String? selectedProviderId,
+      UiStreamList streams = const UiStreamListNone(),
+      VoidCallback? onBack,
+      VoidCallback? onLogin,
+      VoidCallback? onRetry,
+      VoidCallback? onRefresh,
+      BackDispatcher? backDispatcher,
+      PageEntry? pageEntry,
+      ValueChanged<LogicalKeyboardKey>? onLeakedKey,
+    }) {
+      Widget screen = PlaySourceScreen(
+        title: 'Inception',
+        subtitle: '2010 · Movie',
+        providers: providers,
+        selectedProviderId: selectedProviderId,
+        streams: streams,
+        onProviderSelected: (_) {},
+        onStreamSelected: (_) {},
+        onBack: onBack ?? () {},
+        onLogin: onLogin,
+        onRetry: onRetry,
+        onRefresh: onRefresh,
+      );
+      if (pageEntry != null) {
+        screen = PageEntryFocus(entry: pageEntry, child: screen);
+      }
+      if (backDispatcher != null) {
+        screen = AppShellScope(backDispatcher: backDispatcher, child: screen);
+      }
+      if (onLeakedKey != null) {
+        screen = Focus(
+          canRequestFocus: false,
+          onKeyEvent: (_, event) {
+            if (event is KeyDownEvent) onLeakedKey(event.logicalKey);
+            return KeyEventResult.ignored;
+          },
+          child: screen,
+        );
+      }
+      return MaterialApp(
+        localizationsDelegates: const [AppStrings.delegate],
+        debugShowCheckedModeBanner: false,
+        theme: ThemeData.dark().copyWith(
+          extensions: <ThemeExtension<dynamic>>[RivuletTokens.dark(tv: true)],
+        ),
+        home: AdaptiveBehavior(
+          capabilities: const PlatformCapabilities.directionalPad(),
+          child: screen,
+        ),
+      );
+    }
+
+    FocusNode focusNodeInside(WidgetTester tester, Finder container) {
+      final focus = tester.widget<Focus>(
+        find.descendant(of: container, matching: find.byType(Focus)).first,
+      );
+      return focus.focusNode!;
+    }
+
+    bool isFocusInside(WidgetTester tester, Finder container) {
+      final primary = FocusManager.instance.primaryFocus;
+      if (primary == null) return false;
+      final nodes = find
+          .descendant(of: container, matching: find.byType(Focus))
+          .evaluate()
+          .map((e) => (e.widget as Focus).focusNode);
+      return nodes.contains(primary);
+    }
+
+    testWidgets(
+      'Right reaches trailing BuyButton then ErrorView Login, and Left returns to selected provider',
+      (tester) async {
+        await setLogicalSize(tester, const Size(1280, 720));
+        var loginCalls = 0;
+        final loginProviders = <UiProviderOption>[
+          const UiProviderOption(
+            id: 'moviejavan',
+            name: 'MovieJavan',
+            state: UiProviderState.failed,
+            message: 'Log in first',
+            needsLogin: true,
+          ),
+          const UiProviderOption(
+            id: 'thirtynama',
+            name: '30nama',
+            state: UiProviderState.failed,
+            message: 'Log in first',
+            needsLogin: true,
+          ),
+          const UiProviderOption(
+            id: 'torrents',
+            name: 'Torrents',
+            state: UiProviderState.ready,
+          ),
+        ];
+        final leaked = <LogicalKeyboardKey>[];
+        await tester.pumpWidget(
+          tvHost(
+            providers: loginProviders,
+            selectedProviderId: 'thirtynama',
+            streams: const UiStreamListFailed(
+              'Log in first',
+              needsLogin: true,
+            ),
+            onLogin: () => loginCalls++,
+            onLeakedKey: leaked.add,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final thirtyRow = find.byKey(
+          const ValueKey<String>('provider-row-thirtynama'),
+        );
+        final thirtyLogin = find.byKey(
+          const ValueKey<String>('provider-login-thirtynama'),
+        );
+        final errorPanel = find.byKey(
+          const ValueKey<String>('play-source-failed'),
+        );
+
+        // Start from the selected provider row.
+        focusNodeInside(tester, thirtyRow).requestFocus();
+        await tester.pump();
+        expect(isFocusInside(tester, thirtyRow), isTrue);
+        expect(isFocusInside(tester, thirtyLogin), isFalse);
+
+        // 1st Right steps onto the trailing BuyButton ("Log in").
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+        expect(isFocusInside(tester, thirtyLogin), isTrue);
+
+        // Left from BuyButton returns to the provider row.
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+        await tester.pump();
+        expect(isFocusInside(tester, thirtyRow), isTrue);
+        expect(isFocusInside(tester, thirtyLogin), isFalse);
+
+        // Right -> BuyButton -> Right -> ErrorView primary ("Log in") button.
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+        expect(isFocusInside(tester, thirtyLogin), isTrue);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+        expect(isFocusInside(tester, errorPanel), isTrue);
+
+        // Select activates Login on ErrorView.
+        await tester.sendKeyEvent(LogicalKeyboardKey.select);
+        await tester.pump();
+        expect(loginCalls, 1);
+
+        // Left from ErrorView returns to the currently selected provider (30nama), NOT index 0.
+        leaked.clear();
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+        await tester.pump();
+        expect(FocusManager.instance.primaryFocus, focusNodeInside(tester, thirtyRow));
+        expect(leaked, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'Right returns ignored when stream pane has no focusable control, and reaches Retry on failure',
+      (tester) async {
+        await setLogicalSize(tester, const Size(1280, 720));
+        final leaked = <LogicalKeyboardKey>[];
+        await tester.pumpWidget(
+          tvHost(
+            providers: _providers,
+            selectedProviderId: 'thirtynama',
+            streams: const UiStreamListNone(),
+            onLeakedKey: leaked.add,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final thirtyRow = find.byKey(
+          const ValueKey<String>('provider-row-thirtynama'),
+        );
+        focusNodeInside(tester, thirtyRow).requestFocus();
+        await tester.pump();
+
+        // No focusable control in stream pane -> Right must return ignored.
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+        expect(leaked, contains(LogicalKeyboardKey.arrowRight));
+
+        // Now show Retry error -> Right jumps straight to Retry button.
+        leaked.clear();
+        var retried = false;
+        await tester.pumpWidget(
+          tvHost(
+            providers: _providers,
+            selectedProviderId: 'thirtynama',
+            streams: const UiStreamListFailed('Network timeout'),
+            onRetry: () => retried = true,
+            onLeakedKey: leaked.add,
+          ),
+        );
+        await tester.pumpAndSettle();
+        focusNodeInside(tester, thirtyRow).requestFocus();
+        await tester.pump();
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+        expect(
+          isFocusInside(
+            tester,
+            find.byKey(const ValueKey<String>('play-source-failed')),
+          ),
+          isTrue,
+        );
+        expect(leaked, isEmpty);
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pump();
+        expect(retried, isTrue);
+      },
+    );
+
+    testWidgets(
+      'Right reaches stream-info, Left steps back to row then selected provider, and Left from Sort/Refresh never leaks',
+      (tester) async {
+        await setLogicalSize(tester, const Size(1280, 720));
+        final leaked = <LogicalKeyboardKey>[];
+        await tester.pumpWidget(
+          tvHost(
+            providers: _providers,
+            selectedProviderId: 'thirtynama',
+            streams: UiStreamListReady(_streams),
+            onRefresh: () {},
+            onLeakedKey: leaked.add,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final thirtyRow = find.byKey(
+          const ValueKey<String>('provider-row-thirtynama'),
+        );
+        final playBest = find.byKey(
+          const ValueKey<String>('stream-play-best'),
+        );
+        final row0 = find.byKey(const ValueKey<String>('stream-row-0'));
+        final row0Info = find.descendant(
+          of: row0,
+          matching: find.byKey(const ValueKey<String>('stream-info')),
+        );
+        final sortChip = find.byKey(const ValueKey<String>('stream-sort'));
+        final refreshChip = find.byKey(
+          const ValueKey<String>('stream-refresh'),
+        );
+
+        // TV mode auto-focuses first stream control on mount.
+        expect(
+          FocusManager.instance.primaryFocus,
+          focusNodeInside(tester, playBest),
+        );
+
+        // Move to stream-row-0 -> Right reaches stream-info -> Left steps back to row0 -> Left jumps to selected provider.
+        focusNodeInside(tester, row0).requestFocus();
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+        expect(isFocusInside(tester, row0Info), isTrue);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+        await tester.pump();
+        expect(FocusManager.instance.primaryFocus, focusNodeInside(tester, row0));
+
+        leaked.clear();
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+        await tester.pump();
+        expect(
+          FocusManager.instance.primaryFocus,
+          focusNodeInside(tester, thirtyRow),
+        );
+        expect(leaked, isEmpty);
+
+        // From Refresh -> Left moves to Sort -> Left returns to selected provider (never leaks!).
+        focusNodeInside(tester, refreshChip).requestFocus();
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+        await tester.pump();
+        expect(isFocusInside(tester, sortChip), isTrue);
+
+        leaked.clear();
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+        await tester.pump();
+        expect(
+          FocusManager.instance.primaryFocus,
+          focusNodeInside(tester, thirtyRow),
+        );
+        expect(leaked, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'registers BackDispatcher, PopScope, and PageEntryFocus',
+      (tester) async {
+        await setLogicalSize(tester, const Size(1280, 720));
+        final dispatcher = BackDispatcher();
+        final entry = PageEntry();
+        var backCount = 0;
+        await tester.pumpWidget(
+          tvHost(
+            providers: _providers,
+            selectedProviderId: 'thirtynama',
+            streams: UiStreamListReady(_streams),
+            onBack: () => backCount++,
+            backDispatcher: dispatcher,
+            pageEntry: entry,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(entry.node, isNotNull);
+        expect(dispatcher.hasHandlers, isTrue);
+        expect(dispatcher.dispatch(), isTrue);
+        expect(backCount, 1);
+
+        // PopScope handles system maybePop() as well.
+        final nav = Navigator.of(
+          tester.element(find.byType(PlaySourceScreen)),
+        );
+        await nav.maybePop();
+        await tester.pump();
+        expect(backCount, 2);
+      },
+    );
+
+    testWidgets(
+      'guards _focusStreamsAfterFrame on Desktop pointer mode and empty streams',
+      (tester) async {
+        await setLogicalSize(tester, const Size(1280, 800));
+        // Desktop defaults to InputMode.pointer: transitioning to Ready must NOT steal focus.
+        await tester.pumpWidget(
+          await _wrapped(
+            tester,
+            _app(
+              selectedProviderId: 'thirtynama',
+              streams: const UiStreamListNone(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final thirtyRow = find.byKey(
+          const ValueKey<String>('provider-row-thirtynama'),
+        );
+        final thirtyNode = focusNodeInside(tester, thirtyRow);
+        thirtyNode.requestFocus();
+        await tester.pump();
+        expect(FocusManager.instance.primaryFocus, thirtyNode);
+
+        await tester.pumpWidget(
+          await _wrapped(
+            tester,
+            _app(
+              selectedProviderId: 'thirtynama',
+              streams: UiStreamListReady(_streams),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          FocusManager.instance.primaryFocus,
+          thirtyNode,
+          reason: 'Desktop pointer click must not yank focus to stream row 0',
+        );
+
+        // Empty streams in TV mode must not throw or lose focus to an unattached node.
+        await tester.pumpWidget(
+          tvHost(
+            providers: _providers,
+            selectedProviderId: 'thirtynama',
+            streams: const UiStreamListReady(<SourceSpec>[]),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(
+          isFocusInside(
+            tester,
+            find.byKey(const ValueKey<String>('play-source-providers')),
+          ),
+          isTrue,
+        );
+      },
+    );
+  });
 }

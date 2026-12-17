@@ -25,6 +25,19 @@ SourceSpec _spec({int? bytes = 8000000000}) => SourceSpec(
   expectedBytes: bytes,
 );
 
+class _RejectingDisplay extends FakeDisplayModeService {
+  String reason = 'Match Content is off';
+  @override
+  Future<DisplayModeLease?> matchFor({
+    required double contentFps,
+    int? width,
+    int? height,
+    String? dynamicRange,
+  }) async {
+    throw PlatformFailure.displaySwitchFailed(cause: reason);
+  }
+}
+
 void main() {
   test('the next session creates its engine only after the last one released its own', () async {
     final gate = Completer<void>();
@@ -354,7 +367,7 @@ void main() {
       controllerFactory: () => FakePlaybackController(),
     );
     await session.start();
-    final handle = source.handles.single as _RecordingHandle;
+    final handle = source.handles.single;
     handle.setState(
       SourceState.stalled,
       failure: const TransportFailure.torrentStalled(cause: 'waiting'),
@@ -679,6 +692,62 @@ void main() {
       );
     });
   }
+
+  test('Match Content disabled warns once while playback continues and new errors stay visible', () async {
+    final controller = FakePlaybackController();
+    final display = _RejectingDisplay();
+    final logger = MemoryLogger();
+    final session = PlaybackSession(
+      media: _media,
+      streamSource: _RecordingSource(),
+      source: _spec(),
+      logger: logger,
+      controllerFactory: () => controller,
+      policy: PlatformPolicy(
+        capabilities: FakePlatformCapabilities(
+          report: CapabilityReport(
+            hardwareDecode: true,
+            decoders: const ['h264'],
+            hdrOutput: false,
+            hdrFormats: const [],
+            displayModeSwitching: true,
+            audioPassthrough: false,
+            passthroughFormats: const [],
+            diagnostics: const {},
+          ),
+        ),
+        displayModes: display,
+        audio: FakeAudioOutputService(),
+        events: const Stream.empty(),
+        mediaCommands: const Stream.empty(),
+        acquireKeepAwake: () async => () async {},
+        clearMediaSession: () async {},
+        diagnostics: DiagnosticsCollector(os: 'test', appVersion: 'test'),
+        displayModeMatchingEnabled: true,
+      ),
+    );
+    addTearDown(session.dispose);
+    await session.start();
+    await controller.play();
+    for (final reason in [
+      'Match Content is off',
+      'Match Content is off',
+      'mode apply failure',
+    ]) {
+      display.reason = reason;
+      controller.emitMediaInfo(
+        const MediaInfo(frameRate: 23.976, width: 1920, height: 1080),
+      );
+      await pumpEventQueue();
+    }
+    final warnings = logger.records.where(
+      (r) => r.message.contains('display matching failed'),
+    );
+    expect(warnings, hasLength(2));
+    expect(warnings.last.error.toString(), contains('mode apply failure'));
+    expect(display.lastLease, isNull);
+    expect(controller.currentState.isPlaying, isTrue);
+  });
 
   test(
     'audio plan is applied on open and on track change; display matched from '

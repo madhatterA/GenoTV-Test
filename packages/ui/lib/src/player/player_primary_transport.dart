@@ -31,6 +31,8 @@ class PlayerPrimaryTransport extends StatelessWidget {
     this.playGlyph,
     this.gap = 20,
     this.autofocus = true,
+    this.enableArrowShortcuts = true,
+    this.playPauseFocusNode,
     super.key,
   });
 
@@ -56,87 +58,97 @@ class PlayerPrimaryTransport extends StatelessWidget {
   final double gap;
   final bool autofocus;
 
+  /// When false (used inside [PlayerDesktopPill]), Left/Right traverse the
+  /// transport buttons instead of being hijacked as seek shortcuts.
+  final bool enableArrowShortcuts;
+  final FocusNode? playPauseFocusNode;
+
   @override
-  Widget build(BuildContext context) => Actions(
-    actions: <Type, Action<Intent>>{
-      _TogglePlayIntent: CallbackAction<_TogglePlayIntent>(
-        onInvoke: (_) {
-          if (state.isPlaying) {
-            controller.pause();
-          } else {
-            controller.play();
-          }
-          return null;
-        },
-      ),
-      _SkipIntent: CallbackAction<_SkipIntent>(
-        onInvoke: (intent) {
-          controller.seek(
-            _clamp(controller.currentState.position + intent.amount),
-          );
-          return null;
-        },
-      ),
-    },
-    child: Shortcuts(
-      shortcuts: <LogicalKeySet, Intent>{
-        LogicalKeySet(LogicalKeyboardKey.space): const _TogglePlayIntent(),
-        LogicalKeySet(LogicalKeyboardKey.arrowLeft): const _SkipIntent(
-          Duration(seconds: -10),
+  Widget build(BuildContext context) {
+    final row = Row(
+      key: const ValueKey<String>('transport-bar'),
+      textDirection: TextDirection.ltr,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        TransportControlButton(
+          key: const ValueKey<String>('skip-back'),
+          icon: PhosphorIconsRegular.arrowCounterClockwise,
+          semanticLabel: AppStrings.of(context).player_replayTen,
+          diameter: diameter,
+          iconSize: glyph ?? diameter * 0.4,
+          onPress: () => controller.seek(
+            _clamp(controller.currentState.position - skipBack),
+          ),
         ),
-        LogicalKeySet(LogicalKeyboardKey.arrowRight): const _SkipIntent(
-          skipForward,
+        SizedBox(width: gap),
+        TransportControlButton(
+          key: const ValueKey<String>('play-pause'),
+          focusNode: playPauseFocusNode,
+          icon: state.isPlaying
+              ? PhosphorIconsRegular.pause
+              : PhosphorIconsRegular.play,
+          semanticLabel: state.isPlaying
+              ? AppStrings.of(context).common_pause
+              : AppStrings.of(context).common_play,
+          diameter: playDiameter ?? diameter,
+          iconSize: playGlyph ?? (playDiameter ?? diameter) * 0.5,
+          onPress: state.isPlaying ? controller.pause : controller.play,
+        ),
+        SizedBox(width: gap),
+        TransportControlButton(
+          key: const ValueKey<String>('skip-forward'),
+          icon: PhosphorIconsRegular.arrowClockwise,
+          semanticLabel: AppStrings.of(context).player_skipThirty,
+          diameter: diameter,
+          iconSize: glyph ?? diameter * 0.4,
+          onPress: () => controller.seek(
+            _clamp(controller.currentState.position + skipForward),
+          ),
+        ),
+      ],
+    );
+    if (!enableArrowShortcuts) {
+      return row;
+    }
+    return Actions(
+      actions: <Type, Action<Intent>>{
+        _TogglePlayIntent: CallbackAction<_TogglePlayIntent>(
+          onInvoke: (_) {
+            if (state.isPlaying) {
+              controller.pause();
+            } else {
+              controller.play();
+            }
+            return null;
+          },
+        ),
+        _SkipIntent: CallbackAction<_SkipIntent>(
+          onInvoke: (intent) {
+            controller.seek(
+              _clamp(controller.currentState.position + intent.amount),
+            );
+            return null;
+          },
         ),
       },
-      // `Focus(autofocus: true)` (matching the deleted `TransportBar`'s own
-      // outer `Focus`): `Shortcuts` only intercepts a key event once some
-      // descendant holds primary focus for it to bubble up from — with
-      // nothing focused, space/arrow keys never reach the `Actions` above.
-      child: Focus(
-        autofocus: autofocus,
-        onKeyEvent: (_, _) => KeyEventResult.ignored,
-        child: Row(
-          key: const ValueKey<String>('transport-bar'),
-          textDirection: TextDirection.ltr,
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            TransportControlButton(
-              key: const ValueKey<String>('skip-back'),
-              icon: PhosphorIconsRegular.arrowCounterClockwise,
-              semanticLabel: AppStrings.of(context).player_replayTen,
-              diameter: diameter,
-              iconSize: glyph ?? diameter * 0.4,
-              onPress: () => controller.seek(
-                _clamp(controller.currentState.position - skipBack),
-              ),
-            ),
-            SizedBox(width: gap),
-            TransportControlButton(
-              key: const ValueKey<String>('play-pause'),
-              icon: state.isPlaying ? PhosphorIconsRegular.pause : PhosphorIconsRegular.play,
-              semanticLabel: state.isPlaying
-                  ? AppStrings.of(context).common_pause
-                  : AppStrings.of(context).common_play,
-              diameter: playDiameter ?? diameter,
-              iconSize: playGlyph ?? (playDiameter ?? diameter) * 0.5,
-              onPress: state.isPlaying ? controller.pause : controller.play,
-            ),
-            SizedBox(width: gap),
-            TransportControlButton(
-              key: const ValueKey<String>('skip-forward'),
-              icon: PhosphorIconsRegular.arrowClockwise,
-              semanticLabel: AppStrings.of(context).player_skipThirty,
-              diameter: diameter,
-              iconSize: glyph ?? diameter * 0.4,
-              onPress: () => controller.seek(
-                _clamp(controller.currentState.position + skipForward),
-              ),
-            ),
-          ],
+      child: Shortcuts(
+        shortcuts: <LogicalKeySet, Intent>{
+          LogicalKeySet(LogicalKeyboardKey.space): const _TogglePlayIntent(),
+          LogicalKeySet(LogicalKeyboardKey.arrowLeft): const _SkipIntent(
+            Duration(seconds: -10),
+          ),
+          LogicalKeySet(LogicalKeyboardKey.arrowRight): const _SkipIntent(
+            skipForward,
+          ),
+        },
+        child: Focus(
+          autofocus: autofocus,
+          onKeyEvent: (_, _) => KeyEventResult.ignored,
+          child: row,
         ),
       ),
-    ),
-  );
+    );
+  }
 
   Duration _clamp(Duration value) => value < Duration.zero
       ? Duration.zero

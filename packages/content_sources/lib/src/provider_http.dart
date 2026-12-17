@@ -8,6 +8,11 @@ import 'package:core/core.dart';
 
 import 'content_source_failure.dart';
 
+/// Zone key set by [ResilientHttpScheduler]-backed callers so [ProviderHttp]
+/// does not layer its legacy 2-attempt retry beneath the scheduler's hard cap.
+const Object providerHttpNoInternalRetryZoneKey =
+    #_genotvProviderHttpNoInternalRetry;
+
 class ProviderHttp {
   ProviderHttp([
     HttpClient? client,
@@ -88,6 +93,7 @@ class ProviderHttp {
     bool allowNotFound = false,
     bool redactLastPathSegment = false,
     RequestCancelToken? cancel,
+    bool retryOnNetworkError = true,
   }) async {
     final body = await _request(
       'GET',
@@ -96,6 +102,7 @@ class ProviderHttp {
       allowNotFound: allowNotFound,
       redactLastPathSegment: redactLastPathSegment,
       cancel: cancel,
+      retryOnNetworkError: retryOnNetworkError,
     );
     if (body == null) return null;
     try {
@@ -183,6 +190,7 @@ class ProviderHttp {
     String? body,
     List<String>? setCookies,
     RequestCancelToken? cancel,
+    bool retryOnNetworkError = true,
   }) async {
     final clock = Stopwatch()..start();
     try {
@@ -195,6 +203,7 @@ class ProviderHttp {
         body: body,
         setCookies: setCookies,
         cancel: cancel,
+        retryOnNetworkError: retryOnNetworkError,
       );
       if (bytes == null) {
         _logRequest(
@@ -245,9 +254,17 @@ class ProviderHttp {
     String? body,
     List<String>? setCookies,
     RequestCancelToken? cancel,
+    bool retryOnNetworkError = true,
   }) async {
     // GET/HEAD are safe to resend once on a fresh connection; POST never.
-    final attempts = method == 'GET' || method == 'HEAD' ? 2 : 1;
+    // Callers running under ResilientHttpScheduler set retryOnNetworkError: false
+    // (or set providerHttpNoInternalRetryZoneKey) so retries are owned
+    // exclusively by the scheduler's hard cap.
+    final internalRetry =
+        retryOnNetworkError &&
+        Zone.current[providerHttpNoInternalRetryZoneKey] != true;
+    final attempts =
+        internalRetry && (method == 'GET' || method == 'HEAD') ? 2 : 1;
     for (var attempt = 1; ; attempt++) {
       if (cancel?.isCancelled == true) {
         throw const RequestCancelledException();
@@ -361,19 +378,29 @@ class ProviderHttp {
         return null;
       }
       if (response.statusCode == 401 || response.statusCode == 403) {
+        await response.drain<void>();
         throw ContentSourceFailure.authRequired(
           'The provider rejected the request (HTTP ${response.statusCode}).',
           response.statusCode,
         );
       }
       if (response.statusCode == 404) {
+        await response.drain<void>();
         throw const ContentSourceFailure.notFound();
       }
       if (response.statusCode == 429) {
-        throw const ContentSourceFailure.quotaReached(429);
+        final retryAfter = parseRetryAfter(
+          response.headers.value(HttpHeaders.retryAfterHeader),
+        );
+        await response.drain<void>();
+        throw ContentSourceFailure.quotaReached(429, retryAfter);
       }
       if (response.statusCode >= 400) {
-        throw ContentSourceFailure.unavailable(response.statusCode);
+        final retryAfter = parseRetryAfter(
+          response.headers.value(HttpHeaders.retryAfterHeader),
+        );
+        await response.drain<void>();
+        throw ContentSourceFailure.unavailable(response.statusCode, retryAfter);
       }
       final bodyFuture = response
           .fold<List<int>>(<int>[], (out, chunk) => out..addAll(chunk))

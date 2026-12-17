@@ -68,7 +68,9 @@ class _CancelledWaitingSource extends FakeSparseSource {
 
 class _ErrorThenCancelSource extends FakeSparseSource {
   _ErrorThenCancelSource() : super(List.filled(1024 * 1024, 42));
-  final failure = const SocketException('origin read failed');
+  final failure = const SocketException(
+    'origin read failed /s/FAKE_TOKEN/SECRET_FILENAME',
+  );
   final chunks = StreamController<List<int>>(sync: true);
 
   @override
@@ -83,6 +85,36 @@ class _ErrorThenCancelSource extends FakeSparseSource {
 }
 
 void main() {
+  test('unknown and closed requests never log stream credentials', () async {
+    final logger = MemoryLogger();
+    final server = await RangeServer.start(logger: logger);
+    addTearDown(server.close);
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+    final uri = server.register(
+      FakeSparseSource([1]),
+      filename: 'SECRET_FILENAME.mkv',
+    );
+    server.unregister(uri);
+    for (final target in [
+      uri,
+      uri.replace(path: '/s/FAKE_TOKEN/SECRET_FILENAME.mkv'),
+    ]) {
+      final response = await (await client.getUrl(target)).close();
+      expect(response.statusCode, 404);
+      await response.drain<void>();
+    }
+    await server.close();
+    final logs = logger.records.join();
+    for (final secret in [
+      'FAKE_TOKEN',
+      'SECRET_FILENAME',
+      uri.pathSegments[1],
+    ]) {
+      expect(logs.contains(secret), isFalse);
+    }
+  });
+
   test(
     'a genuine read failure survives a later cancellation disposal',
     () async {
@@ -112,10 +144,14 @@ void main() {
         }
       }, (error, stack) => errors.add(error));
       expect(errors, isEmpty);
-      expect(
-        logger.records.any((r) => identical(r.error, source.failure)),
-        isTrue,
+      final failure = logger.records.singleWhere(
+        (r) => r.message == 'Transport range response failed',
       );
+      expect(failure.level, LogLevel.error);
+      expect(failure.error.toString(), contains('SocketException'));
+      expect(failure.error.toString(), contains('upstream'));
+      expect(logger.records.join(), isNot(contains('FAKE_TOKEN')));
+      expect(source.released, hasLength(1));
     },
   );
   test(
@@ -236,8 +272,8 @@ void main() {
         final server = await RangeServer.start(logger: logger);
         final client = HttpClient();
         try {
-          final response = await (await client.getUrl(server.register(source)))
-              .close();
+          final uri = server.register(source);
+          final response = await (await client.getUrl(uri)).close();
           final ended = Completer<void>();
           final subscription = response.listen(
             (chunk) {
@@ -254,7 +290,8 @@ void main() {
           await ended.future;
           await subscription.cancel();
           await server.close();
-          expect(source.released, isNotEmpty);
+          expect(source.released, hasLength(1));
+          expect(logger.records.join().contains(uri.pathSegments[1]), isFalse);
           expect(
             logger.records.any(
               (r) => r.message == 'Transport source disposed mid-response',

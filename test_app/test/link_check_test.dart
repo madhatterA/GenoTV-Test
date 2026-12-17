@@ -38,41 +38,55 @@ void main() {
     expect(await probeLink('$base/ok'), isNotNull);
   });
 
-  test('sourcesOf / r2PublicUrlFor: public R2 URL normalization and empty override', () {
+  test('sourcesOf / r2PublicUrlFor: public R2 URL normalization, empty fallback, and host validation', () {
     addTearDown(() => r2PublicUrlOverride = null);
-    r2PublicUrlOverride = 'https://fixtures.example.com';
     expect(
       sourcesOf('hevc'),
-      ['https://fixtures.example.com/test_media/${bucketFiles['hevc']}'],
+      ['$defaultR2PublicUrl/test_media/${bucketFiles['hevc']}'],
     );
     expect(
-      r2PublicUrlFor('a b.mp4', baseUrl: 'https://cdn.example.com/'),
-      'https://cdn.example.com/test_media/a%20b.mp4',
+      r2PublicUrlFor('a b.mp4', baseUrl: 'https://pub-custom.r2.dev/'),
+      'https://pub-custom.r2.dev/test_media/a%20b.mp4',
     );
     expect(
-      r2PublicUrlFor('a b.mp4', baseUrl: 'https://cdn.example.com/test_media/'),
-      'https://cdn.example.com/test_media/a%20b.mp4',
+      r2PublicUrlFor('a b.mp4', baseUrl: 'https://pub-custom.r2.dev/test_media/'),
+      'https://pub-custom.r2.dev/test_media/a%20b.mp4',
     );
     expect(
-      r2PublicUrlFor('a b.mp4', baseUrl: 'https://cdn.example.com/test_media'),
-      'https://cdn.example.com/test_media/a%20b.mp4',
+      r2PublicUrlFor('a b.mp4', baseUrl: 'https://pub-custom.r2.dev/test_media'),
+      'https://pub-custom.r2.dev/test_media/a%20b.mp4',
     );
-    expect(r2PublicUrlFor('a b.mp4', baseUrl: ''), isNull);
+    // Empty or whitespace overrides must fall back to defaultR2PublicUrl (never null).
+    expect(
+      r2PublicUrlFor('a b.mp4', baseUrl: ''),
+      '$defaultR2PublicUrl/test_media/a%20b.mp4',
+    );
+    expect(
+      r2PublicUrlFor('a b.mp4', baseUrl: '   '),
+      '$defaultR2PublicUrl/test_media/a%20b.mp4',
+    );
+    // Non-R2, HTTP, B2, and credentialed URLs are rejected.
+    final b2Url = 'https://f005.${'backblaze'}b2.com/file/bucket';
+    expect(r2PublicUrlFor('a.mp4', baseUrl: b2Url), isNull);
+    expect(r2PublicUrlFor('a.mp4', baseUrl: 'https://cdn.example.com/'), isNull);
+    expect(r2PublicUrlFor('a.mp4', baseUrl: 'http://pub-custom.r2.dev'), isNull);
+    expect(r2PublicUrlFor('a.mp4', baseUrl: 'https://pub-custom.r2.dev?token=abc'), isNull);
+    expect(sourcesOf('dv5', r2BaseUrl: b2Url), isEmpty);
 
-    r2PublicUrlOverride = 'https://cdn.example.com/test_media/';
-    expect(sourcesOf('dv5'), ['https://cdn.example.com/test_media/${bucketFiles['dv5']}']);
+    r2PublicUrlOverride = 'https://pub-custom.r2.dev/test_media/';
+    expect(sourcesOf('dv5'), ['https://pub-custom.r2.dev/test_media/${bucketFiles['dv5']}']);
   });
 
   test('working(): public URL priority, dedupe, failed links dropped, at most 10 at once', () async {
     addTearDown(() => r2PublicUrlOverride = null);
-    r2PublicUrlOverride = 'https://r2.test';
+    r2PublicUrlOverride = 'https://pub-test.r2.dev';
     var running = 0, most = 0;
     final probed = <String>[];
     final check = LinkCheck(
       (_) {},
       sources: (key) => switch (key) {
-        'hevc' => ['https://r2.test/${bucketFiles['hevc']}', 'https://backup.test/${bucketFiles['hevc']}'],
-        'h264' => ['https://r2.test/fail_first.mp4', 'https://backup.test/${bucketFiles['h264']}'],
+        'hevc' => ['https://pub-test.r2.dev/${bucketFiles['hevc']}', 'https://pub-backup.r2.dev/${bucketFiles['hevc']}'],
+        'h264' => ['https://pub-test.r2.dev/fail_first.mp4', 'https://pub-backup.r2.dev/${bucketFiles['h264']}'],
         _ => sourcesOf(key),
       },
       probe: (url) async {
@@ -85,20 +99,20 @@ void main() {
     );
     unawaited(check.run());
     final hevc = await check.working('hevc');
-    expect(hevc, ['https://r2.test/${bucketFiles['hevc']}', 'https://backup.test/${bucketFiles['hevc']}']);
+    expect(hevc, ['https://pub-test.r2.dev/${bucketFiles['hevc']}', 'https://pub-backup.r2.dev/${bucketFiles['hevc']}']);
     final h264 = await check.working('h264');
-    expect(h264, ['https://backup.test/${bucketFiles['h264']}']);
+    expect(h264, ['https://pub-backup.r2.dev/${bucketFiles['h264']}']);
     await expectLater(check.working('torrent'), throwsA(isA<StepNotRun>()));
     // Shared bucket files (e.g. ac3/mpeg2_1080i) are deduplicated across keys.
     expect(probed.length, probed.toSet().length);
     expect(probed.where((u) => u.endsWith('/${bucketFiles['ac3']}')).length, 1);
     expect(most, lessThanOrEqualTo(10));
-    expect(check.summary(), allOf(contains('links work'), contains('failed: https://r2.test/fail_first.mp4')));
+    expect(check.summary(), allOf(contains('links work'), contains('failed: https://pub-test.r2.dev/fail_first.mp4')));
   });
 
   test('working(): every link failing is NOT RUN (network) naming the reasons', () async {
     addTearDown(() => r2PublicUrlOverride = null);
-    r2PublicUrlOverride = 'https://r2.test';
+    r2PublicUrlOverride = 'https://pub-test.r2.dev';
     final check = LinkCheck(
       (_) {},
       probe: (_) async => 'HTTP 403',
@@ -110,10 +124,27 @@ void main() {
     );
   });
 
-  test('working(): empty R2 URL throws StepNotRun', () async {
+  test('working(): empty R2 URL override falls back to default Cloudflare R2 URL', () async {
     addTearDown(() => r2PublicUrlOverride = null);
     r2PublicUrlOverride = '';
-    final check = LinkCheck((_) {}, sources: (key) => sourcesOf(key));
+    final probed = <String>[];
+    final check = LinkCheck(
+      (_) {},
+      sources: (key) => sourcesOf(key),
+      probe: (url) async {
+        probed.add(url);
+        return null;
+      },
+    );
+    await check.run();
+    final dv5 = await check.working('dv5');
+    expect(dv5, ['$defaultR2PublicUrl/test_media/${bucketFiles['dv5']}']);
+    expect(probed, isNotEmpty);
+    expect(probed.every(isCloudflareR2PublicUrl), isTrue);
+  });
+
+  test('working(): key with zero resolved sources throws StepNotRun', () async {
+    final check = LinkCheck((_) {}, sources: (_) => const <String>[]);
     unawaited(check.run());
     await expectLater(
       check.working('dv5'),

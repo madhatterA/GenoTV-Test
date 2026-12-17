@@ -7,6 +7,22 @@ import 'package:platform_services/platform_services.dart';
 import 'package:video_player/platform_policy.dart';
 
 void main() {
+  test(
+    'disabled display matching keeps playback in the current mode',
+    () async {
+      final harness = _PolicyHarness();
+      addTearDown(harness.dispose);
+      await harness.policy.start(
+        controller: harness.controller,
+        contentFps: 24,
+      );
+      await harness.controller.play();
+      await harness.policy.matchDisplay(contentFps: 25, dynamicRange: 'hdr10');
+      expect(harness.displayCalls, 0);
+      expect(harness.controller.currentState.isPlaying, isTrue);
+      expect(harness.diagnostics.snapshot['displayMode'], 'disabled');
+    },
+  );
   test('starts in order and stops in reverse lease order', () async {
     final harness = _PolicyHarness(enableOptional: true);
 

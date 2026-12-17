@@ -2,8 +2,10 @@ import 'dart:ui' show Rect;
 
 // Section F: play flow and providers (real network, real providers).
 
-import 'package:contracts/contracts.dart' show PlaybackController;
+import 'package:contracts/contracts.dart' show PlaybackController, SourceState;
 import 'package:core/core.dart' show settingById;
+import 'package:video_player/playback_session.dart'
+    show PlaybackSession, PlaybackSessionSnapshot;
 
 import 'journey_core.dart';
 import 'steps_b_sidebar.dart';
@@ -245,24 +247,66 @@ Future<ProviderOutcome> openProvider(JourneyContext c, String name, {double time
 }
 
 /// Waits for the first video frame (position moves) and returns the seconds.
-Future<double> waitFirstFrame(JourneyContext c, {required double timeout}) async {
+///
+/// Fails fast (< 2s) with the underlying error code/message as soon as
+/// [session] or the player reports a failure or an error overlay/banner appears,
+/// instead of waiting for [timeout] to expire.
+Future<double> waitFirstFrame(
+  JourneyContext c, {
+  required double timeout,
+  PlaybackSession? session,
+  PlaybackSessionSnapshot? Function()? readSessionSnapshot,
+}) async {
   final sw = Stopwatch()..start();
   while (sw.elapsedMilliseconds < timeout * 1000) {
+    final snap = readSessionSnapshot?.call() ?? session?.snapshot;
+    if (snap != null) {
+      if (snap.failure != null) {
+        throw StepFail('session failure: ${snap.failure}');
+      }
+      if (snap.source?.state == SourceState.failed &&
+          snap.source?.failure != null) {
+        throw StepFail('source failure: ${snap.source!.failure}');
+      }
+    }
     final p = c.d.player;
     if (p != null) {
       final s = p.currentState;
       if (s.failure != null) throw StepFail('player failure: ${s.failure}');
-      if (s.duration > Duration.zero && s.position > const Duration(milliseconds: 300) && !s.isBuffering) {
+      if (s.duration > Duration.zero &&
+          s.position > const Duration(milliseconds: 300) &&
+          !s.isBuffering) {
         final first = sw.elapsedMilliseconds / 1000;
         await _keepsPlaying(c, p);
         return first;
       }
     }
-    if (c.d.exists(k('stream-opening-title')) && c.d.exists(k('error-icon'))) {
-      throw StepFail('opening failed: ${c.d.visibleTexts().where((x) => x.length > 3).take(5).join(' / ')}');
+    final liveFailure = c.d.playbackFailure;
+    if (liveFailure != null) {
+      throw StepFail('playback failure: $liveFailure');
     }
-    if (c.d.exists(k('player-error-message'))) {
-      throw StepFail('player error: ${c.d.textsWithin(k('player-error-overlay')).take(3).join(' / ')}');
+    final banner = c.d.errorBannerMessage;
+    if (banner != null) {
+      throw StepFail('error banner: $banner');
+    }
+    if (c.d.exists(k('player-error-message')) ||
+        c.d.exists(k('player-error-overlay'))) {
+      final overlayTexts = c.d.textsWithin(k('player-error-overlay')).take(4);
+      final msg = overlayTexts.isNotEmpty
+          ? overlayTexts.join(' / ')
+          : c.d.textsWithin(k('player-error-message')).join(' / ');
+      throw StepFail('player error: $msg');
+    }
+    if (c.d.exists(k('error-icon')) || c.d.exists(k('error-code-detail'))) {
+      final code = c.d.textsWithin(k('error-code-detail')).join(' ').trim();
+      final texts = c.d
+          .visibleTexts()
+          .where((x) => x.length > 3)
+          .take(5)
+          .join(' / ');
+      throw StepFail(
+        'opening failed: ${code.isNotEmpty ? '$code: ' : ''}$texts',
+      );
     }
     await c.pause(100);
   }

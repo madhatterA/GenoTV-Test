@@ -28,9 +28,8 @@ Widget _app(Widget child) => MaterialApp(
   ),
 );
 
-/// Presses arrow-right [times] times. `MediaShelf`'s outer `Focus`
-/// autofocuses on mount with nothing selected, so the FIRST press lands on
-/// index 0 — [times] presses land on index `times - 1`.
+/// Presses arrow-right [times] times. Under N18, `MediaShelf` autofocuses
+/// tile `row-0` on mount, so [times] presses land on index `times`.
 Future<void> _stepFocusRight(WidgetTester tester, int times) async {
   for (var i = 0; i < times; i++) {
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
@@ -226,10 +225,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // The shelf's outer `Focus` autofocuses on mount; the first
-      // arrow-right moves selection from "nothing" onto the first tile.
-      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
-      await tester.pumpAndSettle();
+      // Under N18, `MediaShelf` autofocuses tile `row-0` directly on mount.
       expect(focused.last, 'row-0');
 
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
@@ -341,7 +337,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await _stepFocusRight(tester, 2); // index 0, then index 1
+      await _stepFocusRight(tester, 1); // index 0 -> index 1
       await tester.sendKeyEvent(LogicalKeyboardKey.mediaPlayPause);
       await tester.pumpAndSettle();
       expect(activated?.id, 'row-1');

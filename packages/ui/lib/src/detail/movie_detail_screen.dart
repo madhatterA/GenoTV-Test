@@ -1,5 +1,6 @@
 import 'package:contracts/contracts.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../components/ambient_background.dart';
 import '../focus/focus_memory.dart';
@@ -69,7 +70,13 @@ class MovieDetailScreen extends StatefulWidget {
 /// presentation update (proof the page was not recreated).
 class MovieDetailScreenState extends State<MovieDetailScreen> {
   final FocusMemory _memory = FocusMemory();
+  final ScrollController _scroll = ScrollController();
   final FocusNode _playFocusNode = FocusNode(debugLabel: 'detail-play');
+  final FocusNode _scrollScopeNode = FocusNode(
+    debugLabel: 'detail-scroll-scope',
+    canRequestFocus: false,
+    skipTraversal: true,
+  );
 
   /// Recorded by [_handlePlay] right before opening the player — step 5:
   /// "records item ID and current focus".
@@ -95,8 +102,69 @@ class MovieDetailScreenState extends State<MovieDetailScreen> {
   @override
   void dispose() {
     _entry?.release(_playFocusNode);
+    _scroll.dispose();
+    _scrollScopeNode.dispose();
     _playFocusNode.dispose();
     super.dispose();
+  }
+
+  bool _hasScrollableNeighbor(
+    FocusNode primary,
+    TraversalDirection direction,
+  ) {
+    final rect = primary.rect;
+    for (final candidate in _scrollScopeNode.traversalDescendants) {
+      if (candidate == primary ||
+          !candidate.canRequestFocus ||
+          candidate.skipTraversal) {
+        continue;
+      }
+      final cRect = candidate.rect;
+      if (cRect.isEmpty) continue;
+      if (direction == TraversalDirection.down &&
+          cRect.center.dy > rect.bottom - 1) {
+        return true;
+      }
+      if (direction == TraversalDirection.up &&
+          cRect.center.dy < rect.top + 1) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  KeyEventResult _onScrollKey(FocusNode node, KeyEvent event) {
+    if (event is KeyUpEvent) return KeyEventResult.ignored;
+    final direction = switch (event.logicalKey) {
+      LogicalKeyboardKey.arrowDown => TraversalDirection.down,
+      LogicalKeyboardKey.arrowUp => TraversalDirection.up,
+      _ => null,
+    };
+    if (direction == null || !_scroll.hasClients) {
+      return KeyEventResult.ignored;
+    }
+    final primary = FocusManager.instance.primaryFocus;
+    if (primary == null) return KeyEventResult.ignored;
+    if (_hasScrollableNeighbor(primary, direction)) {
+      return KeyEventResult.ignored;
+    }
+    final pos = _scroll.position;
+    final step = (pos.viewportDimension * 0.35).clamp(120.0, 320.0);
+    final delta = direction == TraversalDirection.down ? step : -step;
+    final target = (pos.pixels + delta).clamp(
+      pos.minScrollExtent,
+      pos.maxScrollExtent,
+    );
+    if ((target - pos.pixels).abs() < 1.0) {
+      return KeyEventResult.ignored;
+    }
+    scrollPositionTo(
+      pos,
+      target,
+      duration: effectiveDuration(context, RivuletMotion.fast),
+      curve: RivuletMotion.easeOut,
+    );
+    return KeyEventResult.handled;
   }
 
   void _handlePlay() {
@@ -119,11 +187,18 @@ class MovieDetailScreenState extends State<MovieDetailScreen> {
             Positioned.fill(
               child: DetailSkeleton(
                 loading: widget.loading,
-                child: CustomScrollView(
-                  key: PageStorageKey<String>(
-                    'detail-scroll-${presentation.item.id}',
-                  ),
-                  slivers: <Widget>[
+                child: Focus(
+                  focusNode: _scrollScopeNode,
+                  canRequestFocus: false,
+                  skipTraversal: true,
+                  includeSemantics: false,
+                  onKeyEvent: _onScrollKey,
+                  child: CustomScrollView(
+                    key: PageStorageKey<String>(
+                      'detail-scroll-${presentation.item.id}',
+                    ),
+                    controller: _scroll,
+                    slivers: <Widget>[
                     SliverToBoxAdapter(
                       child: DetailHero(
                         presentation: presentation,
@@ -158,6 +233,7 @@ class MovieDetailScreenState extends State<MovieDetailScreen> {
                   ],
                 ),
               ),
+            ),
             ),
             Positioned(
               top: 0,

@@ -28,6 +28,8 @@ final Map<String, String Function(AppStrings)> _messages =
           s.failure_transportEngineUnavailable,
       'transport.disk.insufficient_space': (s) =>
           s.failure_transportDiskInsufficient,
+      'transport.memory.insufficient': (s) =>
+          s.failure_transportMemoryInsufficient,
       'transport.local.not_found': (s) => s.failure_transportLocalNotFound,
       'transport.local.not_readable': (s) =>
           s.failure_transportLocalNotReadable,
@@ -65,7 +67,11 @@ String messageForFailure(
   FailureWarning? onUnknown,
 }) {
   final s = strings ?? AppStringsEn();
-  final message = _messages[failure.code];
+  final message =
+      _messages[failure.code] ??
+      (failure.code == 'transport.disk.insufficient'
+          ? (AppStrings s) => s.failure_transportDiskInsufficient
+          : null);
   if (message != null) {
     final detail = _networkCodes.contains(failure.code)
         ? networkCauseDetail(failure.cause)

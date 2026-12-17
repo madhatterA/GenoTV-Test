@@ -1527,9 +1527,12 @@ final class AppComposition {
       WidgetsBinding.instance.addPostFrameCallback(
         (_) => InputTiming.flowMark('sources', 'sheet'),
       );
+      final initialProviderId = settingsStore.read('last_provider_id');
       Widget buildFlow(BuildContext flowContext) => PlayFlowRoute(
         media: media,
         providers: playProviders,
+        initialProviderId: initialProviderId,
+        autoSelectFirstReady: true,
         routes: _routeChanges,
         prefetch: _prefetch.current,
         forgetSaved: _sourceCache?.forget,
@@ -1544,6 +1547,17 @@ final class AppComposition {
           InputTiming.flowBegin('play');
           final spec = withStreamCacheKey(picked, entry.id, media);
           _recordStream(media, spec, entry.id, entry.name);
+          unawaited(
+            settingsStore
+                .write('last_provider_id', entry.id)
+                .catchError(
+                  (Object error, StackTrace stack) => logger.warn(
+                    'saving last provider failed',
+                    error: error,
+                    stack: stack,
+                  ),
+                ),
+          );
           // The source list stays underneath the player: Back from an error or the loading screen returns to it
           // (list and scroll position intact) so another stream can be picked.
           unawaited(

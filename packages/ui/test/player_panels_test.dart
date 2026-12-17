@@ -7,7 +7,7 @@ import 'package:ui/src/l10n_gen/app_strings_en.dart';
 
 import 'dart:async';
 
-import 'package:contracts/contracts.dart';
+import 'package:contracts/contracts.dart' hide PlatformCapabilities;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -975,6 +975,108 @@ void main() {
           onSelected: (_) {},
         ),
       );
+    });
+  });
+
+  group('N07 panel focus, TrackChoice.auto fallback, and InfoPanel scrolling', () {
+    testWidgets(
+      'PlayerPanelHost never autofocuses Close X on TV and focuses row 0 when TrackChoice.auto',
+      (tester) async {
+        await setLogicalSize(tester, const Size(1280, 720));
+        final opener = FocusNode(debugLabel: 'opener');
+        addTearDown(opener.dispose);
+        final controller = _Controller();
+        addTearDown(controller.dispose);
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: const [AppStrings.delegate],
+            theme: AppTheme.dark(tv: true),
+            home: AdaptiveBehavior(
+              capabilities: const PlatformCapabilities.directionalPad(),
+              child: Scaffold(
+                body: Stack(
+                  children: <Widget>[
+                    Focus(
+                      focusNode: opener,
+                      child: const SizedBox(width: 44, height: 44),
+                    ),
+                    PlayerPanelHost(
+                      opener: opener,
+                      title: 'Audio',
+                      onDismissed: () {},
+                      builder: (context, dismiss) => TrackPanel(
+                        controller: controller,
+                        state: _stateFor(
+                          selected: const TrackSelection(
+                            audio: TrackChoice.auto(),
+                            subtitle: TrackChoice.auto(),
+                          ),
+                        ),
+                        type: TrackType.audio,
+                        dismiss: dismiss,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(
+          FocusManager.instance.primaryFocus?.debugLabel,
+          isNot('close-player-overlay'),
+        );
+        expect(
+          FocusManager.instance.primaryFocus?.debugLabel,
+          'track-initial',
+        );
+      },
+    );
+
+    testWidgets('InfoPanel scrolls with D-pad Down and Up when focused', (
+      tester,
+    ) async {
+      await setLogicalSize(tester, const Size(360, 180));
+      await tester.pumpWidget(
+        _app(
+          SizedBox(
+            width: 360,
+            height: 160,
+            child: InfoPanel(
+              description: List.filled(12, 'Long synopsis line for scrolling.').join('\n'),
+              info: const MediaInfo(
+                container: 'mkv',
+                videoCodec: 'hevc',
+                width: 3840,
+                height: 2160,
+                audioCodec: 'eac3',
+              ),
+              tracks: const TrackList(audio: <Track>[_english, _spanish]),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      final infoFocus = FocusManager.instance.rootScope.descendants.firstWhere(
+        (n) => n.debugLabel == 'info-panel-scroll',
+      );
+      infoFocus.requestFocus();
+      await tester.pump();
+      final scrollable = tester.state<ScrollableState>(
+        find.descendant(
+          of: find.byKey(const ValueKey<String>('info-panel-list')),
+          matching: find.byType(Scrollable),
+        ),
+      );
+      expect(scrollable.position.pixels, 0);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      expect(scrollable.position.pixels, greaterThan(0));
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump();
+      expect(scrollable.position.pixels, 0);
     });
   });
 }

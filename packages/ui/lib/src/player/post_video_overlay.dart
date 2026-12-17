@@ -17,6 +17,7 @@ import 'package:flutter/services.dart';
 /// stays mounted in a smaller window behind this overlay.
 import '../components/tinted_surface.dart';
 import '../components/orb_loader.dart';
+import '../focus/focusable_action.dart';
 
 class PostVideoOverlay extends StatefulWidget {
   const PostVideoOverlay({
@@ -32,6 +33,7 @@ class PostVideoOverlay extends StatefulWidget {
     this.isLoading = false,
     this.errorMessage,
     this.onRetry,
+    this.onBackHandled,
     super.key,
   });
 
@@ -47,6 +49,7 @@ class PostVideoOverlay extends StatefulWidget {
   final bool isLoading;
   final String? errorMessage;
   final VoidCallback? onRetry;
+  final VoidCallback? onBackHandled;
 
   @override
   State<PostVideoOverlay> createState() => PostVideoOverlayState();
@@ -54,6 +57,12 @@ class PostVideoOverlay extends StatefulWidget {
 
 class PostVideoOverlayState extends State<PostVideoOverlay>
     with WidgetsBindingObserver {
+  final FocusScopeNode _scopeNode = FocusScopeNode(
+    debugLabel: 'post-video-scope',
+  );
+  final FocusNode _playNextNode = FocusNode(debugLabel: 'post-video-play-next');
+  final FocusNode _retryNode = FocusNode(debugLabel: 'post-video-retry');
+  final FocusNode _dismissNode = FocusNode(debugLabel: 'post-video-dismiss');
   Timer? _timer;
   late int _remaining = widget.countdown.inSeconds;
   bool _paused = false;
@@ -66,6 +75,7 @@ class PostVideoOverlayState extends State<PostVideoOverlay>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _timer = Timer.periodic(const Duration(seconds: 1), _tick);
+    _scheduleFocusPrimary();
   }
 
   @override
@@ -78,7 +88,32 @@ class PostVideoOverlayState extends State<PostVideoOverlay>
       _paused = false;
       _cancelled = false;
       _played = false;
+      _scheduleFocusPrimary();
+    } else if (oldWidget.isLoading != widget.isLoading ||
+        oldWidget.errorMessage != widget.errorMessage ||
+        oldWidget.onRetry != widget.onRetry) {
+      _scheduleFocusPrimary();
     }
+  }
+
+  void _scheduleFocusPrimary() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (!widget.isLoading &&
+          widget.errorMessage == null &&
+          _playNextNode.context != null &&
+          _playNextNode.canRequestFocus) {
+        _playNextNode.requestFocus();
+      } else if (widget.errorMessage != null &&
+          widget.onRetry != null &&
+          _retryNode.context != null &&
+          _retryNode.canRequestFocus) {
+        _retryNode.requestFocus();
+      } else if (_dismissNode.context != null &&
+          _dismissNode.canRequestFocus) {
+        _dismissNode.requestFocus();
+      }
+    });
   }
 
   void _tick(Timer timer) {
@@ -111,6 +146,7 @@ class PostVideoOverlayState extends State<PostVideoOverlay>
   }
 
   void handleBack() {
+    widget.onBackHandled?.call();
     if (!_cancelled && !_played && _remaining > 0) {
       _cancelCountdown();
       return;
@@ -126,8 +162,17 @@ class PostVideoOverlayState extends State<PostVideoOverlay>
   @override
   void dispose() {
     _timer?.cancel();
+    _playNextNode.dispose();
+    _retryNode.dispose();
+    _dismissNode.dispose();
+    _scopeNode.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  void _toggleCountdownPause() {
+    if (_cancelled) return;
+    setState(() => _paused = !_paused);
   }
 
   @override
@@ -176,9 +221,12 @@ class PostVideoOverlayState extends State<PostVideoOverlay>
               const SizedBox(height: RivuletSpacing.s12),
               AppText(message, style: TextStyle(color: colors.textSecondary)),
               if (widget.onRetry != null)
-                TextButton(
-                  onPressed: widget.onRetry,
-                  child: AppText(AppStrings.of(context).common_retry),
+                FocusRing(
+                  child: TextButton(
+                    focusNode: _retryNode,
+                    onPressed: widget.onRetry,
+                    child: AppText(AppStrings.of(context).common_retry),
+                  ),
                 ),
             ],
             if (widget.nextDescription case final description?) ...<Widget>[
@@ -196,14 +244,17 @@ class PostVideoOverlayState extends State<PostVideoOverlay>
               spacing: 12,
               runSpacing: 12,
               children: <Widget>[
-                ElevatedButton.icon(
-                  autofocus: true,
-                  key: const ValueKey<String>('post-video-play-next'),
-                  onPressed: widget.isLoading || widget.errorMessage != null
-                      ? null
-                      : _playNext,
-                  icon: const Icon(PhosphorIconsRegular.play),
-                  label: AppText(AppStrings.of(context).player_playNext),
+                FocusRing(
+                  child: ElevatedButton.icon(
+                    focusNode: _playNextNode,
+                    autofocus: true,
+                    key: const ValueKey<String>('post-video-play-next'),
+                    onPressed: widget.isLoading || widget.errorMessage != null
+                        ? null
+                        : _playNext,
+                    icon: const Icon(PhosphorIconsRegular.play),
+                    label: AppText(AppStrings.of(context).player_playNext),
+                  ),
                 ),
                 const SizedBox(width: RivuletSpacing.s12),
                 SizedBox(
@@ -232,17 +283,21 @@ class PostVideoOverlayState extends State<PostVideoOverlay>
                     ],
                   ),
                 ),
-                IconButton(
-                  key: const ValueKey<String>('countdown-toggle'),
-                  tooltip: _cancelled
-                      ? AppStrings.of(context).player_countdownCanceled
-                      : _paused
-                      ? AppStrings.of(context).player_resumeCountdown
-                      : AppStrings.of(context).player_pauseCountdown,
-                  onPressed: _cancelled
-                      ? null
-                      : () => setState(() => _paused = !_paused),
-                  icon: Icon(_paused ? PhosphorIconsRegular.play : PhosphorIconsRegular.pause),
+                FocusRing(
+                  child: IconButton(
+                    key: const ValueKey<String>('countdown-toggle'),
+                    tooltip: _cancelled
+                        ? AppStrings.of(context).player_countdownCanceled
+                        : _paused
+                        ? AppStrings.of(context).player_resumeCountdown
+                        : AppStrings.of(context).player_pauseCountdown,
+                    onPressed: _cancelled ? null : _toggleCountdownPause,
+                    icon: Icon(
+                      _paused
+                          ? PhosphorIconsRegular.play
+                          : PhosphorIconsRegular.pause,
+                    ),
+                  ),
                 ),
               ],
             ),
@@ -250,29 +305,40 @@ class PostVideoOverlayState extends State<PostVideoOverlay>
             Wrap(
               spacing: 8,
               children: <Widget>[
-                TextButton(
-                  onPressed: _cancelled ? null : _cancelCountdown,
-                  child: AppText(AppStrings.of(context).player_cancelCountdown),
+                FocusRing(
+                  child: TextButton(
+                    onPressed: _cancelled ? null : _cancelCountdown,
+                    child: AppText(
+                      AppStrings.of(context).player_cancelCountdown,
+                    ),
+                  ),
                 ),
-                TextButton(
-                  onPressed: widget.onDismiss,
-                  child: AppText(AppStrings.of(context).common_dismiss),
+                FocusRing(
+                  child: TextButton(
+                    focusNode: _dismissNode,
+                    onPressed: widget.onDismiss,
+                    child: AppText(AppStrings.of(context).common_dismiss),
+                  ),
                 ),
                 if (widget.onOpenSeason != null)
-                  TextButton(
-                    onPressed: () {
-                      _timer?.cancel();
-                      widget.onOpenSeason!();
-                    },
-                    child: AppText(AppStrings.of(context).player_season),
+                  FocusRing(
+                    child: TextButton(
+                      onPressed: () {
+                        _timer?.cancel();
+                        widget.onOpenSeason!();
+                      },
+                      child: AppText(AppStrings.of(context).player_season),
+                    ),
                   ),
                 if (widget.onOpenShow != null)
-                  TextButton(
-                    onPressed: () {
-                      _timer?.cancel();
-                      widget.onOpenShow!();
-                    },
-                    child: AppText(AppStrings.of(context).player_show),
+                  FocusRing(
+                    child: TextButton(
+                      onPressed: () {
+                        _timer?.cancel();
+                        widget.onOpenShow!();
+                      },
+                      child: AppText(AppStrings.of(context).player_show),
+                    ),
                   ),
               ],
             ),
@@ -281,31 +347,52 @@ class PostVideoOverlayState extends State<PostVideoOverlay>
       ),
     );
     return FocusScope(
+      node: _scopeNode,
       autofocus: true,
-      child: Focus(
-        onKeyEvent: (_, event) {
-          if (event is KeyDownEvent &&
-              (event.logicalKey == LogicalKeyboardKey.escape ||
-                  event.logicalKey == LogicalKeyboardKey.goBack)) {
-            handleBack();
-            return KeyEventResult.handled;
-          }
-          if (event is KeyDownEvent &&
-              event.logicalKey == LogicalKeyboardKey.space &&
-              !_cancelled) {
-            setState(() => _paused = !_paused);
-            return KeyEventResult.handled;
-          }
-          return KeyEventResult.ignored;
+      onKeyEvent: (_, event) {
+        if (event is! KeyDownEvent) return KeyEventResult.ignored;
+        final key = event.logicalKey;
+        if (key == LogicalKeyboardKey.escape ||
+            key == LogicalKeyboardKey.goBack ||
+            key == LogicalKeyboardKey.browserBack ||
+            key == LogicalKeyboardKey.contextMenu ||
+            key == LogicalKeyboardKey.gameButtonB) {
+          handleBack();
+          return KeyEventResult.handled;
+        }
+        if (key == LogicalKeyboardKey.space ||
+            key == LogicalKeyboardKey.mediaPlayPause ||
+            key == LogicalKeyboardKey.mediaPlay ||
+            key == LogicalKeyboardKey.mediaPause) {
+          _toggleCountdownPause();
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
+      child: Actions(
+        actions: <Type, Action<Intent>>{
+          _ToggleCountdownIntent: CallbackAction<_ToggleCountdownIntent>(
+            onInvoke: (_) {
+              _toggleCountdownPause();
+              return null;
+            },
+          ),
         },
-        child: ColoredBox(
-          color: colors.scrim,
-          child: SafeArea(
-            child: Align(
-              alignment: Alignment.centerRight,
-              child: Padding(
-                padding: EdgeInsets.all(compact ? RivuletSpacing.s12 : RivuletSpacing.s64),
-                child: SingleChildScrollView(child: card),
+        child: Shortcuts(
+          shortcuts: const <ShortcutActivator, Intent>{
+            SingleActivator(LogicalKeyboardKey.space): _ToggleCountdownIntent(),
+          },
+          child: ColoredBox(
+            color: colors.scrim,
+            child: SafeArea(
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: Padding(
+                  padding: EdgeInsets.all(
+                    compact ? RivuletSpacing.s12 : RivuletSpacing.s64,
+                  ),
+                  child: SingleChildScrollView(child: card),
+                ),
               ),
             ),
           ),
@@ -313,6 +400,10 @@ class PostVideoOverlayState extends State<PostVideoOverlay>
       ),
     );
   }
+}
+
+class _ToggleCountdownIntent extends Intent {
+  const _ToggleCountdownIntent();
 }
 
 /// Determinate countdown ring: a [track] circle and an arc of [fraction] of

@@ -118,6 +118,7 @@ final class MediaKitPlaybackController
     hdrPolicy.reportsHdr(
       p.gamma,
       primaries: p.primaries,
+      colormatrix: p.colormatrix,
       decoderDropsTransfer: Platform.isAndroid,
     ),
     gamma: p.gamma,
@@ -371,6 +372,8 @@ final class MediaKitPlaybackController
   final EngineCacheOwner Function()? cacheOwner;
   EngineCacheOwner? _cacheOwner;
   EngineCacheProfile? _cacheProfile;
+  int? _detectedTotalRamBytes;
+  bool _totalRamDetected = false;
 
   Future<void> _configureCache(Uri uri, Map<String, String> options) async {
     _checkUsable();
@@ -378,7 +381,16 @@ final class MediaKitPlaybackController
     final owner = _cacheOwner ??= cacheOwner?.call();
     final bytes = owner?.reserve(transport: transport, requested: directCacheBytes) ??
         (transport ? directCacheBytes ~/ 4 : directCacheBytes);
-    final profile = EngineCacheProfile(uri, bytes, options);
+    if (!_totalRamDetected) {
+      _totalRamDetected = true;
+      _detectedTotalRamBytes = EngineCacheProfile.detectTotalRamBytes();
+    }
+    final profile = EngineCacheProfile(
+      uri,
+      bytes,
+      options,
+      totalRamBytes: _detectedTotalRamBytes,
+    );
     await _writeCache(profile);
     _logger.info('engine cache grant=$bytes transport=$transport disk=no');
   }

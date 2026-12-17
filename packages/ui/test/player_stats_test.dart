@@ -620,5 +620,28 @@ void main() {
       );
       expect(copied, contains('Resolution: 3840x2160'));
     });
+
+    testWidgets(
+      'N02/N07: Back/Escape closes StatsOverlay before exiting player and stats buttons have FocusRing',
+      (tester) async {
+        await setLogicalSize(tester, const Size(1280, 800));
+        await tester.pumpWidget(_player(_torrent));
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyI);
+        await tester.pump();
+        expect(find.byKey(const ValueKey('stats-overlay')), findsOneWidget);
+        expect(
+          find.ancestor(
+            of: find.byKey(const ValueKey('stats-close')),
+            matching: find.byType(FocusRing),
+          ),
+          findsOneWidget,
+        );
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pump();
+        expect(find.byKey(const ValueKey('stats-overlay')), findsNothing);
+        expect(find.byType(PlayerScreen), findsOneWidget);
+      },
+    );
   });
 }

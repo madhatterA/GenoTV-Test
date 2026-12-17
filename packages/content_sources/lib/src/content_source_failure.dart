@@ -1,8 +1,15 @@
 import 'package:contracts/contracts.dart';
 
 final class ContentSourceFailure extends ProviderFailure {
-  const ContentSourceFailure._(String code, String message, {super.cause})
-    : super(code: code, message: message);
+  const ContentSourceFailure._(
+    String code,
+    String message, {
+    super.cause,
+    this.retryAfter,
+  }) : super(code: code, message: message);
+
+  /// Optional server `Retry-After` duration for transient 429/503 failures.
+  final Duration? retryAfter;
 
   const ContentSourceFailure.authRequired([
     String message = 'Log in to this provider first.',
@@ -28,18 +35,20 @@ final class ContentSourceFailure extends ProviderFailure {
         'The provider returned an unreadable response.',
         cause: cause,
       );
-  const ContentSourceFailure.unavailable([Object? cause])
+  const ContentSourceFailure.unavailable([Object? cause, Duration? retryAfter])
     : this._(
         'provider.unavailable',
         'The provider is unavailable right now.',
         cause: cause,
+        retryAfter: retryAfter,
       );
   const ContentSourceFailure.accessBlocked(String message)
     : this._('provider.access_blocked', message);
-  const ContentSourceFailure.quotaReached([Object? cause])
+  const ContentSourceFailure.quotaReached([Object? cause, Duration? retryAfter])
     : this._(
         'provider.quota_reached',
         'The provider limit was reached.',
         cause: cause,
+        retryAfter: retryAfter,
       );
 }

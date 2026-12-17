@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:contracts/contracts.dart';
 import 'package:core/core.dart'
-    show RequestCancelToken, RequestCancelledException;
+    show AppFailure, RequestCancelToken, RequestCancelledException;
 import 'package:flutter/foundation.dart';
 
 import '../navigation/input_timing.dart';
@@ -55,6 +55,25 @@ class LibrarySearchController extends ChangeNotifier {
     Duration debounce = const Duration(milliseconds: 350),
     this._recentCapacity = 10,
   }) : _debounceDuration = debounce;
+
+  /// Maximum query length forwarded to search backends so oversized inputs
+  /// (e.g. 200-char pastes) never stall or trigger server HTTP 400 errors.
+  static const int maxQueryLength = 100;
+
+  /// Trims, collapses internal whitespace, and safely clamps [value] to
+  /// [maxQueryLength] without splitting UTF-16 surrogate pairs.
+  static String clampQuery(String value) {
+    final cleaned = value.trim().replaceAll(RegExp(r'\s+'), ' ');
+    if (cleaned.length <= maxQueryLength) return cleaned;
+    var end = maxQueryLength;
+    if (end > 0 && (cleaned.codeUnitAt(end - 1) & 0xFC00) == 0xD800) {
+      end--;
+    }
+    return cleaned.substring(0, end).trimRight();
+  }
+
+  /// Canonical query key used for deduplication, recents, and request matching.
+  static String normalizeQuery(String value) => clampQuery(value).toLowerCase();
 
   final LibrarySearchFunction search;
   final Duration _debounceDuration;
@@ -120,7 +139,9 @@ class LibrarySearchController extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    if (_status != LibrarySearchStatus.error) {
+    if (_status != LibrarySearchStatus.error &&
+        _status != LibrarySearchStatus.prompt &&
+        _status != LibrarySearchStatus.recents) {
       if (_debounceTimer?.isActive == true && _pendingNormalized == normalized) {
         return;
       }
@@ -160,12 +181,15 @@ class LibrarySearchController extends ChangeNotifier {
       retry();
       return;
     }
-    if (_inFlightNormalized == normalized && _inFlightWasFull) return;
-    if (_lastCompletedNormalized == normalized &&
-        _lastCompletedWasFull &&
-        (_status == LibrarySearchStatus.results ||
-            _status == LibrarySearchStatus.noResults)) {
-      return;
+    if (_status != LibrarySearchStatus.prompt &&
+        _status != LibrarySearchStatus.recents) {
+      if (_inFlightNormalized == normalized && _inFlightWasFull) return;
+      if (_lastCompletedNormalized == normalized &&
+          _lastCompletedWasFull &&
+          (_status == LibrarySearchStatus.results ||
+              _status == LibrarySearchStatus.noResults)) {
+        return;
+      }
     }
     final keepVisible =
         _lastCompletedNormalized == normalized &&
@@ -236,21 +260,37 @@ class LibrarySearchController extends ChangeNotifier {
       _lastCompletedNormalized = normalized;
       _lastCompletedWasFull = full;
       _applyResults(normalized, results);
-    } on RequestCancelledException {
-      return;
+    } on RequestCancelledException catch (error) {
+      if (cancelToken.isCancelled || !_isCurrent(requestToken, normalized)) {
+        return;
+      }
+      _applyError(error);
     } catch (error) {
       if (cancelToken.isCancelled || !_isCurrent(requestToken, normalized)) {
         return;
       }
-      _inFlightNormalized = null;
-      _inFlightWasFull = false;
-      _upgradingToFull = false;
-      _lastCompletedNormalized = null;
-      _lastCompletedWasFull = false;
-      _error = error;
-      _status = LibrarySearchStatus.error;
-      notifyListeners();
+      if (error is AppFailure && error.code == 'provider.not_found') {
+        _inFlightNormalized = null;
+        _inFlightWasFull = false;
+        _upgradingToFull = false;
+        _lastCompletedNormalized = normalized;
+        _lastCompletedWasFull = full;
+        _applyResults(normalized, const <MediaItem>[]);
+        return;
+      }
+      _applyError(error);
     }
+  }
+
+  void _applyError(Object error) {
+    _inFlightNormalized = null;
+    _inFlightWasFull = false;
+    _upgradingToFull = false;
+    _lastCompletedNormalized = null;
+    _lastCompletedWasFull = false;
+    _error = error;
+    _status = LibrarySearchStatus.error;
+    notifyListeners();
   }
 
   bool _isCurrent(int requestToken, String normalized) =>
@@ -293,7 +333,7 @@ class LibrarySearchController extends ChangeNotifier {
     }
   }
 
-  String _normalize(String value) => value.trim().toLowerCase();
+  String _normalize(String value) => normalizeQuery(value);
 
   @override
   void dispose() {

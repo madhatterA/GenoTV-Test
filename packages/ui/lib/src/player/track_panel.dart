@@ -198,16 +198,31 @@ class _TrackPanelState extends State<TrackPanel> {
   String? _failure;
   String? _failedRowKey;
   StreamSubscription<PlaybackEvent>? _events;
+  final FocusNode _initialFocusNode = FocusNode(debugLabel: 'track-initial');
 
   @override
   void initState() {
     super.initState();
     _events = widget.controller.events.listen(_onEvent);
+    if (!widget.embedded) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (_initialFocusNode.context != null &&
+            _initialFocusNode.canRequestFocus) {
+          _initialFocusNode.requestFocus();
+          Scrollable.ensureVisible(
+            _initialFocusNode.context!,
+            alignment: 0.5,
+          );
+        }
+      });
+    }
   }
 
   @override
   void dispose() {
     _events?.cancel();
+    _initialFocusNode.dispose();
     super.dispose();
   }
 
@@ -226,18 +241,46 @@ class _TrackPanelState extends State<TrackPanel> {
   Widget build(BuildContext context) {
     final tokens = RivuletTokens.of(context);
     final tracks = widget.state.tracks;
+    final showAudio = widget.type != TrackType.subtitle;
+    final showSubtitle = widget.type != TrackType.audio;
+    // Resolve the one initial focus target (selected track, or item 0 when
+    // TrackChoice.auto / unmatched) so TrackPanel never leaves focus empty.
+    String? initialAudioId;
+    bool initialSubtitleOff = false;
+    String? initialSubtitleId;
+    if (!widget.embedded) {
+      if (showAudio && tracks.audio.isNotEmpty) {
+        final matched = tracks.audio
+            .where((t) => _selection.audio == TrackChoice.specific(t.id))
+            .firstOrNull;
+        initialAudioId = (matched ?? tracks.audio.first).id;
+      } else if (showSubtitle) {
+        if (_selection.subtitle.mode == TrackSelectionMode.off) {
+          initialSubtitleOff = true;
+        } else {
+          final matched = tracks.subtitle
+              .where((t) => _selection.subtitle == TrackChoice.specific(t.id))
+              .firstOrNull;
+          if (matched != null) {
+            initialSubtitleId = matched.id;
+          } else {
+            initialSubtitleOff = true;
+          }
+        }
+      }
+    }
     return ListView(
       key: const ValueKey<String>('track-panel-list'),
       shrinkWrap: widget.closeOnSelection || widget.embedded,
       physics: widget.embedded ? const NeverScrollableScrollPhysics() : null,
       padding: widget.closeOnSelection ? EdgeInsets.zero : null,
       children: <Widget>[
-        if (widget.type != TrackType.subtitle && widget.showHeadings)
+        if (showAudio && widget.showHeadings)
           _SectionHeader(
             label: AppStrings.of(context).player_audio,
             tokens: tokens,
           ),
-        if (widget.type != TrackType.subtitle)
+        if (showAudio)
           for (final track in tracks.audio)
             _TrackRow(
               key: ValueKey<String>('track-${track.id}'),
@@ -245,16 +288,17 @@ class _TrackPanelState extends State<TrackPanel> {
               compact: widget.compact,
               selected: _selection.audio == TrackChoice.specific(track.id),
               failed: _failedRowKey == track.id,
-              autofocus: _selection.audio == TrackChoice.specific(track.id),
+              autofocus: initialAudioId == track.id,
+              focusNode: initialAudioId == track.id ? _initialFocusNode : null,
               onTap: () => _select(track.id, isAudio: true),
             ),
         if (widget.type == null) const SizedBox(height: RivuletSpacing.s12),
-        if (widget.type != TrackType.audio && widget.showHeadings)
+        if (showSubtitle && widget.showHeadings)
           _SectionHeader(
             label: AppStrings.of(context).player_subtitles,
             tokens: tokens,
           ),
-        if (widget.type != TrackType.audio && widget.onAddSubtitleFiles != null)
+        if (showSubtitle && widget.onAddSubtitleFiles != null)
           PanelRow(
             key: const ValueKey<String>('subtitle-add-file'),
             compact: widget.compact,
@@ -295,15 +339,16 @@ class _TrackPanelState extends State<TrackPanel> {
               ),
             ),
           ),
-        if (widget.type != TrackType.audio)
+        if (showSubtitle)
           _SubtitleOffRow(
             compact: widget.compact,
             selected: _selection.subtitle.mode == TrackSelectionMode.off,
-            autofocus: _selection.subtitle.mode == TrackSelectionMode.off,
+            autofocus: initialSubtitleOff,
+            focusNode: initialSubtitleOff ? _initialFocusNode : null,
             onTap: () => _selectSubtitleOff(),
             tokens: tokens,
           ),
-        if (widget.type != TrackType.audio)
+        if (showSubtitle)
           for (final track in tracks.subtitle)
             _TrackRow(
               key: ValueKey<String>('track-${track.id}'),
@@ -311,7 +356,9 @@ class _TrackPanelState extends State<TrackPanel> {
               compact: widget.compact,
               selected: _selection.subtitle == TrackChoice.specific(track.id),
               failed: _failedRowKey == track.id,
-              autofocus: _selection.subtitle == TrackChoice.specific(track.id),
+              autofocus: initialSubtitleId == track.id,
+              focusNode:
+                  initialSubtitleId == track.id ? _initialFocusNode : null,
               onTap: () => _select(track.id, isAudio: false),
             ),
       ],
@@ -423,6 +470,7 @@ class _SubtitleOffRow extends StatelessWidget {
     required this.selected,
     this.compact = false,
     required this.autofocus,
+    this.focusNode,
     required this.onTap,
     required this.tokens,
   });
@@ -430,6 +478,7 @@ class _SubtitleOffRow extends StatelessWidget {
   final bool selected;
   final bool compact;
   final bool autofocus;
+  final FocusNode? focusNode;
   final VoidCallback onTap;
   final RivuletTokens tokens;
 
@@ -440,6 +489,7 @@ class _SubtitleOffRow extends StatelessWidget {
       compact: compact,
       key: const ValueKey<String>('subtitle-off'),
       autofocus: autofocus,
+      focusNode: focusNode,
       selected: selected,
       onTap: onTap,
       tokens: tokens,
@@ -471,6 +521,7 @@ class _TrackRow extends StatelessWidget {
     this.compact = false,
     required this.failed,
     required this.autofocus,
+    this.focusNode,
     required this.onTap,
     super.key,
   });
@@ -480,6 +531,7 @@ class _TrackRow extends StatelessWidget {
   final bool compact;
   final bool failed;
   final bool autofocus;
+  final FocusNode? focusNode;
   final VoidCallback onTap;
 
   @override
@@ -491,6 +543,7 @@ class _TrackRow extends StatelessWidget {
     return PanelRow(
       compact: compact,
       autofocus: autofocus,
+      focusNode: focusNode,
       selected: selected,
       failed: failed,
       onTap: onTap,

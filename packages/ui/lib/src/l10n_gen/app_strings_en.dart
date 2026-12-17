@@ -398,6 +398,10 @@ class AppStringsEn extends AppStrings {
       'There is not enough free storage space to start this stream. Free up space or lower the cache size limit in Settings, then try again.';
 
   @override
+  String get failure_transportMemoryInsufficient =>
+      'Not enough memory is available to buffer this stream right now. Close other apps or lower the cache size limit in Settings, then try again.';
+
+  @override
   String get failure_transportLocalNotFound =>
       'The local file could not be found. Check that it has not been moved or deleted.';
 
@@ -2375,6 +2379,14 @@ class AppStringsEn extends AppStrings {
   @override
   String get player_transportEngineUnavailable =>
       'The native transport engine is unavailable.';
+
+  @override
+  String get player_transportDiskInsufficient =>
+      'Not enough free storage space for the media cache.';
+
+  @override
+  String get player_transportMemoryInsufficient =>
+      'Not enough available memory to buffer this stream.';
 
   @override
   String get player_transportUnknownTransport =>

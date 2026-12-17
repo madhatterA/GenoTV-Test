@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -187,6 +189,85 @@ void main() {
   });
 
   group('cast popup and person navigation', () {
+    testWidgets('late Known For from previous actor is discarded', (
+      tester,
+    ) async {
+      final pending = Completer<TitlePage>();
+      final memory = FocusMemory();
+      final movies = fixturePersonFilmography();
+      Widget screen(int id) => _app(
+        PersonDetailScreen(
+          person: CastMember(name: 'Actor $id', id: id),
+          memory: memory,
+          source: (query, _) async => query.personId == 101
+              ? pending.future
+              : TitlePage(items: [movies.last]),
+        ),
+      );
+      await tester.pumpWidget(screen(101));
+      await tester.pumpWidget(screen(202));
+      pending.complete(TitlePage(items: [movies.first]));
+      await tester.pumpAndSettle();
+      final row = tester.widget<MediaRow>(
+        find.byKey(const ValueKey('person-known-for')),
+      );
+      expect(row.items.single.id, movies.last.id);
+    });
+    testWidgets('Known For follows a refreshed first grid page', (
+      tester,
+    ) async {
+      final movies = fixturePersonFilmography();
+      var item = movies.first;
+      await tester.pumpWidget(
+        _app(
+          PersonDetailScreen(
+            person: const CastMember(name: 'Actor', id: 101),
+            memory: FocusMemory(),
+            source: (_, _) async => TitlePage(items: [item]),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final grid = tester.widget<PagedTitleGrid>(find.byType(PagedTitleGrid));
+      item = movies.last;
+      await grid.source(grid.initialQuery, 1);
+      await tester.pumpAndSettle();
+      final row = tester.widget<MediaRow>(
+        find.byKey(const ValueKey('person-known-for')),
+      );
+      expect(row.items.single.id, item.id);
+    });
+    testWidgets('Known For and grid switch together from movies to TV', (
+      tester,
+    ) async {
+      await setLogicalSize(tester, const Size(1440, 1000));
+      final movies = fixturePersonFilmography();
+      await tester.pumpWidget(
+        _app(
+          PersonDetailScreen(
+            person: const CastMember(name: 'Actor', id: 101),
+            memory: FocusMemory(),
+            source: (q, _) async => TitlePage(
+              items: [q.kind == TitleKind.tv ? movies.last : movies.first],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('title-kind-tv')));
+      await tester.pumpAndSettle();
+      final row = tester.widget<MediaRow>(
+        find.byKey(const ValueKey('person-known-for')),
+      );
+      expect(row.items.single.id, movies.last.id);
+      expect(
+        tester
+            .widget<PagedTitleGrid>(find.byType(PagedTitleGrid))
+            .initialQuery
+            .kind,
+        TitleKind.tv,
+      );
+    });
     testWidgets('person detail renders portrait, name, and filmography', (
       tester,
     ) async {

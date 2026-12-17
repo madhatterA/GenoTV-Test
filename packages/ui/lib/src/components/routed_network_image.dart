@@ -12,25 +12,71 @@ import '../navigation/input_timing.dart';
 
 /// Routes TMDB artwork through the Cloudflare-fronted first-party `img` host.
 /// Other image URLs retain the existing BackupRouter behavior.
+///
+/// All artwork loads share a [ResilientHttpScheduler.images] pre-timeout
+/// concurrency bulkhead, [BoundedRetryPolicy.images] bounded retries, in-flight
+/// coalescing, viewport/dispose cancellation via [RequestCancelToken], a 1h
+/// [NegativeCache] for HTTP 404 responses, and [RouteTable] circuit-breaker
+/// half-open recovery.
 @immutable
 class RoutedNetworkImage extends ImageProvider<RoutedNetworkImage> {
-  const RoutedNetworkImage(this.url, {this.scale = 1});
+  const RoutedNetworkImage(this.url, {this.scale = 1, this.priority = 0});
 
   final String url;
   final double scale;
+  final int priority;
 
   /// A poster grid must not open dozens of secure connections at once on a
   /// slow box; the rest wait for a free (kept-alive) one.
   static const int maxConnectionsPerHost = 6;
+  static const Duration connectTimeout = Duration(seconds: 5);
 
   @visibleForTesting
   static HttpClient newClient() => HttpClient()
-    ..connectionTimeout = const Duration(seconds: 30)
+    ..connectionTimeout = connectTimeout
     ..maxConnectionsPerHost = maxConnectionsPerHost;
-  static HttpClient _client = newClient();
+  static final HttpClient _client = newClient();
   static final BackupRouter _router = BackupRouter();
   static RouteTable _routes = RouteTable()..define(imgTarget, imageRoutes);
   static void Function(String, String)? _routeFailed;
+  static ResilientHttpScheduler _scheduler = ResilientHttpScheduler.images(
+    maxConcurrentPerHost: maxConnectionsPerHost,
+  );
+  static NegativeCache _negativeCache = NegativeCache(
+    defaultTtl: const Duration(hours: 1),
+  );
+
+  @visibleForTesting
+  static ResilientHttpScheduler get scheduler => _scheduler;
+
+  @visibleForTesting
+  static NegativeCache get negativeCache => _negativeCache;
+
+  @visibleForTesting
+  static void useScheduler(ResilientHttpScheduler scheduler) {
+    _scheduler = scheduler;
+  }
+
+  @visibleForTesting
+  static void useNegativeCache(NegativeCache cache) {
+    _negativeCache = cache;
+  }
+
+  @visibleForTesting
+  static void resetResilienceForTesting({
+    ResilientHttpScheduler? scheduler,
+    NegativeCache? negativeCache,
+  }) {
+    _scheduler =
+        scheduler ??
+        ResilientHttpScheduler.images(
+          maxConcurrentPerHost: maxConnectionsPerHost,
+        );
+    _negativeCache =
+        negativeCache ?? NegativeCache(defaultTtl: const Duration(hours: 1));
+    fetchTimeout = BoundedRetryPolicy.images.attemptTimeout;
+  }
+
   static void useRoutes(
     RouteTable routes, {
     void Function(String, String)? onFailed,
@@ -50,89 +96,214 @@ class RoutedNetworkImage extends ImageProvider<RoutedNetworkImage> {
     return _tmdbPicture.hasMatch(uri.path) ? uri.path : null;
   }
 
+  static BoundedRetryPolicy _effectivePolicy(
+    ResilientHttpScheduler activeScheduler,
+    BoundedRetryPolicy? explicit,
+  ) {
+    if (explicit != null) return explicit;
+    final base = activeScheduler.policy;
+    if (fetchTimeout == base.attemptTimeout) return base;
+    final wall = fetchTimeout > base.wallTimeout
+        ? fetchTimeout
+        : base.wallTimeout;
+    return BoundedRetryPolicy(
+      maxRetries: base.maxRetries,
+      attemptTimeout: fetchTimeout,
+      wallTimeout: wall,
+      baseDelay: base.baseDelay,
+      backoffMultiplier: base.backoffMultiplier,
+      maxConcurrentRetriesPerHost: base.maxConcurrentRetriesPerHost,
+    );
+  }
+
+  static Future<List<int>> _fetchUriAttempt(
+    HttpClient client,
+    Uri uri, {
+    required RequestCancelToken attemptCancel,
+    required bool requireImageContentType,
+    required NegativeCache negativeCache,
+    required String negativeCacheKey,
+  }) async {
+    if (attemptCancel.isCancelled) {
+      throw const RequestCancelledException();
+    }
+    HttpClientRequest? request;
+    StreamIterator<List<int>>? body;
+    var abandoned = false;
+    final unregister = attemptCancel.onCancel(() {
+      abandoned = true;
+      request?.abort();
+      final reading = body;
+      if (reading != null) {
+        unawaited(
+          reading.cancel().catchError((Object error) {
+            _log?.debug(
+              'Artwork body cancellation failed',
+              data: error.runtimeType.toString(),
+            );
+          }),
+        );
+      }
+    });
+    try {
+      final opened = await client.getUrl(uri);
+      request = opened;
+      if (abandoned || attemptCancel.isCancelled) {
+        opened.abort();
+        throw const RequestCancelledException();
+      }
+      final response = await opened.close();
+      if (abandoned || attemptCancel.isCancelled) {
+        unawaited(response.listen(null).cancel().catchError((Object _) {}));
+        throw const RequestCancelledException();
+      }
+      if (response.statusCode != HttpStatus.ok) {
+        final retryAfter = parseRetryAfter(
+          response.headers.value(HttpHeaders.retryAfterHeader),
+        );
+        await response.drain<void>();
+        if (response.statusCode == HttpStatus.notFound) {
+          negativeCache.mark(negativeCacheKey);
+        }
+        throw HttpStatusException(
+          response.statusCode,
+          retryAfter: retryAfter,
+          uri: uri,
+          message: 'HTTP ${response.statusCode}',
+        );
+      }
+      if (requireImageContentType &&
+          response.headers.contentType?.primaryType != 'image') {
+        await response.drain<void>();
+        throw const HttpException('Invalid image response');
+      }
+      // abort() only affects the request before headers arrive. Cancel the
+      // response subscription too so a stalled body frees its slot.
+      final chunks = StreamIterator<List<int>>(response);
+      body = chunks;
+      if (abandoned || attemptCancel.isCancelled) {
+        await chunks.cancel();
+        throw const RequestCancelledException();
+      }
+      final bytes = BytesBuilder(copy: false);
+      while (await chunks.moveNext()) {
+        if (abandoned || attemptCancel.isCancelled) {
+          await chunks.cancel();
+          throw const RequestCancelledException();
+        }
+        bytes.add(chunks.current);
+      }
+      if (abandoned || attemptCancel.isCancelled) {
+        throw const RequestCancelledException();
+      }
+      if (bytes.isEmpty) {
+        throw const HttpException('Empty image response');
+      }
+      return bytes.takeBytes();
+    } finally {
+      unregister();
+    }
+  }
+
   static Future<List<int>> fetchTmdb(
     HttpClient client,
     String path, {
     RouteTable? table,
+    ResilientHttpScheduler? scheduler,
+    BoundedRetryPolicy? policy,
+    RequestCancelToken? cancel,
+    int priority = 0,
+    NegativeCache? negativeCache,
   }) async {
+    if (cancel?.isCancelled == true) {
+      throw const RequestCancelledException();
+    }
+    final negCache = negativeCache ?? _negativeCache;
+    if (negCache.contains(path)) {
+      throw HttpStatusException(
+        HttpStatus.notFound,
+        uri: Uri.parse('https://img.genotv.net$path'),
+        message: 'Artwork negatively cached as 404',
+      );
+    }
     final routes = table ?? _routes;
+    final activeScheduler = scheduler ?? _scheduler;
+    final effectivePolicy = _effectivePolicy(activeScheduler, policy);
+    final acquired = routes.acquireRoutes(imgTarget, defaults: imageRoutes);
+    final halfOpenProbeRoute = acquired.halfOpenProbeRoute;
+    var probeSettled = false;
     Object? last;
-    for (final route in orderedRoutes(routes, imgTarget, imageRoutes)) {
-      final uri = imageRouteUri(route, path);
-      final watch = Stopwatch()..start();
-      HttpClientRequest? request;
-      StreamIterator<List<int>>? body;
-      var abandoned = false;
-      Future<List<int>> fetch() async {
-        final opened = await client.getUrl(uri);
-        request = opened;
-        if (abandoned) {
-          opened.abort();
-          throw TimeoutException('image route timed out');
+    try {
+      for (final route in acquired.routes) {
+        if (cancel?.isCancelled == true) {
+          throw const RequestCancelledException();
         }
-        final response = await opened.close();
-        if (abandoned ||
-            response.statusCode != 200 ||
-            response.headers.contentType?.primaryType != 'image') {
-          await response.listen(null).cancel();
-          throw const HttpException('Invalid image response');
-        }
-        // abort() only affects the request before headers arrive. Cancel
-        // the response subscription too so a stalled body frees its slot.
-        final chunks = StreamIterator<List<int>>(response);
-        body = chunks;
-        final bytes = BytesBuilder(copy: false);
-        while (await chunks.moveNext()) {
-          bytes.add(chunks.current);
-        }
-        if (bytes.isEmpty) {
-          throw const HttpException('Empty image response');
-        }
-        return bytes.takeBytes();
-      }
-
-      final pending = fetch();
-      try {
-        final bytes = await pending.timeout(
-          fetchTimeout < imageRouteAttemptTimeout
-              ? fetchTimeout
-              : imageRouteAttemptTimeout,
-        );
-        routes.confirm(imgTarget, route, ms: watch.elapsedMilliseconds);
-        return bytes;
-      } on Object catch (error) {
-        abandoned = true;
-        request?.abort();
-        pending.ignore();
-        final reading = body;
-        if (reading != null) {
-          unawaited(
-            reading.cancel().catchError((Object error) {
-              _log?.debug(
-                'Artwork body cancellation failed',
-                data: error.runtimeType.toString(),
-              );
-            }),
+        final uri = imageRouteUri(route, path);
+        final watch = Stopwatch()..start();
+        try {
+          final bytes = await activeScheduler.run<List<int>>(
+            host: uri.authority.isEmpty ? route : uri.authority,
+            coalesceKey: uri.toString(),
+            priority: priority,
+            cancel: cancel,
+            policy: effectivePolicy,
+            task: (attemptCancel) => _fetchUriAttempt(
+              client,
+              uri,
+              attemptCancel: attemptCancel,
+              requireImageContentType: true,
+              negativeCache: negCache,
+              negativeCacheKey: path,
+            ),
           );
+          if (route == halfOpenProbeRoute) probeSettled = true;
+          routes.confirm(imgTarget, route, ms: watch.elapsedMilliseconds);
+          return bytes;
+        } on RequestCancelledException {
+          rethrow;
+        } on HttpStatusException catch (error) {
+          if (error.statusCode == HttpStatus.notFound) {
+            negCache.mark(path);
+            rethrow;
+          }
+          if (route == halfOpenProbeRoute) probeSettled = true;
+          _log?.debug(
+            'Artwork route failed',
+            data: {
+              'ms': watch.elapsedMilliseconds,
+              'type': error.runtimeType.toString(),
+              'status': error.statusCode,
+            },
+          );
+          if (table != null || _routeFailed == null) {
+            routes.markFailed(imgTarget, route);
+          } else {
+            _routeFailed!(imgTarget, route);
+          }
+          last = error;
+        } on Object catch (error) {
+          if (cancel?.isCancelled == true) {
+            throw const RequestCancelledException();
+          }
+          if (route == halfOpenProbeRoute) probeSettled = true;
+          _log?.debug(
+            'Artwork route failed',
+            data: {
+              'ms': watch.elapsedMilliseconds,
+              'type': error.runtimeType.toString(),
+            },
+          );
+          if (table != null || _routeFailed == null) {
+            routes.markFailed(imgTarget, route);
+          } else {
+            _routeFailed!(imgTarget, route);
+          }
+          last = error;
         }
-        _log?.debug(
-          'Artwork route failed',
-          data: {
-            'ms': watch.elapsedMilliseconds,
-            'type': error.runtimeType.toString(),
-            'phase': reading != null
-                ? 'body'
-                : request == null
-                ? 'connection'
-                : 'headers',
-          },
-        );
-        if (table != null || _routeFailed == null) {
-          routes.markFailed(imgTarget, route);
-        } else {
-          _routeFailed!(imgTarget, route);
-        }
-        last = error;
+      }
+    } finally {
+      if (halfOpenProbeRoute != null && !probeSettled) {
+        routes.releaseHalfOpenProbe(imgTarget, halfOpenProbeRoute);
       }
     }
     throw last ?? StateError('No image routes');
@@ -280,71 +451,150 @@ class RoutedNetworkImage extends ImageProvider<RoutedNetworkImage> {
   ImageStreamCompleter loadImage(
     RoutedNetworkImage key,
     ImageDecoderCallback decode,
-  ) => MultiFrameImageStreamCompleter(
-    codec: _load(decode),
-    scale: scale,
-    debugLabel: url,
-  );
+  ) {
+    final cancel = RequestCancelToken();
+    var completed = false;
+    final completer = _CancellableImageStreamCompleter(
+      codec: _load(decode, cancel: cancel).whenComplete(() {
+        completed = true;
+      }),
+      scale: scale,
+      cancel: cancel,
+      debugLabel: url,
+    );
+    completer.addOnLastListenerRemovedCallback(() {
+      if (!completed) {
+        cancel.cancel();
+        PaintingBinding.instance.imageCache.evict(key, includeLive: true);
+      }
+    });
+    return completer;
+  }
 
   /// Longest one try (headers and body) may take, and how many tries a picture gets.
   @visibleForTesting
-  static Duration fetchTimeout = const Duration(seconds: 20);
-  static const int fetchAttempts = 3;
+  static Duration fetchTimeout = BoundedRetryPolicy.images.attemptTimeout;
+  static const int fetchAttempts = BoundedRetryPolicy.hardMaxRetries + 1;
 
-  Future<List<int>> _fetch(HttpClient client) async {
-    final picture = _picturePath(url);
-    if (picture != null) {
-      return fetchTmdb(client, picture);
-    }
-    final response = await _router.send(
-      client,
-      'GET',
-      Uri.parse(url),
-      const {},
-    );
-    if (response.statusCode != HttpStatus.ok) {
-      await response.drain<void>();
-      throw NetworkImageLoadException(
-        statusCode: response.statusCode,
-        uri: Uri.parse(url),
+  Future<List<int>> _fetchNonTmdb(RequestCancelToken cancel) async {
+    if (cancel.isCancelled) throw const RequestCancelledException();
+    final uri = Uri.parse(url);
+    if (_negativeCache.contains(url)) {
+      throw HttpStatusException(
+        HttpStatus.notFound,
+        uri: uri,
+        message: 'Artwork negatively cached as 404',
       );
     }
-    return consolidateHttpClientResponseBytes(response);
+    final effectivePolicy = _effectivePolicy(_scheduler, null);
+    return _scheduler.run<List<int>>(
+      host: uri.authority.isEmpty ? url : uri.authority,
+      coalesceKey: url,
+      priority: priority,
+      cancel: cancel,
+      policy: effectivePolicy,
+      task: (attemptCancel) async {
+        final used = _client;
+        StreamIterator<List<int>>? body;
+        var abandoned = false;
+        final unregister = attemptCancel.onCancel(() {
+          abandoned = true;
+          final reading = body;
+          if (reading != null) {
+            unawaited(
+              reading.cancel().catchError((Object error) {
+                _log?.debug(
+                  'Artwork body cancellation failed',
+                  data: error.runtimeType.toString(),
+                );
+              }),
+            );
+          }
+        });
+        try {
+          final response = await _router.send(
+            used,
+            'GET',
+            uri,
+            const {},
+            cancel: attemptCancel,
+          );
+          if (abandoned || attemptCancel.isCancelled) {
+            unawaited(response.listen(null).cancel().catchError((Object _) {}));
+            throw const RequestCancelledException();
+          }
+          if (response.statusCode != HttpStatus.ok) {
+            final retryAfter = parseRetryAfter(
+              response.headers.value(HttpHeaders.retryAfterHeader),
+            );
+            await response.drain<void>();
+            if (response.statusCode == HttpStatus.notFound) {
+              _negativeCache.mark(url);
+            }
+            throw HttpStatusException(
+              response.statusCode,
+              retryAfter: retryAfter,
+              uri: uri,
+              message: 'HTTP ${response.statusCode}',
+            );
+          }
+          final chunks = StreamIterator<List<int>>(response);
+          body = chunks;
+          if (abandoned || attemptCancel.isCancelled) {
+            await chunks.cancel();
+            throw const RequestCancelledException();
+          }
+          final bytes = BytesBuilder(copy: false);
+          while (await chunks.moveNext()) {
+            if (abandoned || attemptCancel.isCancelled) {
+              await chunks.cancel();
+              throw const RequestCancelledException();
+            }
+            bytes.add(chunks.current);
+          }
+          if (abandoned || attemptCancel.isCancelled) {
+            throw const RequestCancelledException();
+          }
+          if (bytes.isEmpty) {
+            throw const HttpException('Empty image response');
+          }
+          return bytes.takeBytes();
+        } finally {
+          unregister();
+        }
+      },
+    );
   }
 
-  Future<ui.Codec> _load(ImageDecoderCallback decode) async {
+  Future<ui.Codec> _load(
+    ImageDecoderCallback decode, {
+    required RequestCancelToken cancel,
+  }) async {
+    if (cancel.isCancelled) throw const RequestCancelledException();
     final cached = await _readDisk(url);
+    if (cancel.isCancelled) throw const RequestCancelledException();
     if (cached != null) {
       return decode(await ui.ImmutableBuffer.fromUint8List(cached));
     }
     final requested = Stopwatch()..start();
-    // A socket that dies mid-response (tvOS drops idle pooled sockets) never
-    // completes the body future, which left the picture loading forever: bound
-    // each try, retry on a fresh pool, then fail so the error widget shows.
-    List<int>? bytes;
-    final isTmdb = _picturePath(url) != null;
-    for (var attempt = 1; bytes == null; attempt++) {
-      final used = _client;
-      try {
-        bytes = isTmdb
-            ? await _fetch(used)
-            : await _fetch(used).timeout(fetchTimeout);
-      } on NetworkImageLoadException {
-        rethrow;
-      } on Object {
-        if (isTmdb) rethrow;
-        // Also the recovery after a network drop: dead keep-alive sockets
-        // would fail every later image (same as ProviderHttp). Only the pool
-        // this try used is replaced: a load that failed because another one
-        // already closed it must not close the fresh pool again (that made
-        // every concurrent picture fail in turn: "Client is closed").
-        if (identical(_client, used)) {
-          used.close(force: true);
-          _client = newClient();
-        }
-        if (attempt >= fetchAttempts) rethrow;
-      }
+    final picture = _picturePath(url);
+    final List<int> bytes;
+    try {
+      bytes = picture != null
+          ? await fetchTmdb(
+              _client,
+              picture,
+              cancel: cancel,
+              priority: priority,
+            )
+          : await _fetchNonTmdb(cancel);
+    } on HttpStatusException catch (error) {
+      throw NetworkImageLoadException(
+        statusCode: error.statusCode,
+        uri: error.uri ?? Uri.parse(url),
+      );
     }
+    if (cancel.isCancelled) throw const RequestCancelledException();
     if (bytes.isEmpty) {
       throw StateError('Empty artwork response: $url');
     }
@@ -364,4 +614,36 @@ class RoutedNetworkImage extends ImageProvider<RoutedNetworkImage> {
 
   @override
   String toString() => 'RoutedNetworkImage("$url", scale: $scale)';
+}
+
+final class _CancellableImageStreamCompleter
+    extends MultiFrameImageStreamCompleter {
+  _CancellableImageStreamCompleter({
+    required super.codec,
+    required super.scale,
+    required this.cancel,
+    super.debugLabel,
+  });
+
+  final RequestCancelToken cancel;
+
+  @override
+  void reportError({
+    DiagnosticsNode? context,
+    required Object exception,
+    StackTrace? stack,
+    InformationCollector? informationCollector,
+    bool silent = false,
+  }) {
+    if (cancel.isCancelled && exception is RequestCancelledException) {
+      return;
+    }
+    super.reportError(
+      context: context,
+      exception: exception,
+      stack: stack,
+      informationCollector: informationCollector,
+      silent: silent,
+    );
+  }
 }

@@ -7,6 +7,7 @@ void main() {
   final search = TorrentGalaxySearch(
     http: ProviderHttp(),
     logger: MemoryLogger(),
+    enabled: true,
   );
 
   test('live Inception movie', () async {

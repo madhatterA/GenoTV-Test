@@ -86,4 +86,15 @@ void main() {
     await tester.pumpAndSettle();
     expect(result, (from: now - 5, to: now));
   });
+
+  testWidgets('Backspace dismisses year picker when not editing text', (
+    tester,
+  ) async {
+    await open(tester);
+    expect(find.byKey(const ValueKey('year-preset-5')), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('year-preset-5')), findsNothing);
+    expect(result, isNull);
+  });
 }

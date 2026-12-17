@@ -128,7 +128,9 @@ class _TransportControlButtonState extends State<TransportControlButton> {
           if (!enabled) return KeyEventResult.ignored;
           final isSelect =
               event.logicalKey == LogicalKeyboardKey.enter ||
+              event.logicalKey == LogicalKeyboardKey.numpadEnter ||
               event.logicalKey == LogicalKeyboardKey.select ||
+              event.logicalKey == LogicalKeyboardKey.gameButtonA ||
               event.logicalKey == LogicalKeyboardKey.space;
           if (!isSelect) return KeyEventResult.ignored;
           if (event is KeyDownEvent) {

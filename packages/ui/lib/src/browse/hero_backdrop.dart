@@ -10,6 +10,7 @@ import 'package:skeletonizer/skeletonizer.dart';
 import '../components/ambient_background.dart';
 import '../components/app_button.dart';
 import '../components/artwork.dart';
+import '../focus/focusable_action.dart';
 import '../l10n/app_text.dart';
 import '../navigation/input_timing.dart';
 import '../platform/adaptive_behavior.dart';
@@ -296,8 +297,13 @@ class _HeroActionsState extends State<_HeroActions> {
   }
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    final profile = AdaptiveBehavior.of(context);
+    final allowSlide =
+        profile.formFactor == FormFactor.tv ||
+        profile.formFactor == FormFactor.desktop ||
+        focusRingVisibleFor(profile.inputMode);
     if (widget.onNext == null ||
-        !(AdaptiveBehavior.formFactorOf(context) == FormFactor.tv) ||
+        !allowSlide ||
         !_details.hasFocus ||
         event.logicalKey != LogicalKeyboardKey.arrowRight) {
       return KeyEventResult.ignored;
@@ -308,8 +314,9 @@ class _HeroActionsState extends State<_HeroActions> {
         if (!mounted) return;
         // The Right just taken is not a way back: Left from the new Play must
         // reach the menu, not retrace to Details.
-        FocusTraversalGroup.of(context)
-            .invalidateScopeData(FocusScope.of(context));
+        FocusTraversalGroup.maybeOf(
+          context,
+        )?.invalidateScopeData(FocusScope.of(context));
         _play.requestFocus();
       });
     }

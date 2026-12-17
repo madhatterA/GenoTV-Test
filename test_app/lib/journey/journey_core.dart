@@ -4,6 +4,7 @@
 import 'dart:async';
 
 import 'package:contracts/contracts.dart';
+import 'package:core/core.dart' show AppFailure, SettingsStore;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 import 'package:video_player/composition.dart';
@@ -73,9 +74,16 @@ abstract class JourneyDriver {
   bool isToggle(String key);
   bool toggleValue(String key);
   PlaybackController? get player;
+  AppFailure? get playbackFailure;
+  String? get errorBannerMessage;
   Size get viewport;
 
   // --- acting (logical) ---
+  /// Scrolls enclosing scrollable(s) so [target] lies inside the visible
+  /// viewport. When [within] is given and [target] is not yet built in a lazy
+  /// scrollable inside [within], steps that scrollable until [target] appears.
+  /// Returns true if [target] exists after revealing.
+  Future<bool> ensureVisible(Target target, {Target? within});
   /// Mouse click / touch tap / remote OK on the target.
   Future<void> activate(Target target);
   Future<void> activateAt(Target target, Offset fraction);
@@ -310,16 +318,28 @@ class JourneyContext {
     required this.frames,
     this.hostNote = '',
     FrameWatch? watch,
-  }) : watch = watch ?? FrameWatch() {
+    bool? isTv,
+    SettingsStore? settingsStore,
+  }) : watch = watch ?? FrameWatch(),
+       _isTvOverride = isTv,
+       _settingsStoreOverride = settingsStore {
     if (app != null) this.app = app;
   }
   final JourneyDriver driver;
 
   /// Unset only in runner tests that run steps which never touch the app.
   late AppComposition app;
+  final bool? _isTvOverride;
+  final SettingsStore? _settingsStoreOverride;
   final FrameRecorder frames;
   final FrameWatch watch;
   final String hostNote;
+
+  /// Whether this run is on a TV surface (defaults to [app.isTv]).
+  bool get isTv => _isTvOverride ?? app.isTv;
+
+  /// Settings store for the run (defaults to [app.settingsStore]).
+  SettingsStore get settingsStore => _settingsStoreOverride ?? app.settingsStore;
 
   /// Flutter framework errors (overflow, exceptions) seen so far.
   final flutterErrors = <String>[];
@@ -435,15 +455,48 @@ class JourneyContext {
     }
   }
 
+  /// Scrolls the open sidebar `ListView` (if present) until [item] is built and
+  /// inside the visible viewport.
+  Future<bool> _revealMenuItem(Target item) async {
+    final menuContainer = d.exists(k('menu-panel'))
+        ? k('menu-panel')
+        : d.exists(k('desktop-sidebar'))
+            ? k('desktop-sidebar')
+            : d.exists(k('app-sidebar-widget'))
+                ? k('app-sidebar-widget')
+                : null;
+    if (await d.ensureVisible(item, within: menuContainer)) {
+      return true;
+    }
+    if (menuContainer == null) return false;
+    for (final dir in const [Dir.down, Dir.up]) {
+      for (var step = 0; step < 8; step++) {
+        if (d.kind == 'tv') {
+          await d.move(dir);
+        } else {
+          await d.scroll(dir, ticks: 3, over: menuContainer);
+        }
+        await pause(120);
+        if (d.exists(item)) {
+          await d.ensureVisible(item, within: menuContainer);
+          return d.exists(item);
+        }
+      }
+    }
+    return false;
+  }
+
   /// Opens the menu and activates entry [id]. The panel animates open and
   /// closed; if it slips away between looking and pressing (as it would under
   /// a user's thumb) it is opened again.
   Future<void> pickMenuItem(String id) async {
+    final item = k('menu-item-$id');
     for (var attempt = 0; attempt < 3; attempt++) {
       await showMenu();
-      if (!d.exists(k('menu-item-$id'))) continue;
+      final visible = await _revealMenuItem(item);
+      if (!visible) continue;
       try {
-        await d.activate(k('menu-item-$id'));
+        await d.activate(item);
         if (d.kind != 'tv' && d.exists(k('menu-panel'))) {
           await waitGone(k('menu-panel'), timeout: 2);
         }
@@ -454,7 +507,7 @@ class JourneyContext {
           } on StepFail {
             // A tap while the phone's menu was still sliding in is lost (TEST-15): try again while
             // attempts are left; after that the caller checks the page and reports what is missing.
-            if (attempt < 2 && d.exists(k('menu-item-$id'))) continue;
+            if (attempt < 2 && d.exists(item)) continue;
           }
         }
         return;

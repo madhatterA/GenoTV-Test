@@ -83,6 +83,13 @@ class _MediaGridState extends State<MediaGrid> {
   PageEntry? _entry;
   late final FocusNode _ownFirst = FocusNode(debugLabel: 'grid-first');
   late final FocusNode _first = widget.firstFocusNode ?? _ownFirst;
+  final Map<String, FocusNode> _tileNodes = <String, FocusNode>{};
+  String? _activeFocusedId;
+
+  FocusNode _focusNodeFor(String id, int index) {
+    if (index == 0) return _first;
+    return _tileNodes.putIfAbsent(id, () => FocusNode(debugLabel: id));
+  }
 
   @override
   void initState() {
@@ -91,13 +98,50 @@ class _MediaGridState extends State<MediaGrid> {
   }
 
   @override
+  void didUpdateWidget(MediaGrid oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.items != oldWidget.items) {
+      final present = widget.items.map((item) => item.id).toSet();
+      _tileNodes.removeWhere((id, node) {
+        if (present.contains(id)) return false;
+        node.dispose();
+        return true;
+      });
+      final focusedId = _activeFocusedId ?? widget.focusedId;
+      if (focusedId != null && present.contains(focusedId)) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          final current = FocusManager.instance.primaryFocus;
+          final lost =
+              current == null ||
+              current == FocusManager.instance.rootScope ||
+              current is FocusScopeNode ||
+              current.context == null;
+          if (!lost) return;
+          final index = widget.items.indexWhere((i) => i.id == focusedId);
+          if (index < 0) return;
+          final node = _focusNodeFor(focusedId, index);
+          if (node.context != null && node.canRequestFocus) {
+            node.requestFocus();
+          }
+        });
+      }
+    }
+  }
+
+  @override
   void dispose() {
     _entry?.release(_first);
+    for (final node in _tileNodes.values) {
+      node.dispose();
+    }
+    _tileNodes.clear();
     _ownFirst.dispose();
     super.dispose();
   }
 
   void _handleFocused(MediaItem item) {
+    _activeFocusedId = item.id;
     widget.onFocused(item);
     final index = widget.items.indexWhere((i) => i.id == item.id);
     if (widget.onLoadMore != null &&
@@ -115,6 +159,7 @@ class _MediaGridState extends State<MediaGrid> {
     memory: widget.memory,
     focusedId: widget.focusedId,
     firstFocusNode: _first,
+    nodeFor: _focusNodeFor,
     autofocus: widget.autofocus,
     onItemTap: widget.onItemTap,
     onFocused: _handleFocused,
@@ -182,6 +227,7 @@ class _MediaGridView extends StatelessWidget {
     required this.onFocused,
     this.focusedId,
     this.firstFocusNode,
+    this.nodeFor,
     this.autofocus = true,
     this.onItemTap,
     this.isLoadingMore = false,
@@ -198,6 +244,7 @@ class _MediaGridView extends StatelessWidget {
   final ValueChanged<MediaItem> onFocused;
   final String? focusedId;
   final FocusNode? firstFocusNode;
+  final FocusNode? Function(String id, int index)? nodeFor;
   final bool autofocus;
   final ValueChanged<MediaItem>? onItemTap;
   final bool isLoadingMore;
@@ -247,6 +294,7 @@ class _MediaGridView extends StatelessWidget {
                           index % columns == columns - 1 ||
                           index == items.length - 1;
                       return FocusTraversalOrder(
+                        key: _GridTileKey(item.id, isFirst: index == 0),
                         order: NumericFocusOrder(index.toDouble()),
                         child: LineEndStop(
                           active: lineEnd,
@@ -256,7 +304,9 @@ class _MediaGridView extends StatelessWidget {
                             surfaceId: 'library',
                             itemId: item.id,
                             memory: memory,
-                            focusNode: index == 0 ? firstFocusNode : null,
+                            focusNode: nodeFor != null
+                                ? nodeFor!(item.id, index)
+                                : (index == 0 ? firstFocusNode : null),
                             // TV lands on the grid itself; elsewhere the page
                             // entry (DESIGN_SPEC §6.4 rule 9) decides.
                             autofocus:
@@ -284,6 +334,13 @@ class _MediaGridView extends StatelessWidget {
                     },
                     childCount: items.length,
                     addAutomaticKeepAlives: true,
+                    findChildIndexCallback: (key) {
+                      if (key is! _GridTileKey) return null;
+                      final index = items.indexWhere((i) => i.id == key.id);
+                      if (index == -1) return null;
+                      if ((index == 0) != key.isFirst) return null;
+                      return index;
+                    },
                   ),
                 ),
               ),
@@ -308,4 +365,18 @@ class _MediaGridView extends StatelessWidget {
       },
     );
   }
+}
+
+class _GridTileKey extends LocalKey {
+  const _GridTileKey(this.id, {required this.isFirst});
+
+  final String id;
+  final bool isFirst;
+
+  @override
+  bool operator ==(Object other) =>
+      other is _GridTileKey && other.id == id && other.isFirst == isFirst;
+
+  @override
+  int get hashCode => Object.hash(id, isFirst);
 }

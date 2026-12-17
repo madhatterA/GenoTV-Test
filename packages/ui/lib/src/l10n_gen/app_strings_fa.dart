@@ -401,6 +401,10 @@ class AppStringsFa extends AppStrings {
       'فضای خالی دستگاه برای شروع این پخش کافی نیست. فضا آزاد کن یا حد حافظهٔ نهان را در تنظیمات کمتر کن و دوباره امتحان کن.';
 
   @override
+  String get failure_transportMemoryInsufficient =>
+      'حافظهٔ کافی برای بافر کردن این پخش در دسترس نیست. برنامه‌های دیگر را ببندید یا حد حافظهٔ نهان را در تنظیمات کمتر کنید و دوباره تلاش کنید.';
+
+  @override
   String get failure_transportLocalNotFound =>
       'فایل محلی پیدا نشد. بررسی کنید که جابه‌جا یا حذف نشده باشد.';
 
@@ -2396,6 +2400,14 @@ class AppStringsFa extends AppStrings {
   @override
   String get player_transportEngineUnavailable =>
       'موتور انتقال بومی در دسترس نیست.';
+
+  @override
+  String get player_transportDiskInsufficient =>
+      'فضای ذخیره‌سازی کافی برای حافظهٔ نهان رسانه وجود ندارد.';
+
+  @override
+  String get player_transportMemoryInsufficient =>
+      'حافظهٔ کافی برای بافر کردن این پخش در دسترس نیست.';
 
   @override
   String get player_transportUnknownTransport =>

@@ -37,6 +37,11 @@ class CacheGovernor implements CacheClient {
     RamLimits? ram,
     this.diskWindow,
     this.httpWindow,
+    this.backWindowBytes,
+    this.maxAheadBytes,
+    this.pinnedHeadBytes,
+    this.pinnedTailBytes,
+    this.enforceAllocatedCeiling = false,
     this.onClosing,
     this.pressure,
     this.criticalPressure,
@@ -48,6 +53,11 @@ class CacheGovernor implements CacheClient {
   final CacheBudget budget;
   final int? diskWindow;
   final HttpReadWindow? httpWindow;
+  final int? backWindowBytes;
+  final int? maxAheadBytes;
+  final int? pinnedHeadBytes;
+  final int? pinnedTailBytes;
+  final bool enforceAllocatedCeiling;
   final int? Function() totalBytes;
   final RangeSet Function() available;
   final bool Function()? pressure;
@@ -95,7 +105,11 @@ class CacheGovernor implements CacheClient {
   }
 
   int get _limit => _ram?.limit ?? math.min(budget.limit, diskWindow ?? budget.limit);
-  int get _backWindow => _ram?.backWindow ?? _limit ~/ 4;
+  int get _backWindow =>
+      _ram?.backWindow ??
+      (backWindowBytes == null
+          ? _limit ~/ 4
+          : math.min(backWindowBytes!, _limit ~/ 4));
 
   /// Bytes the stream may download ahead of the play head (a file that fits
   /// the limit is fetched whole).
@@ -103,9 +117,17 @@ class CacheGovernor implements CacheClient {
     final ram = _ram;
     if (ram == null) {
       final shared = await budget.aheadFor(this, total: total);
+      if (maxAheadBytes != null) {
+        if (total != null && total <= _limit && shared >= total) return total;
+        final windowRoom = math.max(0, _limit - _backWindow - evictBatchBytes);
+        return math.min(shared, math.min(windowRoom, maxAheadBytes!));
+      }
       return diskWindow == null ? shared : math.min(shared, httpWindowAhead(_limit, total));
     }
     if (total != null && total <= ram.limit) return total;
+    if (ram.backWindow == 0) {
+      return math.max(evictBatchBytes, ram.limit - evictBatchBytes);
+    }
     return math.max(0, ram.limit - ram.backWindow - evictBatchBytes);
   }
 
@@ -313,30 +335,45 @@ class CacheGovernor implements CacheClient {
         }
       }
     }
+    final minimalRamRing = inRam && _ram!.backWindow == 0;
+    final readerBehind = minimalRamRing ? 0 : _readerBehind;
+    final readerAhead = minimalRamRing ? evictBatchBytes : _readerAhead;
     for (final reader in _readers.values) {
       outside = subtractRange(
         outside,
         ByteRange(
-          math.max(0, reader.pos - _readerBehind),
-          reader.pos + _readerAhead,
+          math.max(0, reader.pos - readerBehind),
+          reader.pos + readerAhead,
         ),
       );
     }
-    outside = subtractRange(
-      outside,
-      ByteRange(
-        math.max(0, _anchor - _readerBehind),
-        _anchor + (_anchorSustained ? _readerAhead : 2 * _primaryAfter),
-      ),
-    );
-    // The ends of the file hold the container index: never evicted, or every index read refetches it.
-    // (A tiny limit pins proportionally less, so the pins can never exceed it.)
-    final pinned = critical ? 0 : math.min(_pinned, _limit ~/ 8);
-    if (pinned > 0) {
-      outside = subtractRange(outside, ByteRange(0, math.min(pinned, total) - 1));
+    if (!minimalRamRing) {
       outside = subtractRange(
         outside,
-        ByteRange(math.max(0, total - pinned), total - 1),
+        ByteRange(
+          math.max(0, _anchor - _readerBehind),
+          _anchor + (_anchorSustained ? _readerAhead : 2 * _primaryAfter),
+        ),
+      );
+    }
+    // The ends of the file hold the container index: never evicted, or every index read refetches it.
+    // (A tiny limit pins proportionally less, so the pins can never exceed it.)
+    final pinnedHead = critical || minimalRamRing
+        ? 0
+        : math.min(pinnedHeadBytes ?? _pinned, _limit ~/ 8);
+    final pinnedTail = critical || minimalRamRing
+        ? 0
+        : math.min(pinnedTailBytes ?? _pinned, _limit ~/ 8);
+    if (pinnedHead > 0) {
+      outside = subtractRange(
+        outside,
+        ByteRange(0, math.min(pinnedHead, total) - 1),
+      );
+    }
+    if (pinnedTail > 0) {
+      outside = subtractRange(
+        outside,
+        ByteRange(math.max(0, total - pinnedTail), total - 1),
       );
     }
     // The native drop primitive only frees complete chunks. Never forget
@@ -352,17 +389,42 @@ class CacheGovernor implements CacheClient {
       }
     }
     if (_ram == null) await budget.makeRoom();
-    final minBatch = effectivePressure ? math.min(evictBatchBytes, 1024 * 1024) : evictBatchBytes;
-    if (outsideBytes >= minBatch &&
-        (effectivePressure || projectedUsed >= _limit - evictBatchBytes)) {
+    final minBatch = effectivePressure || minimalRamRing
+        ? math.min(evictBatchBytes, 1024 * 1024)
+        : evictBatchBytes;
+    var actualUsed = enforceAllocatedCeiling && _ram == null
+        ? await usedBytes
+        : -1;
+    final ceilingPauseThreshold = (_limit * 9) ~/ 10;
+    final ceilingEvictThreshold = (_limit * 8) ~/ 10;
+    final atCeiling = actualUsed >= ceilingPauseThreshold;
+    final shouldEvict =
+        (outsideBytes >= minBatch &&
+            (effectivePressure ||
+                minimalRamRing ||
+                projectedUsed >= _limit - evictBatchBytes ||
+                actualUsed >= ceilingEvictThreshold)) ||
+        (atCeiling && outsideBytes > 0);
+    if (shouldEvict) {
       _logger.info(
         'Cache limit: evicting $outsideBytes bytes '
         'outside the window at $_head',
       );
       await evict(outside.ranges.toList());
+      if (enforceAllocatedCeiling && _ram == null) {
+        actualUsed = await usedBytes;
+      }
     }
+    // Enforce allocatedBytes <= diskWindow: pause prefetch near 90% until
+    // rolling eviction + hole-punching frees blocks below the threshold.
+    final effectiveAhead =
+        enforceAllocatedCeiling &&
+            _ram == null &&
+            actualUsed >= ceilingPauseThreshold
+        ? 0
+        : ahead;
     // Drain/evict old blocks above before setting/admitting the new ahead limit.
-    await limitAhead(head, ahead);
+    await limitAhead(head, effectiveAhead);
   }
 
   Future<void> dispose() async {

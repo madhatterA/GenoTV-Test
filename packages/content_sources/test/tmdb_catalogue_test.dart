@@ -438,4 +438,43 @@ void main() {
       expect((await ratingsWith(na, vote: null)).isEmpty, isTrue);
     });
   });
+
+  test('titleItem retains typed key and imdbId from search results', () async {
+    final dir = await Directory.systemTemp.createTemp('search-item');
+    addTearDown(() => dir.delete(recursive: true));
+    final srv = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => srv.close(force: true));
+    srv.listen((r) async {
+      r.response.headers.contentType = ContentType.json;
+      r.response.write(
+        jsonEncode({
+          'media': [
+            {
+              'tmdb_id': 980431,
+              'imdb_id': 'tt18259538',
+              'media_type': 'movie',
+              'title': 'Avatar Aang: The Last Airbender',
+              'release_year': 2026,
+            },
+          ],
+        }),
+      );
+      await r.response.close();
+    });
+    final cat = TmdbCatalogue(
+      client: TmdbClient(
+        http: ProviderHttp(),
+        baseUrl: Uri.parse('http://127.0.0.1:${srv.port}'),
+      ),
+    );
+    final page = await cat.search('avatar aang');
+    expect(page.items, hasLength(1));
+    final item = page.items.single;
+    expect(item.id, 'tmdb:movie:980431');
+    expect(item.kind, MediaKind.movie);
+    expect(item.tmdbId, 980431);
+    expect(item.imdbId, 'tt18259538');
+    expect(item.title, 'Avatar Aang: The Last Airbender');
+    expect(item.year, 2026);
+  });
 }

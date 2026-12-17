@@ -76,10 +76,13 @@ void main() {
     await setLogicalSize(tester, const Size(1280, 800));
     SourceSpec? played;
     await tester.pumpWidget(
-      _screen(
-        onStream: (s) => played = s,
-        selected: 'a',
-        streams: UiStreamListReady(_streams),
+      AdaptiveBehavior(
+        initialInputMode: InputMode.keyboard,
+        child: _screen(
+          onStream: (s) => played = s,
+          selected: 'a',
+          streams: UiStreamListReady(_streams),
+        ),
       ),
     );
     await tester.pumpAndSettle();

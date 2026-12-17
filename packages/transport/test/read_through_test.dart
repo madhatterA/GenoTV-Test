@@ -73,8 +73,9 @@ void main() {
           for (var at = start; at <= end; at += 64 * 1024) {
             req.response.add(_bytes(at, (end - at + 1).clamp(0, 64 * 1024)));
             await req.response.flush();
-            if (!probe && slowChunk > Duration.zero)
+            if (!probe && slowChunk > Duration.zero) {
               await Future<void>.delayed(slowChunk);
+            }
           }
         } on Object {
           // client closed
@@ -87,12 +88,76 @@ void main() {
   tearDown(() async {
     client.close(force: true);
     for (final r in hung) {
-      r.response.detachSocket().then(
-        (s) => s.destroy(),
-        onError: (Object _) {},
+      unawaited(
+        r.response.detachSocket().then(
+          (s) => s.destroy(),
+          onError: (Object _) {},
+        ),
       );
     }
     await origin.close(force: true);
+  });
+
+  test('watchdog replaces a blocked read at the first missing byte', () async {
+    const prefix = 1048576, gap = prefix + 81412, size = gap + 65536;
+    final fixture = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => fixture.close(force: true));
+    final requests = <int>[];
+    fixture.listen((req) async {
+      final match = RegExp(r'bytes=(\d+)-(\d+)')
+          .firstMatch(req.headers.value('range')!)!;
+      final start = int.parse(match[1]!), end = int.parse(match[2]!);
+      requests.add(start);
+      req.response.statusCode = 206;
+      req.response.headers.set('content-range', 'bytes $start-$end/$size');
+      req.response.contentLength = end - start + 1;
+      if (requests.length == 1) {
+        req.response.add(_bytes(start, gap - start));
+        await req.response.flush();
+        return;
+      }
+      req.response.add(_bytes(start, end - start + 1));
+      await req.response.close().catchError((Object _) => req.response);
+    });
+    final log = MemoryLogger();
+    final backend = Aria2FfiBackend(logger: log);
+    addTearDown(backend.stop);
+    final file = File('${cache.path}/recovery');
+    final id = await backend.addDownload(
+      SourceSpec(
+        kind: SourceKind.httpUrl,
+        uri: Uri.parse('http://127.0.0.1:${fixture.port}/fixture'),
+      ),
+      file.path,
+      totalBytes: size,
+      head: _bytes(0, prefix),
+    );
+    addTearDown(() => backend.remove(id));
+    final source = HttpSparseSource(
+      file: file,
+      totalBytes: size,
+      backend: backend,
+      jobId: id,
+      logger: log,
+      available: (await backend.status(id)).available,
+      readThroughDelay: Duration.zero,
+      stallTimeout: const Duration(milliseconds: 450),
+    )..startMonitoring();
+    addTearDown(source.dispose);
+    final waiting = source.waitFor(ByteRange(prefix, size - 1));
+    try {
+      await waiting.timeout(const Duration(seconds: 3));
+      expect(requests.first, prefix);
+      expect(requests[1], gap);
+      expect(
+        log.records.where((r) => r.message == 'read-through started at $gap'),
+        hasLength(1),
+      );
+      expect(await file.readAsBytes(), _bytes(0, size));
+      expect(source.stall, isNull);
+    } finally {
+      waiting.ignore();
+    }
   });
 
   test('the probe\'s first bytes are served at once while the rest of the origin never answers', () async {
@@ -183,10 +248,7 @@ void main() {
         .catchError((Object _) {});
     final status = await stalled.timeout(const Duration(seconds: 10));
     expect(status.failure, isA<TransportFailure>());
-    expect(
-      (status.failure! as TransportFailure).code,
-      'transport.http.unreachable',
-    );
+    expect(status.failure!.code, 'transport.http.unreachable');
     await handle.dispose();
     await source.dispose();
     await pending;

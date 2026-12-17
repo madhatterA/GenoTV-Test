@@ -142,7 +142,7 @@ Set<SettingDef> renderingEngineSettings() => {
 /// that Kodi turns on by default.
 String? _hwdecApi(String? os) => switch (os ?? Platform.operatingSystem) {
   'android' => 'mediacodec',
-  'ios' || 'macos' => 'videotoolbox',
+  'ios' || 'macos' || 'tvos' => 'videotoolbox',
   // Kodi Windows 2.1: DXVA (D3D11VA) is the only accelerator, default on.
   // Copy mode (owner 2026-11-06): zero-copy `d3d11va` lost the GPU on an Intel HD 520
   // (10-bit HEVC: libplacebo's view of the decoder texture -> DXGI driver internal error),
@@ -713,8 +713,14 @@ Map<String, String> subtitleEngineOptionsFor(
 }) {
   final size = subtitleSizes[values.read<String>(defaultSubtitleSizeSetting)]!;
   final font = values.read<String>(settingById('subtitles.font'));
+  final resolvedFont = switch (font) {
+    '' || 'DejaVu Sans' || 'Default' => defaultFont,
+    'Sans-serif' => 'sans-serif',
+    'Monospace' => 'monospace',
+    _ => font,
+  };
   final result = <String, String>{
-    'sub-font': font.isEmpty || font == 'DejaVu Sans' ? defaultFont : font,
+    'sub-font': resolvedFont,
     'sub-font-size': (42 * size).toString(),
     'sub-scale': '1',
     // Kodi's 4.95% margin in mpv's 720-high scaled pixels (integer).

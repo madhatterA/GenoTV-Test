@@ -96,6 +96,11 @@ class AppSidebar extends StatefulWidget {
 
 class _AppSidebarState extends State<AppSidebar> with TickerProviderStateMixin {
   final Map<String, FocusNode> _rowFocus = <String, FocusNode>{};
+  final FocusScopeNode _panelScope = FocusScopeNode(
+    debugLabel: 'menu-panel-scope',
+    traversalEdgeBehavior: TraversalEdgeBehavior.closedLoop,
+    directionalTraversalEdgeBehavior: TraversalEdgeBehavior.closedLoop,
+  );
   late final AnimationController _controller = AnimationController(
     vsync: this,
     value: widget.expanded ? 1 : 0,
@@ -134,7 +139,7 @@ class _AppSidebarState extends State<AppSidebar> with TickerProviderStateMixin {
       _controller.forward();
       // Opening focuses the current destination's row.
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
+        if (!mounted || !widget.expanded) return;
         _focusFor(widget.activeId).requestFocus();
       });
     } else {
@@ -156,6 +161,7 @@ class _AppSidebarState extends State<AppSidebar> with TickerProviderStateMixin {
 
   @override
   void dispose() {
+    _panelScope.dispose();
     _drag.dispose();
     _curve.dispose();
     _controller.dispose();
@@ -257,29 +263,37 @@ class _AppSidebarState extends State<AppSidebar> with TickerProviderStateMixin {
                 width: panelWidth + RivuletRadius.large,
                 child: IgnorePointer(
                   ignoring: !widget.expanded,
-                  child: FadeTransition(
-                    opacity: _curve,
-                    child: SlideTransition(
-                      position: slide,
-                      child: RepaintBoundary(
-                        key: const ValueKey<String>('menu-panel'),
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onHorizontalDragUpdate: (d) =>
-                              _onDragUpdate(d, panelWidth),
-                          onHorizontalDragEnd: (d) => _onDragEnd(d, panelWidth),
-                          child: AnimatedBuilder(
-                            animation: _drag,
-                            builder: (context, child) => Transform.translate(
-                              offset: Offset(_drag.value, 0),
-                              child: child,
-                            ),
-                            child: _MenuPanel(
-                              logoAsset: widget.logoAsset,
-                              destinations: widget.destinations,
-                              activeId: widget.activeId,
-                              focusFor: _focusFor,
-                              onSelect: widget.onSelect,
+                  child: ExcludeFocus(
+                    excluding: !widget.expanded,
+                    child: FocusScope(
+                      node: _panelScope,
+                      child: FadeTransition(
+                        opacity: _curve,
+                        child: SlideTransition(
+                          position: slide,
+                          child: RepaintBoundary(
+                            key: const ValueKey<String>('menu-panel'),
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onHorizontalDragUpdate: (d) =>
+                                  _onDragUpdate(d, panelWidth),
+                              onHorizontalDragEnd: (d) =>
+                                  _onDragEnd(d, panelWidth),
+                              child: AnimatedBuilder(
+                                animation: _drag,
+                                builder: (context, child) =>
+                                    Transform.translate(
+                                      offset: Offset(_drag.value, 0),
+                                      child: child,
+                                    ),
+                                child: _MenuPanel(
+                                  logoAsset: widget.logoAsset,
+                                  destinations: widget.destinations,
+                                  activeId: widget.activeId,
+                                  focusFor: _focusFor,
+                                  onSelect: widget.onSelect,
+                                ),
+                              ),
                             ),
                           ),
                         ),
@@ -400,6 +414,7 @@ class _MenuPanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final tokens = RivuletTokens.of(context);
     final safe = MediaQuery.paddingOf(context);
+    final tv = AdaptiveBehavior.formFactorOf(context) == FormFactor.tv;
     _MenuRow row(AppDestination d) => _MenuRow(
       destination: d,
       current: d.id == activeId,
@@ -415,8 +430,15 @@ class _MenuPanel extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           Padding(
-            padding: EdgeInsets.all(RivuletSpacing.s24)
-                .copyWith(top: RivuletSpacing.s24 + safe.top),
+            padding: tv
+                ? EdgeInsets.fromLTRB(
+                    RivuletSpacing.s20,
+                    RivuletSpacing.s16 + safe.top,
+                    RivuletSpacing.s20,
+                    RivuletSpacing.s12,
+                  )
+                : EdgeInsets.all(RivuletSpacing.s24)
+                      .copyWith(top: RivuletSpacing.s24 + safe.top),
             child: _BrandHeading(logoAsset: logoAsset),
           ),
           Expanded(
@@ -436,7 +458,7 @@ class _MenuPanel extends StatelessWidget {
               RivuletSpacing.s8,
               RivuletSpacing.s8,
               RivuletSpacing.s8,
-              RivuletSpacing.s16 + safe.bottom,
+              (tv ? RivuletSpacing.s8 : RivuletSpacing.s16) + safe.bottom,
             ),
             child: Column(
               children: <Widget>[
@@ -468,10 +490,16 @@ class _MenuRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final tokens = RivuletTokens.of(context);
     final sizes = AdaptiveBehavior.sizesOf(context);
-    // §7.3 rows: phone 56, desktop and TV 52.
-    final height = sizes.formFactor == FormFactor.phone ? 56.0 : 52.0;
+    // §7.3 rows: phone 56, desktop 52, TV 40 + 2 gap = 42 (P11 1280x720 fit).
+    final tv = sizes.formFactor == FormFactor.tv;
+    final height = switch (sizes.formFactor) {
+      FormFactor.phone => 56.0,
+      FormFactor.desktop => 52.0,
+      FormFactor.tv => 40.0,
+    };
+    final gap = tv ? 2.0 : RivuletSpacing.s4;
     return Padding(
-      padding: const EdgeInsets.only(bottom: RivuletSpacing.s4),
+      padding: EdgeInsets.only(bottom: gap),
       child: FocusableAction(
         key: ValueKey<String>('menu-item-${destination.id}'),
         onActivate: () => onSelect(destination.id),

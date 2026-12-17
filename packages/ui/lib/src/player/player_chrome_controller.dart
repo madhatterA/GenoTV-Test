@@ -192,7 +192,7 @@ class PlayerChromeController extends ChangeNotifier {
     if (_mode == ChromeMode.exiting) return true;
     if (_isTransient) {
       if (_mode == ChromeMode.error) {
-        dismissError();
+        if (canDismissError) requestExit();
       } else {
         _returnToRail();
       }

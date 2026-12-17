@@ -42,6 +42,10 @@ String transportFailureMessage(
     (strings ?? AppStringsEn()).player_transportTorrentFileNotFound,
   'transport.engine.unavailable' =>
     (strings ?? AppStringsEn()).player_transportEngineUnavailable,
+  'transport.disk.insufficient_space' || 'transport.disk.insufficient' =>
+    (strings ?? AppStringsEn()).player_transportDiskInsufficient,
+  'transport.memory.insufficient' =>
+    (strings ?? AppStringsEn()).player_transportMemoryInsufficient,
   _ => (strings ?? AppStringsEn()).player_transportUnknownTransport,
 };
 

@@ -3,6 +3,7 @@ import 'dart:ffi';
 import 'dart:io';
 
 import 'package:contracts/contracts.dart';
+import 'package:core/core.dart';
 import 'package:crypto/crypto.dart';
 import 'package:ffi/ffi.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -11,6 +12,98 @@ import 'package:transport/src/http/ffi/aria2_ffi_backend.dart';
 import 'package:transport/src/http/ffi/aria2_ffi_session.dart';
 
 void main() {
+  for (final action in [
+    'seek',
+    'dispose',
+    'wrong offset',
+    'retry after',
+    'finished',
+  ]) {
+    test('read-through recovery respects $action', () async {
+      final dir = await Directory.systemTemp.createTemp('through-control-');
+      addTearDown(() => dir.delete(recursive: true));
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final first = Completer<void>();
+      final requests = <int>[];
+      server.listen((request) async {
+        final response = request.response;
+        final start = int.parse(
+          RegExp(r'bytes=(\d+)-')
+              .firstMatch(request.headers.value('range')!)![1]!,
+        );
+        requests.add(start);
+        if (!first.isCompleted) first.complete();
+        if (action == 'seek' || action == 'dispose') return;
+        if (action == 'retry after') {
+          response.statusCode = 429;
+          response.headers.set('retry-after', '10');
+        } else {
+          response.statusCode = 206;
+          final from = action == 'wrong offset' ? start + 1 : start;
+          response.headers.set('content-range', 'bytes $from-4095/4096');
+          response.add(List.filled(4096 - from, 7));
+        }
+        await response.close();
+      });
+      final log = MemoryLogger();
+      final backend = Aria2FfiBackend(logger: log);
+      addTearDown(backend.stop);
+      final id = await backend.addDownload(
+        SourceSpec(
+          kind: SourceKind.httpUrl,
+          uri: Uri.parse('http://127.0.0.1:${server.port}/test'),
+        ),
+        '${dir.path}/test',
+        totalBytes: 4096,
+      );
+      await backend.readThrough(id, 64);
+      await backend.readThrough(id, 64);
+      await first.future.timeout(const Duration(seconds: 2));
+      if (action == 'seek' || action == 'dispose') {
+        final restart = backend.restart(id, 64);
+        if (action == 'seek') {
+          await backend.changeWindow(id, ByteRange(2048, 4095));
+        }
+        await backend.remove(id);
+        await restart.timeout(const Duration(seconds: 2));
+      } else {
+        final deadline = DateTime.now().add(const Duration(seconds: 2));
+        while (!backend.describe(id).contains('readThrough=none') &&
+            DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        if (action == 'wrong offset') {
+          await expectLater(
+            backend.status(id),
+            throwsA(isA<TransportFailure>()),
+          );
+        } else if (action == 'retry after') {
+          await backend.restart(id, 64);
+          expect((await backend.status(id)).waitUntil, isNotNull);
+        } else {
+          expect(
+            (await backend.status(id)).available
+                .containsRange(ByteRange(64, 4095)),
+            isTrue,
+          );
+          await backend.restart(id, 64);
+          expect(
+            log.records.where((r) => r.message == 'read-through started at 64'),
+            hasLength(2),
+          );
+        }
+        await backend.remove(id);
+      }
+      if (action != 'finished') {
+        expect(
+          log.records.where((r) => r.message == 'read-through started at 64'),
+          hasLength(1),
+        );
+        expect(requests, [64]);
+      }
+    });
+  }
   test('aria2 status struct matches the C ABI size and fields', () {
     expect(sizeOf<Aria2DownloadStatus>(), 48);
     final pointer = calloc<Aria2DownloadStatus>();

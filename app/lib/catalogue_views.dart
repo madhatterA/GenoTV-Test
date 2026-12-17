@@ -4,6 +4,7 @@ import 'package:content_sources/content_sources.dart';
 import 'package:contracts/contracts.dart';
 import 'package:core/core.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:ui/ui.dart';
 
 import 'episode_head_start.dart';
@@ -425,6 +426,97 @@ Future<StoredTitle?> Function(String id)? titleSnapshotOf;
 /// MovieJavan, CCloud, then English). Used only when the app is in Farsi.
 Future<String?> Function(TmdbDetails details)? persianPlotOf;
 
+const Duration _routePushDebounce = Duration(milliseconds: 400);
+
+final Expando<_RoutePushGuard> _routePushGuards = Expando<_RoutePushGuard>(
+  'route-push-guard',
+);
+
+_RoutePushGuard _routePushGuardFor(NavigatorState navigator) =>
+    _routePushGuards[navigator] ??= _RoutePushGuard();
+
+/// Prevents duplicate stacked detail/person routes from rapid double-taps
+/// while a push transition is active or within [_routePushDebounce] for the
+/// same target key, without relying on background Timers.
+final class _RoutePushGuard {
+  TransitionRoute<dynamic>? _inFlightRoute;
+  String? _lastKey;
+  DateTime? _lastWallAt;
+  Duration? _lastFrameAt;
+  int _token = 0;
+
+  bool shouldIgnore(String key) {
+    final route = _inFlightRoute;
+    if (route != null) {
+      final status = route.animation?.status;
+      final activeTransition =
+          route.isActive &&
+          (status == null || status == AnimationStatus.forward);
+      if (activeTransition) return true;
+      _inFlightRoute = null;
+    }
+    if (_lastKey == key && _lastWallAt != null) {
+      final wallElapsed = DateTime.now().difference(_lastWallAt!);
+      final currentFrame =
+          SchedulerBinding.instance.currentSystemFrameTimeStamp;
+      final frameElapsed =
+          _lastFrameAt != null && currentFrame >= _lastFrameAt!
+          ? currentFrame - _lastFrameAt!
+          : Duration.zero;
+      final elapsed = wallElapsed >= frameElapsed ? wallElapsed : frameElapsed;
+      if (elapsed < _routePushDebounce) {
+        return true;
+      }
+      _lastKey = null;
+      _lastWallAt = null;
+      _lastFrameAt = null;
+    }
+    return false;
+  }
+
+  int begin(String key, TransitionRoute<dynamic> route) {
+    final token = ++_token;
+    _inFlightRoute = route;
+    _lastKey = key;
+    _lastWallAt = DateTime.now();
+    _lastFrameAt = SchedulerBinding.instance.currentSystemFrameTimeStamp;
+    void onStatus(AnimationStatus status) {
+      if (status == AnimationStatus.completed ||
+          status == AnimationStatus.dismissed) {
+        if (_inFlightRoute == route) {
+          _inFlightRoute = null;
+        }
+        route.animation?.removeStatusListener(onStatus);
+      }
+    }
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final animation = route.animation;
+      if (animation == null ||
+          animation.status == AnimationStatus.completed ||
+          animation.status == AnimationStatus.dismissed) {
+        if (_inFlightRoute == route) {
+          _inFlightRoute = null;
+        }
+      } else {
+        animation.addStatusListener(onStatus);
+      }
+    });
+    return token;
+  }
+
+  void finish(int token, TransitionRoute<dynamic> route) {
+    if (_inFlightRoute == route) {
+      _inFlightRoute = null;
+    }
+    if (_token == token) {
+      _lastKey = null;
+      _lastWallAt = null;
+      _lastFrameAt = null;
+    }
+  }
+}
+
 /// Loads TMDB details (+ seasons/episodes for a show) for [item] and pushes
 /// the matching detail screen on [context]'s local Navigator. Movie -> Play
 /// calls [onPlayMovie] with the enriched item; show -> Play (top action or
@@ -443,6 +535,11 @@ Future<void> openTmdbDetail(
   onPlayEpisode,
   ProgressRepository? progress,
 }) async {
+  final navigator = Navigator.of(context);
+  final guard = _routePushGuardFor(navigator);
+  final guardKey = 'title:${item.id}';
+  if (guard.shouldIgnore(guardKey)) return;
+
   NavigationEpoch.bump();
   // The page is already up; a late answer for a page the user left is dropped.
   late bool alive;
@@ -454,7 +551,6 @@ Future<void> openTmdbDetail(
     return true;
   }
 
-  final navigator = Navigator.of(context);
   final isMovie = item.kind == MediaKind.movie;
   final flow = isMovie ? 'title' : 'series';
   InputTiming.flowBegin(flow);
@@ -664,7 +760,7 @@ Future<void> openTmdbDetail(
         onPlay: l == null
             ? null
             : () => onPlayMovie(routeContext, l.details.item),
-        onCastTap: l == null ? null : castTap,
+        onCastTap: castTap,
         onLinkTap: l == null ? null : linkTap,
       );
     }
@@ -673,7 +769,7 @@ Future<void> openTmdbDetail(
       presentation: presentation,
       viewModel: l?.viewModel ?? _noEpisodes,
       onLinkTap: l == null ? null : linkTap,
-      onCastTap: l == null ? null : castTap,
+      onCastTap: castTap,
       onPlay: (episode) {
         final all = l!.episodes;
         // The next season is fetched now so that auto-play next can walk
@@ -703,6 +799,7 @@ Future<void> openTmdbDetail(
       ),
     ),
   );
+  final guardToken = guard.begin(guardKey, route);
   WidgetsBinding.instance.addPostFrameCallback(
     (_) => InputTiming.flowMark(flow, 'pushed'),
   );
@@ -710,6 +807,7 @@ Future<void> openTmdbDetail(
   try {
     await pushAndRestoreFocus(navigator, route);
   } finally {
+    guard.finish(guardToken, route);
     alive = false;
     headStart?.dispose();
     if (hooksOpened) moviePageHooks?.close(hooksFor!.item);
@@ -861,9 +959,17 @@ Future<void> _openPerson(
   void Function(BuildContext, MediaItem) onPlayMovie,
   void Function(BuildContext, MediaItem, List<MediaItem>) onPlayEpisode,
   ProgressRepository? progress,
-) => pushAndRestoreFocus(
-  Navigator.of(context),
-  AppPageRoute<void>(
+) async {
+  final navigator = Navigator.of(context);
+  final guard = _routePushGuardFor(navigator);
+  final guardKey = 'person:${member.id ?? member.name}';
+  if (guard.shouldIgnore(guardKey)) return;
+  final detailEntry = context
+      .getInheritedWidgetOfExactType<PageEntryFocus>()
+      ?.entry;
+  final opener = FocusManager.instance.primaryFocus;
+  final route = AppPageRoute<void>(
+    settings: const RouteSettings(name: 'PersonDetailScreen'),
     builder: (pageContext) => PopOnEscape(
       child: Stack(
         children: [
@@ -896,8 +1002,37 @@ Future<void> _openPerson(
         ],
       ),
     ),
-  ),
-);
+  );
+  final guardToken = guard.begin(guardKey, route);
+  try {
+    await pushAndRestoreFocus(navigator, route);
+  } finally {
+    guard.finish(guardToken, route);
+  }
+  if (!context.mounted) return;
+  // Safe fallback restoration on Back: if the cast card's FocusNode detached
+  // while PersonDetailScreen was open (or pointer tap left opener unset),
+  // restore focus cleanly inside detail-page rather than dropping to Home.
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (!context.mounted) return;
+    if (ModalRoute.of(context)?.isCurrent == false) return;
+    if (opener != null && opener.context != null && opener.canRequestFocus) {
+      if (!opener.hasFocus) opener.requestFocus();
+      return;
+    }
+    final fallback = detailEntry?.node;
+    if (fallback != null &&
+        fallback.context != null &&
+        fallback.canRequestFocus) {
+      fallback.requestFocus();
+      return;
+    }
+    final scope = FocusScope.of(context);
+    if (scope.canRequestFocus) {
+      scope.requestFocus();
+    }
+  });
+}
 
 Future<void> openTmdbGrid(
   BuildContext context, {

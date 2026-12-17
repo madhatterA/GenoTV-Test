@@ -120,9 +120,19 @@ void main() {
           ),
         ),
       );
-      for (var i = 0; i < 100 && find.byType(HomeScreen).evaluate().isEmpty; i++) {
+      for (var i = 0; i < 100; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 50));
         await tester.pump();
+        final home = find.byType(HomeScreen).evaluate();
+        if (home.isNotEmpty &&
+            tester
+                    .widget<HomeScreen>(find.byType(HomeScreen))
+                    .viewModel
+                    .rows
+                    .length >=
+                2) {
+          break;
+        }
       }
       final rows = tester.widget<HomeScreen>(find.byType(HomeScreen)).viewModel.rows;
       expect(rows.map((r) => r.title), containsAll(['Trending Movies', 'Trending Shows']));

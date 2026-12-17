@@ -181,6 +181,35 @@ void main() {
     );
     settings.values.dispose();
   });
+  test('P13 subtitle font choices map Default, bundled, generic, and custom fonts cleanly', () async {
+    final store = MemorySettingsStore();
+    final settings = AppSettings(store);
+    for (final (stored, expectedDefault, expectedBundled) in const [
+      ('DejaVu Sans', 'DejaVu Sans', 'Vazirmatn'),
+      ('Default', 'DejaVu Sans', 'Vazirmatn'),
+      ('Vazirmatn', 'Vazirmatn', 'Vazirmatn'),
+      ('Roboto', 'Roboto', 'Roboto'),
+      ('Sans-serif', 'sans-serif', 'sans-serif'),
+      ('Monospace', 'monospace', 'monospace'),
+      ('Arial', 'Arial', 'Arial'),
+    ]) {
+      await settings.values.write(settingById('subtitles.font'), stored);
+      expect(
+        subtitleEngineOptionsFor(settings.values)['sub-font'],
+        expectedDefault,
+        reason: 'stored=$stored (desktop default)',
+      );
+      expect(
+        subtitleEngineOptionsFor(
+          settings.values,
+          defaultFont: 'Vazirmatn',
+        )['sub-font'],
+        expectedBundled,
+        reason: 'stored=$stored (bundled default)',
+      );
+    }
+    settings.values.dispose();
+  });
   test('session applies look live and freezes track rules until next video', () async {
     final settings = AppSettings(MemorySettingsStore());
     await settings.values.write(settingById('subtitles.delay'), 0.5);

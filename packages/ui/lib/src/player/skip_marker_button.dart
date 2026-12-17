@@ -200,8 +200,9 @@ class _SkipMarkerButtonState extends State<SkipMarkerButton>
     final key = event.logicalKey;
     final isSelect =
         key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter ||
         key == LogicalKeyboardKey.select ||
-        key == LogicalKeyboardKey.space;
+        key == LogicalKeyboardKey.gameButtonA;
     if (isSelect) {
       if (event is KeyDownEvent) {
         // Swallow the down (`SkipPillButton.swift:135-144`): acting here

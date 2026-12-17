@@ -12,7 +12,9 @@ import '../components/app_text_button.dart';
 import '../components/artwork.dart';
 import '../components/tinted_surface.dart';
 import '../focus/focus_memory.dart';
+import '../focus/focusable_action.dart';
 import '../l10n/app_text.dart';
+import '../navigation/page_entry_focus.dart';
 import '../navigation/page_top_inset.dart';
 import '../platform/adaptive_behavior.dart';
 import '../platform/form_factor.dart';
@@ -51,6 +53,27 @@ class _PersonDetailScreenState extends State<PersonDetailScreen> {
   bool _bioExpanded = false;
   List<MediaItem> _known = const <MediaItem>[];
   int _knownRequest = 0;
+  final FocusNode _entryNode = FocusNode(debugLabel: 'person-entry');
+  PageEntry? _entry;
+
+  @override
+  void initState() {
+    super.initState();
+    _entry = PageEntryFocus.register(context, _entryNode);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (focusRingVisibleFor(AdaptiveBehavior.of(context).inputMode)) {
+        focusPlayIfNoFocus(_entryNode);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _entry?.release(_entryNode);
+    _entryNode.dispose();
+    super.dispose();
+  }
 
   TitleQuery get _query => TitleQuery(
     kind: _kind,
@@ -149,6 +172,12 @@ class _PersonDetailScreenState extends State<PersonDetailScreen> {
             for (final kind in TitleKind.values)
               AppChip(
                 key: ValueKey('title-kind-${kind.name}'),
+                focusNode: kind == TitleKind.values.first ? _entryNode : null,
+                autofocus:
+                    kind == TitleKind.values.first &&
+                    focusRingVisibleFor(
+                      AdaptiveBehavior.of(context).inputMode,
+                    ),
                 label: kind == TitleKind.movie
                     ? AppStrings.of(context).common_movies
                     : AppStrings.of(context).common_tv,
@@ -174,6 +203,7 @@ class _PersonDetailScreenState extends State<PersonDetailScreen> {
           memory: widget.memory,
           title: person.name,
           showAppBar: false,
+          autofocus: false,
           initialQuery: _query,
           genres: widget.genresByKind[_kind] ?? const [],
           countries: widget.countries,

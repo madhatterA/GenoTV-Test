@@ -277,11 +277,19 @@ class Aria2Window {
     await server.close(force: true);
     // Each copy reports its own failure to its caller.
     await Future.wait([for (final c in _copies) c.catchError((Object _) {})]);
-    // The cache cleaner may already have removed it: gone is what we want.
-    try {
-      await directory.delete(recursive: true);
-    } on PathNotFoundException {
-      return;
+    // The cache cleaner or a trailing file unlink may race with recursive
+    // deletion (PathNotFoundException / ENOTEMPTY): gone is what we want.
+    for (var attempt = 0; attempt < 5; attempt++) {
+      try {
+        await directory.delete(recursive: true);
+        return;
+      } on PathNotFoundException {
+        return;
+      } on FileSystemException {
+        if (!await directory.exists()) return;
+        if (attempt == 4) rethrow;
+        await Future<void>.delayed(Duration(milliseconds: 20 * (attempt + 1)));
+      }
     }
   }
 }

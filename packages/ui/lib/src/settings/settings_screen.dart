@@ -12,11 +12,13 @@ import 'package:contracts/contracts.dart';
 import 'package:core/core.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../components/ambient_background.dart';
 import '../navigation/app_page_route.dart';
 import '../navigation/page_back_button.dart';
 import '../navigation/page_entry_focus.dart';
+import '../navigation/sidebar.dart';
 import '../theme/rivulet_tokens.dart';
 import 'diagnostics_screen.dart';
 import '../components/app_version_mark.dart';
@@ -141,15 +143,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
       widget.displayChoicesListenable?.value ?? widget.displayChoices;
 
   final FocusNode _firstSection = FocusNode(debugLabel: 'first-section');
+  final FocusNode _firstSetting = FocusNode(debugLabel: 'first-setting');
+  final FocusNode _searchNode = FocusNode(debugLabel: 'settings-search');
+  final FocusNode _searchRowNode = FocusNode(debugLabel: 'settings-search-row');
   PageEntry? _entry;
 
   @override
   void initState() {
     super.initState();
     widget.displayChoicesListenable?.addListener(_refresh);
-    if (widget.section == null) {
-      _entry = PageEntryFocus.register(context, _firstSection);
-    }
+    _entry = PageEntryFocus.register(
+      context,
+      widget.section == null ? _firstSection : _firstSetting,
+    );
   }
 
   @override
@@ -164,7 +170,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void dispose() {
     _entry?.release(_firstSection);
+    _entry?.release(_firstSetting);
     _firstSection.dispose();
+    _firstSetting.dispose();
+    _searchNode.dispose();
+    _searchRowNode.dispose();
     _find.dispose();
     widget.displayChoicesListenable?.removeListener(_refresh);
     super.dispose();
@@ -211,12 +221,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
   );
 
   /// Settings that predate the schema and keep their storage keys.
-  List<Widget> _legacyRows(SettingSection section) {
+  List<Widget> _legacyRows(
+    SettingSection section, {
+    FocusNode? firstFocusNode,
+  }) {
     switch (section) {
       case SettingSection.playback:
         return <Widget>[
           SettingChoiceRow(
             key: const ValueKey<String>('skip-forward-setting'),
+            focusNode: firstFocusNode,
             title: AppStrings.of(context).settings_skipForward,
             value: _settings.skipForward.inSeconds.toString(),
             options: <String>[for (final s in _skipForwardSeconds) '$s'],
@@ -267,7 +281,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
     SettingSection section, {
     bool Function(SettingDef def)? where,
     Set<String>? seen,
+    FocusNode? firstFocusNode,
   }) {
+    var nextEntry = firstFocusNode;
+    FocusNode? claimEntry() {
+      final node = nextEntry;
+      nextEntry = null;
+      return node;
+    }
+
     final strings = AppStrings.of(context);
     final profile = AdaptiveBehavior.of(context);
     final windows = widget.capabilities.diagnostics['os'] == 'windows';
@@ -288,8 +310,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ?.split('\n')
             .toSet() ??
         <String>{};
+    final legacy = where == null
+        ? _legacyRows(section, firstFocusNode: nextEntry)
+        : const <Widget>[];
+    if (legacy.isNotEmpty) nextEntry = null;
     return <Widget>[
-      if (where == null) ..._legacyRows(section),
+      ...legacy,
       for (final def in visibleSettings(
         section,
         os: widget.capabilities.diagnostics['os'],
@@ -328,6 +354,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             key: ValueKey<String>('setting-${def.id}'),
             def: def,
             values: _settings.values,
+            focusNode: claimEntry(),
             onChanged: _refresh,
             onOpenPage: _openDiagnostics,
             choices:
@@ -396,6 +423,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           widget.onClearCache != null)
         SettingActionRow(
           key: const ValueKey<String>('clear-cache'),
+          focusNode: claimEntry(),
           title: AppStrings.of(context).settings_clearCache,
           run: () async => _freed(await widget.onClearCache!(), strings),
         ),
@@ -554,25 +582,138 @@ class _SettingsScreenState extends State<SettingsScreen> {
     onActivate: onActivate,
   );
 
-  Widget _pageRow(String key, String label, IconData icon, WidgetBuilder page) =>
-      _sectionRow(
-        key: ValueKey<String>(key),
-        label: label,
-        icon: icon,
-        onActivate: () => pushAndRestoreFocus<void>(
-          Navigator.of(context),
-          AppPageRoute<void>(builder: page),
-        ),
-      );
+  Widget _pageRow(
+    String key,
+    String label,
+    IconData icon,
+    WidgetBuilder page, {
+    FocusNode? focusNode,
+  }) => _sectionRow(
+    key: ValueKey<String>(key),
+    focusNode: focusNode,
+    label: label,
+    icon: icon,
+    onActivate: () => pushAndRestoreFocus<void>(
+      Navigator.of(context),
+      AppPageRoute<void>(builder: page),
+    ),
+  );
+
+  bool _focusDesktopSidebar(FocusNode from) {
+    FocusNode? scope = from.enclosingScope;
+    while (scope != null) {
+      for (final descendant in scope.descendants) {
+        final sidebar = descendant.context
+            ?.findAncestorStateOfType<DesktopSidebarState>();
+        if (sidebar != null) {
+          sidebar.focusActive();
+          return true;
+        }
+      }
+      scope = scope.parent;
+    }
+    return false;
+  }
+
+  bool _focusClearButton() {
+    final clear = _searchRowNode.traversalDescendants
+        .where(
+          (n) =>
+              n != _searchNode &&
+              n is! FocusScopeNode &&
+              n.canRequestFocus &&
+              !n.skipTraversal,
+        )
+        .firstOrNull;
+    if (clear == null) return false;
+    clear.requestFocus();
+    return true;
+  }
+
+  KeyEventResult _onSearchFieldKey(FocusNode node, KeyEvent event) {
+    final key = event.logicalKey;
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    if (key == LogicalKeyboardKey.arrowDown && _searchRowNode.hasFocus) {
+      final primary = FocusManager.instance.primaryFocus;
+      if (primary != null &&
+          primary.focusInDirection(TraversalDirection.down)) {
+        return KeyEventResult.handled;
+      }
+      if (_findText.isEmpty &&
+          _firstSection.context != null &&
+          _firstSection.canRequestFocus) {
+        _firstSection.requestFocus();
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
+    if (AdaptiveBehavior.formFactorOf(context) == FormFactor.tv ||
+        event is! KeyDownEvent) {
+      return KeyEventResult.ignored;
+    }
+    if (key == LogicalKeyboardKey.escape && _searchRowNode.hasFocus) {
+      if (_findText.isNotEmpty || _find.text.isNotEmpty) {
+        _find.clear();
+        setState(() => _findText = '');
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          if (_firstSection.context != null && _firstSection.canRequestFocus) {
+            _firstSection.requestFocus();
+          } else if (!_focusDesktopSidebar(_searchNode)) {
+            _searchNode.unfocus();
+          }
+        });
+        return KeyEventResult.handled;
+      }
+      if (_focusDesktopSidebar(_searchNode)) {
+        return KeyEventResult.handled;
+      }
+      if (_firstSection.context != null && _firstSection.canRequestFocus) {
+        _firstSection.requestFocus();
+      } else {
+        _searchNode.unfocus();
+      }
+      return KeyEventResult.handled;
+    }
+    if (_searchNode.hasPrimaryFocus && key == LogicalKeyboardKey.arrowLeft) {
+      final selection = _find.selection;
+      final atStart =
+          _find.text.isEmpty ||
+          (selection.isCollapsed && selection.baseOffset <= 0);
+      if (atStart && _focusDesktopSidebar(_searchNode)) {
+        return KeyEventResult.handled;
+      }
+    }
+    if (_searchNode.hasPrimaryFocus && key == LogicalKeyboardKey.arrowRight) {
+      final selection = _find.selection;
+      final atEnd =
+          _find.text.isNotEmpty &&
+          selection.isCollapsed &&
+          selection.baseOffset >= _find.text.length;
+      if (atEnd && _focusClearButton()) {
+        return KeyEventResult.handled;
+      }
+    }
+    return KeyEventResult.ignored;
+  }
 
   Widget _searchField() => Padding(
     padding: const EdgeInsets.only(bottom: RivuletSpacing.s16),
-    child: AppTextField(
-      fieldKey: const ValueKey<String>('settings-search'),
-      controller: _find,
-      icon: PhosphorIconsRegular.magnifyingGlass,
-      hint: AppStrings.of(context).settings_searchHint,
-      onChanged: (value) => setState(() => _findText = value.trim()),
+    child: Focus(
+      focusNode: _searchRowNode,
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: _onSearchFieldKey,
+      child: AppTextField(
+        fieldKey: const ValueKey<String>('settings-search'),
+        focusNode: _searchNode,
+        controller: _find,
+        icon: PhosphorIconsRegular.magnifyingGlass,
+        hint: AppStrings.of(context).settings_searchHint,
+        onChanged: (value) => setState(() => _findText = value.trim()),
+      ),
     ),
   );
 
@@ -710,17 +851,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  Widget _detail(SettingSection section) => AppRowGroup(
-    children: [
-      if (section == SettingSection.advanced &&
-          widget.networkRoutesPage != null)
-        _pageRow(
-          'section-network-routes',
-          AppStrings.of(context).settings_networkRoutes,
-          PhosphorIconsRegular.graph,
-          widget.networkRoutesPage!,
+  Widget _detail(SettingSection section) {
+    final hasNetworkRoutes =
+        section == SettingSection.advanced && widget.networkRoutesPage != null;
+    return AppRowGroup(
+      children: [
+        if (hasNetworkRoutes)
+          _pageRow(
+            'section-network-routes',
+            AppStrings.of(context).settings_networkRoutes,
+            PhosphorIconsRegular.graph,
+            widget.networkRoutesPage!,
+            focusNode: _firstSetting,
+          ),
+        ..._rows(
+          section,
+          firstFocusNode: hasNetworkRoutes ? null : _firstSetting,
         ),
-      ..._rows(section),
-    ],
-  );
+      ],
+    );
+  }
 }

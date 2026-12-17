@@ -20,11 +20,13 @@ enum HdrPolicy {
   bool reportsHdr(
     String? gamma, {
     String? primaries,
+    String? colormatrix,
     bool decoderDropsTransfer = false,
   }) =>
       this != forceSdr &&
       (gamma == 'pq' ||
           gamma == 'hlg' ||
+          colormatrix == 'dolbyvision' ||
           (decoderDropsTransfer && primaries == 'bt.2020' && gamma == 'bt.1886'));
 }
 

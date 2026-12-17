@@ -69,13 +69,13 @@ void main() {
   });
 
   test('realHome leaves a normal home alone', () {
-    expect(realHome('/Users/fixture_user'), '/Users/fixture_user');
-    expect(realHome('/Users/fixture_user/Library/Containers/x/Data'), '/Users/fixture_user');
+    expect(realHome('/Users/a'), '/Users/a');
+    expect(realHome('/Users/a/Library/Containers/x/Data'), '/Users/a');
   });
 
   test('logPlaceName uses the file browser words per OS', () {
     expect(logPlaceName('/var/x/a.txt', os: 'ios'), 'Files \u2192 On My iPhone \u2192 GenoTV');
     expect(logPlaceName('/storage/emulated/0/Download/a.txt', os: 'android'), 'Downloads/a.txt');
-    expect(logPlaceName('/Users/fixture_user2/Desktop/a.txt', os: 'macos'), '/Users/fixture_user2/Desktop/a.txt');
+    expect(logPlaceName('/Users/me/Desktop/a.txt', os: 'macos'), '/Users/me/Desktop/a.txt');
   });
 }

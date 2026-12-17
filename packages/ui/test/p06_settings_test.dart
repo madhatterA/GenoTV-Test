@@ -109,9 +109,9 @@ void main() {
 
 void settingsComponentTests() {
   for (final (name, size, tv, minHeight) in [
-    ('phone', const Size(400, 800), false, 56.0),
-    ('desktop', const Size(1280, 800), false, 52.0),
-    ('tv', const Size(960, 540), true, 60.0),
+    ('phone', const Size(400, 800), false, 52.0),
+    ('desktop', const Size(1280, 800), false, 48.0),
+    ('tv', const Size(960, 540), true, 48.0),
   ]) {
     testWidgets('$name section groups and row geometry', (tester) async {
       await pumpSettingsWidget(

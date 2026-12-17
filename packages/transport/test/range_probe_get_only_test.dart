@@ -28,25 +28,28 @@ SourceSpec _spec(int port, [String path = '/a.mkv']) => SourceSpec(
 );
 
 void main() {
-  test('probe is one ranged GET: a HEAD-403 (presigned) origin works', () async {
-    final (port, methods) = await _origin((request) async {
-      final response = request.response;
-      if (request.method != 'GET') {
-        response.statusCode = HttpStatus.forbidden;
-      } else {
-        response.statusCode = HttpStatus.partialContent;
-        response.headers.set('Content-Range', 'bytes 0-0/12345');
-        response.headers.set('ETag', '"abc"');
-        response.add([0]);
-      }
-      await response.close();
-    });
-    final result = await RangeSupportProbe().probe(_spec(port));
-    expect(result.supported, isTrue);
-    expect(result.totalBytes, 12345);
-    expect(result.validator, '"abc"');
-    expect(methods, ['GET']);
-  });
+  test(
+    'probe is one ranged GET: a HEAD-403 (presigned) origin works',
+    () async {
+      final (port, methods) = await _origin((request) async {
+        final response = request.response;
+        if (request.method != 'GET') {
+          response.statusCode = HttpStatus.forbidden;
+        } else {
+          response.statusCode = HttpStatus.partialContent;
+          response.headers.set('Content-Range', 'bytes 0-0/12345');
+          response.headers.set('ETag', '"abc"');
+          response.add([0]);
+        }
+        await response.close();
+      });
+      final result = await RangeSupportProbe().probe(_spec(port));
+      expect(result.supported, isTrue);
+      expect(result.totalBytes, 12345);
+      expect(result.validator, '"abc"');
+      expect(methods, ['GET']);
+    },
+  );
 
   test('a 200 answer fails fast and the body is not downloaded', () async {
     var sent = 0;
@@ -64,7 +67,13 @@ void main() {
     final watch = Stopwatch()..start();
     await expectLater(
       RangeSupportProbe().probe(_spec(port)),
-      throwsA(isA<TransportFailure>().having((e) => '${e.cause}', 'cause', contains('no 206'))),
+      throwsA(
+        isA<TransportFailure>().having(
+          (e) => '${e.cause}',
+          'cause',
+          contains('no 206'),
+        ),
+      ),
     );
     await Future<void>.delayed(const Duration(milliseconds: 300));
     expect(watch.elapsed, lessThan(const Duration(seconds: 3)));
@@ -78,9 +87,47 @@ void main() {
     });
     await expectLater(
       RangeSupportProbe().probe(_spec(port)),
-      throwsA(isA<TransportFailure>().having((e) => '${e.cause}', 'cause', contains('ranged probe returned 403'))),
+      throwsA(
+        isA<TransportFailure>().having(
+          (e) => '${e.cause}',
+          'cause',
+          contains('ranged probe returned 403'),
+        ),
+      ),
     );
   });
+
+  test(
+    'a redirect to an HTML page that supports Range fails the media probe',
+    () async {
+      const body = '<!doctype html><html><title>Unrelated site</title></html>';
+      final (port, _) = await _origin((request) async {
+        final response = request.response;
+        if (request.uri.path == '/landing') {
+          response.statusCode = HttpStatus.partialContent;
+          response.headers.set(
+            'Content-Range',
+            'bytes 0-${body.length - 1}/${body.length}',
+          );
+          response.write(body);
+        } else {
+          response.statusCode = HttpStatus.found;
+          response.headers.set('Location', '/landing');
+        }
+        await response.close();
+      });
+      await expectLater(
+        RangeSupportProbe().probe(_spec(port), headBytes: 1024),
+        throwsA(
+          isA<TransportFailure>().having(
+            (error) => error.cause,
+            'cause',
+            contains('HTML page'),
+          ),
+        ),
+      );
+    },
+  );
 
   test('a redirect is followed and finalUri is the target', () async {
     late int port;

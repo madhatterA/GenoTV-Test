@@ -118,6 +118,85 @@ void main() {
     await tester.runAsync(() => driver.activate(const Target.key('row-b')));
     expect(activated, ['row-b']);
   });
+
+  testWidgets('P20: pickMenuItem scrolls clipped sidebar ListView item into view before activating', (tester) async {
+    for (final mode in ['touch', 'desktop']) {
+      String? selected;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StatefulBuilder(
+            builder: (context, setState) {
+              if (selected == 'selftest') {
+                return const SizedBox(
+                  key: ValueKey<String>('selftest-page'),
+                  child: Text('Test'),
+                );
+              }
+              return Align(
+                alignment: Alignment.centerLeft,
+                child: SizedBox(
+                  key: ValueKey<String>(
+                    mode == 'touch' ? 'menu-panel' : 'desktop-sidebar',
+                  ),
+                  width: 280,
+                  height: 360,
+                  child: Column(
+                    children: [
+                      const SizedBox(
+                        height: 80,
+                        child: Center(child: Text('GenoTV')),
+                      ),
+                      Expanded(
+                        child: ListView(
+                          children: [
+                            for (final id in [
+                              'home',
+                              'movies',
+                              'tv',
+                              'genres',
+                              'liked',
+                              'search',
+                              'play-link',
+                              'downloads',
+                              'collections',
+                              'watchlist',
+                              'history',
+                              'selftest',
+                            ])
+                              GestureDetector(
+                                key: ValueKey<String>('menu-item-$id'),
+                                onTap: () => setState(() => selected = id),
+                                child: SizedBox(height: 56, child: Text(id)),
+                              ),
+                          ],
+                        ),
+                      ),
+                      GestureDetector(
+                        key: const ValueKey<String>('menu-item-settings'),
+                        onTap: () => setState(() => selected = 'settings'),
+                        child: const SizedBox(height: 80, child: Text('Settings')),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      );
+
+      final driver = mode == 'touch'
+          ? TouchDriver(tick: () => tester.pump())
+          : ElementDriver(tick: () => tester.pump());
+      final ctx = JourneyContext(driver: driver, frames: FrameRecorder());
+
+      // selftest starts clipped below the ListView fold (not yet built).
+      expect(driver.exists(const Target.key('menu-item-selftest')), isFalse);
+
+      await tester.runAsync(() => ctx.pickMenuItem('selftest'));
+      expect(selected, 'selftest', reason: 'mode=$mode should activate selftest, not footer');
+    }
+  });
 }
 
 class AppRow extends StatefulWidget {

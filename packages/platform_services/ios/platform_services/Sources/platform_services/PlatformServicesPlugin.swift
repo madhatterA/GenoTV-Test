@@ -406,13 +406,13 @@ public class PlatformServicesPlugin: NSObject, FlutterPlugin, FlutterStreamHandl
     let width = (values["width"] as? NSNumber)?.int32Value ?? 1920
     let height = (values["height"] as? NSNumber)?.int32Value ?? 1080
     var extensions: [CFString: Any] = [:]
-    var codec = kCMVideoCodecType_HEVC
+    let codec = kCMVideoCodecType_HEVC
     switch range {
     case "hdr10", "dv":
+      // libmpv renders via Vulkan/Metal CAMetalLayer (no DV HDMI tunneling); keep HDR10 HEVC for "dv".
       extensions[kCMFormatDescriptionExtension_ColorPrimaries] = kCMFormatDescriptionColorPrimaries_ITU_R_2020
       extensions[kCMFormatDescriptionExtension_TransferFunction] = kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ
       extensions[kCMFormatDescriptionExtension_YCbCrMatrix] = kCMFormatDescriptionYCbCrMatrix_ITU_R_2020
-      if range == "dv" { codec = kCMVideoCodecType_DolbyVisionHEVC }
     case "hlg":
       extensions[kCMFormatDescriptionExtension_ColorPrimaries] = kCMFormatDescriptionColorPrimaries_ITU_R_2020
       extensions[kCMFormatDescriptionExtension_TransferFunction] = kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG

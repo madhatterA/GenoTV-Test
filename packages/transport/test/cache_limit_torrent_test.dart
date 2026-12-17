@@ -103,6 +103,10 @@ void main() {
     final peak = await read(0, _total - 1);
     expect(peak, lessThanOrEqualTo(_limit + 8 * _mib));
     expect(peak, lessThan(_total), reason: 'eviction kept data off disk');
+    final maxQueuedDisk = int.parse(
+      source.nativeTorrentSession!.setting('max_queued_disk_bytes'),
+    );
+    expect(maxQueuedDisk, inInclusiveRange(8 * _mib, 16 * _mib));
     final file = cache
         .listSync(recursive: true)
         .whereType<File>()

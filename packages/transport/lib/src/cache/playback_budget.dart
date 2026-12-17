@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:core/core.dart' show MemoryPressureLevel;
@@ -7,6 +8,27 @@ import 'storage_policy.dart';
 const _mib = 1024 * 1024;
 const _margin = 32 * _mib;
 const _maxBytes = 0x7fffffffffffffff;
+
+/// Best-effort OS available RAM probe (`MemAvailable` from `/proc/meminfo` on
+/// Android/Linux). Returns `null` on platforms without `/proc/meminfo` or on
+/// read errors so callers fall back to `totalRam`/`rss`.
+int? readOsAvailableRamBytes() {
+  if (!Platform.isAndroid && !Platform.isLinux) return null;
+  try {
+    final file = File('/proc/meminfo');
+    if (!file.existsSync()) return null;
+    for (final line in file.readAsLinesSync()) {
+      if (line.startsWith('MemAvailable:')) {
+        final match = RegExp(r'(\d+)').firstMatch(line);
+        if (match != null) return int.parse(match.group(1)!) * 1024;
+        break;
+      }
+    }
+  } catch (_) {
+    return null;
+  }
+  return null;
+}
 
 int _remaining(int bytes, int used) => bytes <= used ? 0 : bytes - used;
 int _sum(int a, int b) => _maxBytes - a < b ? _maxBytes : a + b;

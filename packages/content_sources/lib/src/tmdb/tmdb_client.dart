@@ -1,17 +1,19 @@
 import 'dart:async';
-import 'dart:collection';
 
 import 'package:core/core.dart'
     show
         AppLogger,
+        BoundedRetryPolicy,
         JsonDiskCache,
         RequestCancelToken,
         RequestCancelledException,
+        ResilientHttpScheduler,
         builtInMetaRoute,
         cataloguePath,
         rebase;
 
 import '../content_source_failure.dart';
+import '../metadata_routes.dart';
 import '../provider_http.dart';
 import 'tmdb_records.dart';
 
@@ -26,8 +28,13 @@ class TmdbClient {
     this.disk,
     this.logger,
     DateTime Function() clock = DateTime.now,
+    ResilientHttpScheduler? scheduler,
+    BoundedRetryPolicy? retryPolicy,
   }) : baseUrl = baseUrl ?? Uri.parse(builtInMetaRoute),
-       _now = clock;
+       _now = clock,
+       _scheduler =
+           scheduler ??
+           ResilientHttpScheduler.metadata(policy: retryPolicy, now: clock);
 
   /// The user's Title API domain for TMDB, read on every request (phase 14).
   final Uri? Function()? domain;
@@ -40,23 +47,25 @@ class TmdbClient {
   final AppLogger? logger;
 
   final DateTime Function() _now;
+  final ResilientHttpScheduler _scheduler;
   final _refreshing = <String>{};
 
   /// Same URL (query and language included) already in flight: one request.
   final _inFlight = <String, _InFlightRequest>{};
 
-  /// Successful responses only, oldest first; errors are never stored.
+  /// Successful responses only, oldest first; errors and empty genres are
+  /// never stored. Expired entries are kept briefly for stale-while-revalidate
+  /// fallback on transient 503/network failures.
   final _cache =
       <String, ({DateTime at, Duration ttl, Map<String, dynamic> json})>{};
   static const _maxCached = 200;
-  static const _maxConcurrent = 6;
   static const _listTtl = Duration(minutes: 10);
   static const _detailTtl = Duration(minutes: 10);
+  static const _genresTtl = Duration(hours: 24);
+  static const _staleMemoryKeep = Duration(days: 7);
   static final _detailPath = RegExp(
     r'^/(movie|tv)/\d+|^/(genre|configuration)',
   );
-  int _active = 0;
-  final _waiting = Queue<Completer<void>>();
 
   final ProviderHttp http;
   final Future<Object?> Function(Uri)? fetchJson;
@@ -71,9 +80,21 @@ class TmdbClient {
   Future<List<TmdbTitle>> topRated({required bool isTv, int page = 1}) =>
       _titlesPage('/${isTv ? 'tv' : 'movie'}/top_rated', isTv, page);
 
+  /// Maximum outgoing query length sent to search backends (P15).
+  static const int maxSearchQueryLength = 100;
+
   /// "Inception" and " inception  " are one address for the cache and the relay.
-  static String _cleanQuery(String text) =>
-      text.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+  /// Long queries are normalized and safely clamped to [maxSearchQueryLength]
+  /// characters without splitting UTF-16 surrogate pairs.
+  static String normalizeSearchQuery(String text) {
+    final cleaned = text.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+    if (cleaned.length <= maxSearchQueryLength) return cleaned;
+    var end = maxSearchQueryLength;
+    if (end > 0 && (cleaned.codeUnitAt(end - 1) & 0xFC00) == 0xD800) {
+      end--;
+    }
+    return cleaned.substring(0, end).trimRight();
+  }
 
   static const int typeaheadSearchLimit = 12;
   static const int fullSearchLimit = 50;
@@ -95,10 +116,12 @@ class TmdbClient {
     int? limit,
     RequestCancelToken? cancel,
   }) async {
+    final normalized = normalizeSearchQuery(query);
+    if (normalized.isEmpty) return const [];
     final effectiveLimit =
         limit ?? (instant ? typeaheadSearchLimit : fullSearchLimit);
     final json = await _get('/api/search', {
-      'q': _cleanQuery(query),
+      'q': normalized,
       'mode': instant ? 'instant' : 'full',
       'type': type,
       'limit': '$effectiveLimit',
@@ -150,7 +173,7 @@ class TmdbClient {
   };
 
   final _tvCredits = <int, Map<String, dynamic>>{};
-  final _genres = <(bool, String), List<TmdbNamedId>>{};
+  final _genres = <(bool, String), ({DateTime at, List<TmdbNamedId> items})>{};
 
   String _activeLanguage() {
     final raw = locale?.call().trim();
@@ -159,15 +182,45 @@ class TmdbClient {
 
   Future<List<TmdbNamedId>> genres({required bool isTv}) async {
     final language = _activeLanguage();
-    var list = _genres[(isTv, language)];
-    if (list == null) {
-      final json = await _get(
-        '/genre/${isTv ? 'tv' : 'movie'}/list',
-        {},
-        language: language,
-      );
-      list = List<TmdbNamedId>.unmodifiable(_namedIds(json['genres']));
-      _genres[(isTv, language)] = list;
+    final cached = _genres[(isTv, language)];
+    List<TmdbNamedId> list;
+    if (cached != null &&
+        cached.items.isNotEmpty &&
+        _now().difference(cached.at) < _genresTtl) {
+      list = cached.items;
+    } else {
+      try {
+        final json = await _get(
+          '/genre/${isTv ? 'tv' : 'movie'}/list',
+          {},
+          language: language,
+        );
+        final parsed = List<TmdbNamedId>.unmodifiable(
+          _namedIds(json['genres']),
+        );
+        // Never cache an empty [] genres list (P08).
+        if (parsed.isNotEmpty) {
+          _genres[(isTv, language)] = (at: _now(), items: parsed);
+          list = parsed;
+        } else if (cached != null && cached.items.isNotEmpty) {
+          list = cached.items;
+        } else {
+          list = parsed;
+        }
+      } on Object catch (error, stack) {
+        if (cached != null &&
+            cached.items.isNotEmpty &&
+            isTransientMetadataError(error)) {
+          logger?.warn(
+            'tmdb genres failed, stale cache used: ${isTv ? 'tv' : 'movie'}',
+            error: error,
+            stack: stack,
+          );
+          list = cached.items;
+        } else {
+          rethrow;
+        }
+      }
     }
     if (!_isGenoMeta) return list;
     final unsupported = isTv
@@ -329,9 +382,10 @@ class TmdbClient {
     }
 
     final genoMeta = _isGenoMeta;
-    // GenoMeta's trending movie results omit countries. Use its indexed
-    // country query instead of opening up to 500 pages of title details.
-    final local = trending && !(genoMeta && !isTv && countryCode != null);
+    // GenoMeta's trending results omit or only sparsely cover countries. Use
+    // its indexed country query for both movies and TV instead of opening up to
+    // 500 pages of title details locally.
+    final local = trending && !(genoMeta && countryCode != null);
     final normalizedKeywordName = keywordName?.trim().toLowerCase();
     if (keywordName != null && normalizedKeywordName!.isEmpty) {
       throw ArgumentError.value(keywordName, 'keywordName');
@@ -359,7 +413,9 @@ class TmdbClient {
               'with_keywords': keywordIds.join(','),
             if (genoMeta && normalizedKeywordName != null)
               'keyword_name': normalizedKeywordName,
-            isTv ? 'with_origin_country' : 'with_production_country':
+            (isTv || !genoMeta)
+                    ? 'with_origin_country'
+                    : 'with_production_country':
                 ?countryCode,
             if (yearFrom != null) '$date.gte': '$yearFrom-01-01',
             if (yearTo != null) '$date.lte': '$yearTo-12-31',
@@ -835,9 +891,15 @@ class TmdbClient {
       }
     }
     final hit = _cache[key];
+    Map<String, dynamic>? staleMemory;
     if (hit != null) {
-      if (_now().difference(hit.at) < hit.ttl) return Future.value(hit.json);
-      _cache.remove(key);
+      final age = _now().difference(hit.at);
+      if (age < hit.ttl) return Future.value(hit.json);
+      if (age <= _staleMemoryKeep) {
+        staleMemory = hit.json;
+      } else {
+        _cache.remove(key);
+      }
     }
     final ages = disk == null || strictPerson ? null : _ages(path, query);
     var entry = _inFlight[key];
@@ -851,6 +913,7 @@ class TmdbClient {
             path,
             ages,
             legacyKeys,
+            staleMemory: staleMemory,
             cancel: upstreamCancel,
           ).whenComplete(() {
             if (identical(_inFlight[key], created)) {
@@ -896,23 +959,45 @@ class TmdbClient {
   }
 
   /// Order after memory: disk fresh, disk stale (refreshed behind), network;
-  /// a network failure falls back to a stale copy still inside `keep`.
+  /// a transient network failure (e.g. HTTP 503) falls back to a stale memory
+  /// or disk copy still inside `keep`.
   Future<Map<String, dynamic>> _load(
     Uri uri,
     String key,
     String path,
     ({Duration fresh, Duration keep})? ages,
     List<String> legacyKeys, {
+    Map<String, dynamic>? staleMemory,
     RequestCancelToken? cancel,
   }) async {
-    if (ages == null) return _fetch(uri, key, path, cancel: cancel);
+    if (ages == null) {
+      try {
+        return await _fetch(uri, key, path, cancel: cancel);
+      } on RequestCancelledException {
+        rethrow;
+      } on Object catch (error, stack) {
+        if (staleMemory != null && isTransientMetadataError(error)) {
+          logger?.warn(
+            'tmdb network failed, stale memory copy used: $path',
+            error: error,
+            stack: stack,
+          );
+          return staleMemory;
+        }
+        rethrow;
+      }
+    }
     var saved = await disk!.read(key);
     for (final oldKey in legacyKeys) {
       if (saved != null) break;
       saved = await disk!.read(oldKey);
     }
     final json = saved?.json;
-    if (saved != null && json is Map) {
+    final usableSaved =
+        saved != null &&
+        json is Map &&
+        !_isEmptyGenrePayload(path, json);
+    if (usableSaved) {
       final age = _now().difference(saved.savedAt);
       if (age <= ages.keep) {
         final answer = json.map((k, v) => MapEntry('$k', v));
@@ -950,7 +1035,7 @@ class TmdbClient {
     } on RequestCancelledException {
       rethrow;
     } on Object catch (error, stack) {
-      if (json is Map && _now().difference(saved!.savedAt) <= ages.keep) {
+      if (usableSaved && _now().difference(saved.savedAt) <= ages.keep) {
         logger?.warn(
           'tmdb network failed, saved copy used: $path',
           error: error,
@@ -958,8 +1043,22 @@ class TmdbClient {
         );
         return json.map((k, v) => MapEntry('$k', v));
       }
+      if (staleMemory != null && isTransientMetadataError(error)) {
+        logger?.warn(
+          'tmdb network failed, stale memory copy used: $path',
+          error: error,
+          stack: stack,
+        );
+        return staleMemory;
+      }
       rethrow;
     }
+  }
+
+  static bool _isEmptyGenrePayload(String path, Map json) {
+    if (!path.startsWith('/genre/')) return false;
+    final list = json['genres'];
+    return list is! List || list.isEmpty;
   }
 
   Future<Map<String, dynamic>> _fetchAndSave(
@@ -969,17 +1068,21 @@ class TmdbClient {
     RequestCancelToken? cancel,
   }) async {
     final result = await _fetch(uri, key, path, cancel: cancel);
-    await disk!.write(key, result);
+    if (!_isEmptyGenrePayload(path, result)) {
+      await disk!.write(key, result);
+    }
     return result;
   }
 
   void _remember(String key, String path, Map<String, dynamic> json) {
+    if (_isEmptyGenrePayload(path, json)) return;
+    final ttl = path.startsWith('/genre/')
+        ? _genresTtl
+        : _detailPath.hasMatch(path)
+        ? _detailTtl
+        : _listTtl;
     _cache.remove(key);
-    _cache[key] = (
-      at: _now(),
-      ttl: _detailPath.hasMatch(path) ? _detailTtl : _listTtl,
-      json: json,
-    );
+    _cache[key] = (at: _now(), ttl: ttl, json: json);
     if (_cache.length > _maxCached) _cache.remove(_cache.keys.first);
   }
 
@@ -992,50 +1095,40 @@ class TmdbClient {
     if (cancel?.isCancelled == true) {
       throw const RequestCancelledException();
     }
-    if (_active >= _maxConcurrent) {
-      final turn = Completer<void>();
-      _waiting.add(turn);
-      final unregister = cancel?.onCancel(() {
-        if (!turn.isCompleted && _waiting.remove(turn)) {
-          turn.completeError(const RequestCancelledException());
-        }
-      });
-      try {
-        await turn.future; // the finishing request hands its slot over
-      } finally {
-        unregister?.call();
-      }
-      if (cancel?.isCancelled == true) {
-        if (_waiting.isNotEmpty) {
-          _waiting.removeFirst().complete();
-        } else {
-          _active--;
-        }
-        throw const RequestCancelledException();
-      }
-    } else {
-      _active++;
+    final guard = MetadataRetryGuard();
+    final json = await runZoned<Future<Object?>>(
+      () => _scheduler.run<Object?>(
+        host: uri.authority,
+        cancel: cancel,
+        isRetryable: (error) =>
+            !guard.handledByRoute && isTransientMetadataError(error),
+        retryAfterOf: metadataRetryAfter,
+        task: (attemptCancel) async {
+          if (fetchJson != null) {
+            return fetchJson!(uri);
+          }
+          if (cancel == null) {
+            return http.getJson(uri);
+          }
+          return http.getJsonWithCancel(
+            uri,
+            cancel: attemptCancel,
+            retryOnNetworkError: false,
+          );
+        },
+      ),
+      zoneValues: <Object, Object?>{
+        metadataRetryGuardZoneKey: guard,
+        providerHttpNoInternalRetryZoneKey: true,
+      },
+    );
+    if (cancel?.isCancelled == true) {
+      throw const RequestCancelledException();
     }
-    try {
-      final json =
-          await (fetchJson?.call(uri) ??
-              (cancel == null
-                  ? http.getJson(uri)
-                  : http.getJsonWithCancel(uri, cancel: cancel)));
-      if (cancel?.isCancelled == true) {
-        throw const RequestCancelledException();
-      }
-      if (json is! Map) throw const ContentSourceFailure.invalidResponse();
-      final result = json.map((k, v) => MapEntry('$k', v));
-      if (!key.startsWith('person-v1:')) _remember(key, path, result);
-      return result;
-    } finally {
-      if (_waiting.isNotEmpty) {
-        _waiting.removeFirst().complete();
-      } else {
-        _active--;
-      }
-    }
+    if (json is! Map) throw const ContentSourceFailure.invalidResponse();
+    final result = json.map((k, v) => MapEntry('$k', v));
+    if (!key.startsWith('person-v1:')) _remember(key, path, result);
+    return result;
   }
 }
 

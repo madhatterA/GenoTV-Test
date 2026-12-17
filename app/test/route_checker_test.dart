@@ -166,7 +166,7 @@ void main() {
   });
 
   test(
-    'a route in use failing twice in a row starts a run; once does not',
+    'a route in use failing N=3 times in a row opens the circuit and starts a run; fewer does not',
     () async {
       var runs = 0;
       final c = checker(() {
@@ -177,9 +177,14 @@ void main() {
       c.routeFailed(metaTarget, 'a');
       await Future<void>.delayed(const Duration(milliseconds: 50));
       expect(runs, 0);
-      expect(c.table.routesFor(metaTarget), ['b', 'a']);
+      expect(c.table.routesFor(metaTarget), ['a', 'b']);
       c.routeFailed(metaTarget, 'a');
       await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(runs, 0);
+      expect(c.table.routesFor(metaTarget), ['a', 'b']);
+      c.routeFailed(metaTarget, 'a');
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(c.table.routesFor(metaTarget), ['b', 'a']);
       expect(runs, 1);
     },
   );

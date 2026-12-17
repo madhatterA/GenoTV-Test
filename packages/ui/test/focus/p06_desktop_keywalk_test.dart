@@ -184,13 +184,14 @@ void main() {
     _expectKey(w, '0 entry', 'hero-focus-play');
     await _press(tester, LogicalKeyboardKey.arrowRight);
     _expectKey(w, '1 Right to Details', 'hero-focus-details');
+    final firstSlide = model.hero;
     await _press(tester, LogicalKeyboardKey.arrowRight);
     _expectKey(
       w,
-      '2 Right stays (desktop: no slide change)',
-      'hero-focus-details',
+      '2 Right advances to slide 2, focus on Play (N17)',
+      'hero-focus-play',
     );
-    expect(model.hero, model.heroItems.first, reason: 'no slide change');
+    expect(model.hero, isNot(firstSlide), reason: 'slide 2 is showing');
     await _press(tester, LogicalKeyboardKey.arrowDown);
     _expectKey(w, '3 Down', 'row-0-item-0');
     await _press(tester, LogicalKeyboardKey.arrowRight, times: 2);
@@ -260,7 +261,7 @@ void main() {
     await _press(tester, LogicalKeyboardKey.arrowLeft, times: index);
     _expectKey(w, '17 Left to the first item', 'row-1-item-0');
     await _press(tester, LogicalKeyboardKey.arrowLeft);
-    _expectKey(w, '17 Left stays', 'row-1-item-0');
+    _expectKey(w, '17 Left opens the menu panel (N14)', 'menu-item-home');
   });
 
   testWidgets('Movies grid walk', (tester) async {
@@ -438,7 +439,7 @@ void main() {
     await _press(tester, LogicalKeyboardKey.arrowDown);
     _expectKey(w, '4 Down along the episodes', 'episode-1');
     await _press(tester, LogicalKeyboardKey.arrowUp, times: 2);
-    _expectKey(w, '5 Up back to the chips', 'season-chip-3');
+    _expectKey(w, '5 Up back to the selected chip', 'season-chip-1');
     await _press(tester, LogicalKeyboardKey.arrowUp);
     _expectKey(w, '6 Up to Play', 'detail-play-action');
     await _press(tester, LogicalKeyboardKey.arrowUp);
@@ -532,7 +533,15 @@ void main() {
       'abc',
     );
     await _press(tester, LogicalKeyboardKey.arrowDown);
+    expect(_focusedKey(), startsWith('title-kind-'));
+    await _press(tester, LogicalKeyboardKey.arrowDown);
+    expect(_focusedKey(), startsWith('filter-chip-'));
+    await _press(tester, LogicalKeyboardKey.arrowDown);
     _expectKey(w, '3 Down to the first result', 'grid-item-0');
+    await _press(tester, LogicalKeyboardKey.arrowUp);
+    expect(_focusedKey(), startsWith('filter-chip-'));
+    await _press(tester, LogicalKeyboardKey.arrowUp);
+    expect(_focusedKey(), startsWith('title-kind-'));
     await _press(tester, LogicalKeyboardKey.arrowUp);
     _expectKey(w, '4 Up back to the field', 'search-field');
     _expectClickCursors(tester);

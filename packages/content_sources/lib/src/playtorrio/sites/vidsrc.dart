@@ -21,6 +21,25 @@ class VidSrcScraper extends StreamScraper {
     'Accept': 'application/json',
   };
 
+  static const _requestTimeout = Duration(seconds: 4);
+
+  /// Safely decodes a JSON object response, returning null for HTML error
+  /// pages or malformed bodies instead of throwing [FormatException].
+  static Map<String, dynamic>? tryDecodeJsonObject(String body) {
+    final trimmed = body.trimLeft();
+    if (trimmed.isEmpty || !trimmed.startsWith('{')) return null;
+    try {
+      final decoded = jsonDecode(trimmed);
+      if (decoded is Map<String, dynamic>) return decoded;
+      if (decoded is Map) {
+        return decoded.map((k, v) => MapEntry('$k', v));
+      }
+      return null;
+    } on FormatException {
+      return null;
+    }
+  }
+
   @override
   Future<List<StreamSource>> scrape({
     required String type,
@@ -50,12 +69,12 @@ class VidSrcScraper extends StreamScraper {
       }
 
       final uri = Uri.parse('$_apiBase/api.php').replace(queryParameters: params);
-      final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 8));
+      final response = await http.get(uri, headers: _headers).timeout(_requestTimeout);
 
       if (response.statusCode == 200) {
-        final json = jsonDecode(response.body);
-        if (json['status_code']?.toString() == '200' && json['data'] != null) {
-          final rawStreamUrls = json['data']['stream_urls'];
+        final json = tryDecodeJsonObject(response.body);
+        if (json != null && json['status_code']?.toString() == '200' && json['data'] is Map) {
+          final rawStreamUrls = (json['data'] as Map)['stream_urls'];
           if (rawStreamUrls is List) {
             for (int i = 0; i < rawStreamUrls.length; i++) {
               final url = rawStreamUrls[i].toString().trim();
@@ -87,7 +106,7 @@ class VidSrcScraper extends StreamScraper {
         final embedRes = await http.get(Uri.parse(embedUrl), headers: {
           'User-Agent': _ua,
           'Referer': 'https://vidsrc.me/',
-        }).timeout(const Duration(seconds: 8));
+        }).timeout(_requestTimeout);
 
         if (embedRes.statusCode == 200) {
           final html = embedRes.body;

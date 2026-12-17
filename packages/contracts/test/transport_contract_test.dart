@@ -63,13 +63,24 @@ void main() {
         const TransportFailure.httpUnreachable(cause: 'x').code,
         const TransportFailure.rangeUnsatisfiable().code,
         const TransportFailure.torrentNoMetadata().code,
+        const TransportFailure.torrentUdpBlocked().code,
         const TransportFailure.torrentNoPeers().code,
         const TransportFailure.torrentStalled().code,
         const TransportFailure.torrentFileError(cause: 'x').code,
         const TransportFailure.torrentFileNotFound().code,
         const TransportFailure.engineUnavailable(cause: 'x').code,
+        const TransportFailure.diskInsufficient(cause: 'x').code,
+        const TransportFailure.memoryInsufficient(cause: 'x').code,
       };
-      expect(codes, hasLength(10));
+      expect(codes, hasLength(13));
+      expect(
+        const TransportFailure.memoryInsufficient(cause: 'ram').code,
+        'transport.memory.insufficient',
+      );
+      expect(
+        const TransportFailure.diskInsufficient(cause: 'disk').code,
+        'transport.disk.insufficient_space',
+      );
     });
   });
 

@@ -1,25 +1,45 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../platform/adaptive_behavior.dart';
 import '../theme/rivulet_tokens.dart';
 import 'glass_surface.dart';
 
 /// Phone picker route (DESIGN_SPEC §5.2 and §8.6).
-Future<T?> showAppSheet<T>(BuildContext context, WidgetBuilder builder) {
+Future<T?> showAppSheet<T>(BuildContext context, WidgetBuilder builder) async {
   final reduceMotion = MediaQuery.disableAnimationsOf(context);
-  return Navigator.of(context, rootNavigator: true).push<T>(
+  final profile = AdaptiveBehavior.of(context);
+  final inputModeNotifier = AdaptiveBehavior.inputModeNotifierOf(context);
+  final opener = FocusManager.instance.primaryFocus;
+  final result = await Navigator.of(context, rootNavigator: true).push<T>(
     _AppSheetRoute<T>(
       builder: builder,
       themes: InheritedTheme.capture(
         from: context,
         to: Navigator.of(context, rootNavigator: true).context,
       ),
-      capabilities: AdaptiveBehavior.capabilitiesOf(context),
+      capabilities: profile.capabilities,
+      initialInputMode: profile.inputMode,
+      inputModeNotifier: inputModeNotifier,
       reduceMotion: reduceMotion,
       label: MaterialLocalizations.of(context).modalBarrierDismissLabel,
       scrim: RivuletTokens.of(context).colors.scrimMenu,
     ),
   );
+  _restoreSheetOpenerFocus(opener);
+  return result;
+}
+
+void _restoreSheetOpenerFocus(FocusNode? opener) {
+  if (opener == null) return;
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    final ctx = opener.context;
+    if (ctx == null || !ctx.mounted || !opener.canRequestFocus) return;
+    final route = ModalRoute.of(ctx);
+    if (route != null && !route.isCurrent) return;
+    opener.requestFocus();
+  });
+  WidgetsBinding.instance.scheduleFrame();
 }
 
 class _AppSheetRoute<T> extends PopupRoute<T> {
@@ -27,6 +47,8 @@ class _AppSheetRoute<T> extends PopupRoute<T> {
     required this.builder,
     required this.themes,
     required this.capabilities,
+    required this.initialInputMode,
+    required this.inputModeNotifier,
     required this.reduceMotion,
     required this.label,
     required this.scrim,
@@ -35,6 +57,8 @@ class _AppSheetRoute<T> extends PopupRoute<T> {
   final WidgetBuilder builder;
   final CapturedThemes themes;
   final PlatformCapabilities capabilities;
+  final InputMode initialInputMode;
+  final ValueNotifier<InputMode>? inputModeNotifier;
   final bool reduceMotion;
   final String label;
   final Color scrim;
@@ -57,7 +81,28 @@ class _AppSheetRoute<T> extends PopupRoute<T> {
   ) => themes.wrap(
     AdaptiveBehavior(
       capabilities: capabilities,
-      child: Builder(builder: (context) => AppSheet(child: builder(context))),
+      initialInputMode: initialInputMode,
+      inputModeNotifier: inputModeNotifier,
+      child: Shortcuts(
+        shortcuts: const {
+          SingleActivator(LogicalKeyboardKey.escape): DismissIntent(),
+          SingleActivator(LogicalKeyboardKey.goBack): DismissIntent(),
+          SingleActivator(LogicalKeyboardKey.gameButtonB): DismissIntent(),
+        },
+        child: Actions(
+          actions: {
+            DismissIntent: CallbackAction<DismissIntent>(
+              onInvoke: (_) => Navigator.of(context).pop(),
+            ),
+          },
+          child: _SheetFocusScope(
+            onDismiss: () => Navigator.of(context).maybePop(),
+            child: Builder(
+              builder: (sheetContext) => AppSheet(child: builder(sheetContext)),
+            ),
+          ),
+        ),
+      ),
     ),
   );
 
@@ -78,6 +123,78 @@ class _AppSheetRoute<T> extends PopupRoute<T> {
       child: faded,
     );
   }
+}
+
+class _SheetFocusScope extends StatefulWidget {
+  const _SheetFocusScope({required this.onDismiss, required this.child});
+  final VoidCallback onDismiss;
+  final Widget child;
+
+  @override
+  State<_SheetFocusScope> createState() => _SheetFocusScopeState();
+}
+
+class _SheetFocusScopeState extends State<_SheetFocusScope> {
+  final _node = FocusScopeNode(
+    traversalEdgeBehavior: TraversalEdgeBehavior.closedLoop,
+    directionalTraversalEdgeBehavior: TraversalEdgeBehavior.closedLoop,
+  );
+
+  @override
+  void dispose() {
+    _node.dispose();
+    super.dispose();
+  }
+
+  bool _isEditingText(FocusNode? primary) {
+    final ctx = primary?.context;
+    if (ctx == null) return false;
+    return ctx.widget is EditableText ||
+        ctx.findAncestorWidgetOfExactType<EditableText>() != null;
+  }
+
+  KeyEventResult _onKeyEvent(FocusNode node, KeyEvent event) {
+    final primary = FocusManager.instance.primaryFocus;
+    final editingText = _isEditingText(primary);
+    if (event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.backspace) {
+      if (editingText) return KeyEventResult.ignored;
+      widget.onDismiss();
+      return KeyEventResult.handled;
+    }
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final direction = switch (event.logicalKey) {
+      LogicalKeyboardKey.arrowUp => TraversalDirection.up,
+      LogicalKeyboardKey.arrowDown => TraversalDirection.down,
+      LogicalKeyboardKey.arrowLeft => TraversalDirection.left,
+      LogicalKeyboardKey.arrowRight => TraversalDirection.right,
+      _ => null,
+    };
+    if (direction == null) return KeyEventResult.ignored;
+    if (editingText &&
+        (direction == TraversalDirection.left ||
+            direction == TraversalDirection.right)) {
+      return KeyEventResult.ignored;
+    }
+    if (primary != null &&
+        primary != _node &&
+        _node.descendants.contains(primary)) {
+      primary.focusInDirection(direction);
+    } else {
+      _node.nextFocus();
+    }
+    return KeyEventResult.handled;
+  }
+
+  @override
+  Widget build(BuildContext context) => FocusScope(
+    node: _node,
+    autofocus: true,
+    onKeyEvent: _onKeyEvent,
+    child: widget.child,
+  );
 }
 
 class AppSheet extends StatefulWidget {

@@ -554,7 +554,17 @@ void main() {
       final dismissButton = tester.widget<AppButton>(
         find.byKey(const ValueKey<String>('player-error-dismiss')),
       );
-      expect(dismissButton.onActivate, isNull);
+      // P06: Dismiss stays focusable/enabled during the 300 ms guard; activation
+      // itself is blocked inside the callback until 300 ms elapses.
+      expect(dismissButton.onActivate, isNotNull);
+      await tester.tap(
+        find.byKey(const ValueKey<String>('player-error-dismiss')),
+      );
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey<String>('player-error-overlay')),
+        findsOneWidget,
+      );
 
       await tester.pump(const Duration(milliseconds: 300));
       final retryButton = tester.widget<AppButton>(

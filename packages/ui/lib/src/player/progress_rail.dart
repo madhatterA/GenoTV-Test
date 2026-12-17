@@ -99,6 +99,8 @@ class ProgressRail extends StatefulWidget {
     this.isSkeleton = false,
     this.focusEmphasis = false,
     this.isWheelScrubbing = false,
+    this.isExternalScrubbing = false,
+    this.previewPosition,
     this.thumbnail,
     this.onScrubStart,
     this.onScrubUpdate,
@@ -136,6 +138,14 @@ class ProgressRail extends StatefulWidget {
   /// orbiting wheel indicator beside the readout.
   /// Source: `layoutWheelIndicator`, `PlayerProgressBarView.swift:753-793`.
   final bool isWheelScrubbing;
+
+  /// True while keyboard, D-pad, shuttle, or Siri touch swipe is actively
+  /// scrubbing to [previewPosition] so the timecode readout + thumbnail card
+  /// render and the live playhead stays visible as the ghost bar.
+  final bool isExternalScrubbing;
+
+  /// External preview target time during remote/keyboard/swipe scrubbing.
+  final Duration? previewPosition;
 
   /// The last decoded BIF frame for the current scrub position, or `null`
   /// before the first one has arrived — retained by the caller across
@@ -234,8 +244,16 @@ class _ProgressRailState extends State<ProgressRail> {
   Widget build(BuildContext context) {
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final duration = widget.duration;
-    final displayTime = _isScrubbing ? _scrubTime! : widget.position;
-    final overlayTime = _scrubTime ?? _hoverTime;
+    final externalScrub =
+        widget.isExternalScrubbing && widget.previewPosition != null;
+    final activeScrub = _isScrubbing || externalScrub;
+    final displayTime = _isScrubbing
+        ? _scrubTime!
+        : externalScrub
+        ? widget.previewPosition!
+        : (widget.previewPosition ?? widget.position);
+    final overlayTime =
+        _scrubTime ?? (externalScrub ? widget.previewPosition : null) ?? _hoverTime;
     final overlayProgress = overlayTime != null && duration > Duration.zero
         ? (overlayTime.inMicroseconds / duration.inMicroseconds).clamp(0.0, 1.0)
         : 0.0;
@@ -249,11 +267,11 @@ class _ProgressRailState extends State<ProgressRail> {
           )
         : 0.0;
 
-    final scrubEmphasis = _isScrubbing || widget.focusEmphasis;
+    final scrubEmphasis = activeScrub || widget.focusEmphasis;
     final pausedAtRest =
-        widget.isPaused && !_isScrubbing && !widget.focusEmphasis;
+        widget.isPaused && !activeScrub && !widget.focusEmphasis;
     final trackHeight = widget.playerChrome
-        ? 5.0
+        ? (scrubEmphasis ? 7.0 : 5.0)
         : scrubEmphasis
         ? _Metrics.scrubTrackHeight
         : _Metrics.trackHeight;
@@ -312,7 +330,7 @@ class _ProgressRailState extends State<ProgressRail> {
                               progress: progress,
                               currentProgress: currentProgress,
                               trackHeight: trackHeight,
-                              isScrubbing: _isScrubbing,
+                              isScrubbing: activeScrub,
                               scrubEmphasis: scrubEmphasis,
                               pausedAtRest: pausedAtRest,
                               isSkeleton: widget.isSkeleton,
@@ -337,7 +355,7 @@ class _ProgressRailState extends State<ProgressRail> {
                     displayTime: displayTime,
                     duration: duration,
                     isSkeleton: widget.isSkeleton,
-                    isScrubbing: _isScrubbing,
+                    isScrubbing: activeScrub,
                     now: widget.now ?? DateTime.now,
                     showEndsAt: !widget.playerChrome,
                     elapsedUnderPlayhead: widget.elapsedUnderPlayhead,
@@ -866,7 +884,7 @@ class _ProgressRailPainter extends CustomPainter {
     // Handle: plain circle, siblings of the (clipped) track so its shadow
     // and ring aren't clipped by the track's own rounded rect.
     final handleDiameter = playerChrome
-        ? 16.0
+        ? (scrubEmphasis ? 22.0 : 16.0)
         : scrubEmphasis
         ? _Metrics.handleEmphasis
         : (pausedAtRest ? _Metrics.handlePausedRest : _Metrics.handleRest);
@@ -874,7 +892,7 @@ class _ProgressRailPainter extends CustomPainter {
     final handleCenter = Offset(handleX, centerY);
 
     final ringAlpha = playerChrome
-        ? 0.0
+        ? (scrubEmphasis ? 0.35 : 0.0)
         : scrubEmphasis
         ? 0.35
         : (pausedAtRest ? 0.0 : 0.14);

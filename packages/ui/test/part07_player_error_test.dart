@@ -1,11 +1,11 @@
 import 'package:contracts/contracts.dart';
 import 'package:contracts/fakes.dart';
+import 'package:core/core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ui/ui.dart';
 
-import 'support/fixture_artwork.dart';
 import 'support/surface_size.dart';
 
 Widget _host(Widget child) => MaterialApp(
@@ -95,6 +95,74 @@ void main() {
       expect(find.byKey(_another), findsNothing);
       await controller.dispose();
     });
+
+    testWidgets(
+      'N02: Escape on PlayerErrorOverlay exits player after 300ms instead of dumping to dead rail',
+      (tester) async {
+        var exits = 0;
+        final controller = await pumpError(tester, onExit: () => exits++);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(exits, 1);
+        await controller.dispose();
+      },
+    );
+
+    testWidgets(
+      'N08: StreamOpeningHost excludes hidden PlayerScreen from focus while !ready and focuses Retry on failure',
+      (tester) async {
+        await setLogicalSize(tester, const Size(1280, 720));
+        final controller = FakePlaybackController();
+        addTearDown(controller.dispose);
+        AppFailure? failure;
+        late StateSetter update;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: const [AppStrings.delegate],
+            theme: AppTheme.dark(tv: false),
+            home: StatefulBuilder(
+              builder: (context, setState) {
+                update = setState;
+                return StreamOpeningHost(
+                  ready: false,
+                  screen: StreamOpeningScreen(
+                    title: 'Opening Movie',
+                    artwork: null,
+                    kind: MediaKind.movie,
+                    status: const StreamOpeningStatus(label: 'Connecting…'),
+                    failure: failure,
+                    onRetry: () {},
+                    onBack: () {},
+                  ),
+                  player: PlayerScreen(
+                    controller: controller,
+                    videoSurface: _Surface(),
+                    setSystemUiMode: (_) async {},
+                  ),
+                );
+              },
+            ),
+          ),
+        );
+        await tester.pump();
+        // Hidden PlayerScreen must NOT hold focus while !ready.
+        expect(
+          FocusManager.instance.primaryFocus?.debugLabel,
+          isNot('player-surface'),
+        );
+
+        // Transition to opening timeout failure -> Retry button immediately receives focus.
+        update(
+          () => failure = const TransportFailure.httpUnreachable(
+            cause: 'no progress for 30 s: timed out',
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+        expect(FocusManager.instance.primaryFocus?.debugLabel, 'error-action');
+      },
+    );
   });
 
   group('Up next overlay', () {

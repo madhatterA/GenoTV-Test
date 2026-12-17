@@ -138,10 +138,15 @@ void main() {
 
         // Back priority last resort: nothing to pop, so the app is asked to exit.
         await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
         if (compact) {
           await tester.binding.handlePopRoute(); // a page chosen in the menu: Back reopens the menu
           await tester.binding.handlePopRoute(); // closes the menu
           await tester.binding.handlePopRoute(); // non-Home Back goes Home
+          await tester.pumpAndSettle();
+        } else {
+          await tester.binding.handlePopRoute(); // scrolled Home -> returns to Hero; next Back prompts exit
+          await tester.pumpAndSettle();
         }
         await tester.binding.handlePopRoute();
         await tester.pump(const Duration(seconds: 3)); // the exit toast ends

@@ -5,9 +5,11 @@ import '../platform/app_haptics.dart';
 import 'package:contracts/contracts.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollCacheExtent;
-import 'package:flutter/services.dart' show KeyDownEvent, LogicalKeyboardKey;
+import 'package:flutter/services.dart'
+    show KeyDownEvent, KeyUpEvent, LogicalKeyboardKey;
 
 import '../focus/focus_memory.dart';
+import '../focus/focusable_action.dart';
 import '../focus/focusable_card.dart';
 import '../focus/row_focus_policy.dart';
 import '../l10n/app_text.dart';
@@ -105,6 +107,8 @@ class _MediaShelfState extends State<MediaShelf> {
   );
   final ScrollController _scroll = ScrollController();
   int? _paginatedAtCount;
+  RowMetrics? _metrics;
+  String? _pendingFocusId;
 
   String get _surfaceId => widget.surfaceId ?? widget.title;
 
@@ -120,6 +124,10 @@ class _MediaShelfState extends State<MediaShelf> {
         if (!stillPresent) node.dispose();
         return !stillPresent;
       });
+      if (_pendingFocusId != null &&
+          !_items.any((item) => item.id == _pendingFocusId)) {
+        _pendingFocusId = null;
+      }
     });
   }
 
@@ -144,8 +152,8 @@ class _MediaShelfState extends State<MediaShelf> {
   @override
   Widget build(BuildContext context) {
     final tokens = RivuletTokens.of(context);
-    final tv = AdaptiveBehavior.formFactorOf(context) == FormFactor.tv;
     final metrics = RowMetrics.of(context, continueRow: widget.isContinueRow);
+    _metrics = metrics;
     // An empty title means the caller renders its own heading above the
     // shelf (search's grouped results, which need the heading excluded
     // from focus traversal in a way this row's own title never is) —
@@ -153,12 +161,13 @@ class _MediaShelfState extends State<MediaShelf> {
     final showHeader = widget.title.isNotEmpty;
     final header = showHeader ? rowHeaderHeight(context) : 0.0;
     return Focus(
-      // Only a shelf that grabs focus on mount is a focus stop itself.
-      canRequestFocus: widget.autofocus,
-      autofocus: widget.autofocus,
+      canRequestFocus: false,
       onKeyEvent: _onKeyEvent,
       onFocusChange: (focused) {
-        if (focused && tv) FocusableCard.revealSection(context);
+        if (focused &&
+            focusRingVisibleFor(AdaptiveBehavior.of(context).inputMode)) {
+          FocusableCard.revealSection(context);
+        }
       },
       child: SizedBox(
         height: (showHeader ? header + RivuletSpacing.s12 : 0) + metrics.height,
@@ -250,6 +259,7 @@ class _MediaShelfState extends State<MediaShelf> {
             itemId: item.id,
             memory: widget.memory,
             focusNode: _focusNodeFor(item.id),
+            autofocus: widget.autofocus && index == 0,
             revealAncestors:
                 !(AdaptiveBehavior.formFactorOf(context) == FormFactor.tv),
             focusKey: widget.keyPrefix == null
@@ -313,8 +323,9 @@ class _MediaShelfState extends State<MediaShelf> {
   }
 
   KeyEventResult _onKeyEvent(FocusNode node, KeyEvent event) {
-    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    if (event is KeyUpEvent) return KeyEventResult.ignored;
     if (event.logicalKey == LogicalKeyboardKey.mediaPlayPause) {
+      if (event is! KeyDownEvent) return KeyEventResult.ignored;
       final id = _policy.selectedId;
       final item = id == null
           ? null
@@ -325,15 +336,47 @@ class _MediaShelfState extends State<MediaShelf> {
     }
     // TV directional movement steps exactly one item pitch at a time
     // (phase step 1) via `RowFocusPolicy.moveFocus` rather than any
-    // geometric scroll math.
-    final forward = event.logicalKey == LogicalKeyboardKey.arrowRight;
-    final backward = event.logicalKey == LogicalKeyboardKey.arrowLeft;
+    // geometric scroll math; handle KeyRepeatEvent for hold-to-scroll.
+    final rtl = Directionality.of(context) == TextDirection.rtl;
+    final forward =
+        event.logicalKey ==
+        (rtl ? LogicalKeyboardKey.arrowLeft : LogicalKeyboardKey.arrowRight);
+    final backward =
+        event.logicalKey ==
+        (rtl ? LogicalKeyboardKey.arrowRight : LogicalKeyboardKey.arrowLeft);
     if (!forward && !backward) return KeyEventResult.ignored;
     if (!_policy.moveFocus(forward)) return KeyEventResult.ignored;
     final nextId = _policy.selectedId;
     if (nextId == null) return KeyEventResult.ignored;
-    _focusNodeFor(nextId).requestFocus();
+    final nextNode = _focusNodeFor(nextId);
+    if (nextNode.context != null && nextNode.canRequestFocus) {
+      _pendingFocusId = null;
+      nextNode.requestFocus();
+    } else {
+      _pendingFocusId = nextId;
+      _scrollToAndFocus(nextId);
+    }
     return KeyEventResult.handled;
+  }
+
+  void _scrollToAndFocus(String id) {
+    final metrics = _metrics;
+    if (metrics == null || !_scroll.hasClients) return;
+    final index = _items.indexWhere((i) => i.id == id);
+    if (index < 0) return;
+    final target = (index * metrics.pitch).clamp(
+      0.0,
+      _scroll.position.maxScrollExtent,
+    );
+    _scroll.jumpTo(target);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _pendingFocusId != id) return;
+      _pendingFocusId = null;
+      final node = _focusNodeFor(id);
+      if (node.context != null && node.canRequestFocus) {
+        node.requestFocus();
+      }
+    });
   }
 
   Future<void> _openContextMenu(

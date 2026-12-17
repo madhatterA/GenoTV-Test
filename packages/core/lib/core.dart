@@ -26,6 +26,7 @@ export 'src/net/cancel_token.dart';
 export 'src/net/geno_routes.dart';
 export 'src/net/network_policy.dart';
 export 'src/net/domain_override.dart';
+export 'src/net/resilient_http.dart';
 export 'src/net/route_check.dart';
 export 'src/net/route_table.dart';
 export 'src/process/memory_pressure.dart';

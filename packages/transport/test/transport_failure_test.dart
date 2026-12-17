@@ -4,19 +4,27 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:transport/transport.dart';
 
 void main() {
-  test('all nine TransportFailure codes are constructible and stable', () {
+  test('all TransportFailure codes are constructible and stable', () {
     final failures = <TransportFailure>[
       const TransportFailure.httpNoRangeSupport(cause: 'test'),
       const TransportFailure.httpValidatorChanged(cause: 'test'),
       const TransportFailure.httpUnreachable(cause: 'test'),
       const TransportFailure.rangeUnsatisfiable(cause: 'test'),
       const TransportFailure.torrentNoMetadata(cause: 'test'),
+      const TransportFailure.torrentUdpBlocked(cause: 'test'),
       const TransportFailure.torrentNoPeers(cause: 'test'),
       const TransportFailure.torrentStalled(cause: 'test'),
+      const TransportFailure.torrentFileError(cause: 'test'),
       const TransportFailure.torrentFileNotFound(cause: 'test'),
       const TransportFailure.engineUnavailable(cause: 'test'),
+      const TransportFailure.diskInsufficient(cause: 'test'),
+      const TransportFailure.memoryInsufficient(cause: 'test'),
     ];
-    expect(failures.map((failure) => failure.code).toSet(), hasLength(9));
+    expect(failures.map((failure) => failure.code).toSet(), hasLength(13));
+    expect(
+      const TransportFailure.memoryInsufficient(cause: 'test').code,
+      'transport.memory.insufficient',
+    );
   });
 
   test(

@@ -134,6 +134,9 @@ class PlayerPanelHost extends StatefulWidget {
     this.fitContent = false,
     this.alignToOpenerStart = false,
     this.title,
+    this.formFactor,
+    this.onBackHandled,
+    this.onDismissing,
     super.key,
   });
 
@@ -161,6 +164,16 @@ class PlayerPanelHost extends StatefulWidget {
   final bool fitContent;
   final bool alignToOpenerStart;
   final String? title;
+  final FormFactor? formFactor;
+
+  /// Fired synchronously when a Back/Escape key inside the panel is consumed
+  /// (either by a nested sub-panel or by starting panel dismissal) so the host
+  /// can arm its anti-cascade Back debounce immediately.
+  final VoidCallback? onBackHandled;
+
+  /// Fired synchronously as soon as [dismiss] begins so the caller can lift
+  /// `ExcludeFocus` on the opener rail before focus is restored.
+  final VoidCallback? onDismissing;
 
   final LayerLink? anchorLink;
 
@@ -178,7 +191,38 @@ class PlayerPanelHostState extends State<PlayerPanelHost>
   late final FocusScopeNode _scopeNode = FocusScopeNode(
     debugLabel: 'player-panel',
   );
+  late final FocusNode _closeNode = FocusNode(
+    debugLabel: 'close-player-overlay',
+  );
   bool _dismissing = false;
+  bool Function()? _backInterceptor;
+
+  /// Registers a nested sub-panel back handler (e.g. OnlineSubtitlesPanel
+  /// returning to Subtitles tab instead of dismissing the whole panel).
+  void setBackInterceptor(bool Function()? handler) {
+    _backInterceptor = handler;
+  }
+
+  /// Gives any nested sub-panel first refusal on Back/Escape before dismissing.
+  bool handleBack() {
+    widget.onBackHandled?.call();
+    if (_backInterceptor?.call() ?? false) return true;
+    dismiss();
+    return true;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    // Always enter the panel scope post-frame on BOTH TV and Desktop so
+    // directional keys navigate the panel instead of leaking to the video.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _dismissing) return;
+      if (!_scopeNode.hasFocus) {
+        _scopeNode.requestFocus();
+      }
+    });
+  }
 
   @override
   void didChangeDependencies() {
@@ -195,7 +239,9 @@ class PlayerPanelHostState extends State<PlayerPanelHost>
 
   @override
   void dispose() {
+    _backInterceptor = null;
     _controller.dispose();
+    _closeNode.dispose();
     _scopeNode.dispose();
     super.dispose();
   }
@@ -206,55 +252,105 @@ class PlayerPanelHostState extends State<PlayerPanelHost>
   void dismiss() {
     if (_dismissing) return;
     _dismissing = true;
-    _restoreOpenerFocus();
+    final opener = widget.opener;
+    final fallback = widget.fallbackFocus;
+    final onDismissed = widget.onDismissed;
+    widget.onDismissing?.call();
+    final restoredNow = _restoreFocusTo(opener, fallback);
+    if (!restoredNow) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _restoreFocusTo(opener, fallback);
+      });
+    }
+    void finish() {
+      onDismissed();
+      if (!opener.hasFocus && !(fallback?.hasFocus ?? false)) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _restoreFocusTo(opener, fallback);
+        });
+      }
+    }
+
     final reduceMotion =
         MediaQuery.maybeOf(context)?.disableAnimations ?? false;
     if (reduceMotion) {
-      widget.onDismissed();
+      finish();
       return;
     }
     _controller.reverse().whenCompleteOrCancel(() {
-      if (mounted) widget.onDismissed();
+      if (mounted) finish();
     });
   }
 
-  void _restoreOpenerFocus() {
+  static bool _restoreFocusTo(FocusNode opener, FocusNode? fallback) {
     // `context != null` is the real "still attached" signal: a disposed or
     // never-attached node keeps `canRequestFocus == true` (it is just a
     // stored flag) but `requestFocus()` on it is a silent no-op, which is
     // exactly the case (opener's row scrolled out and was disposed) this
     // falls back for.
-    if (widget.opener.context != null && widget.opener.canRequestFocus) {
-      widget.opener.requestFocus();
-      return;
+    if (opener.context != null &&
+        opener.context!.mounted &&
+        opener.canRequestFocus) {
+      opener.requestFocus();
+      return true;
     }
-    final fallback = widget.fallbackFocus;
     if (fallback != null &&
         fallback.context != null &&
+        fallback.context!.mounted &&
         fallback.canRequestFocus) {
       fallback.requestFocus();
+      return true;
     }
+    return false;
   }
 
   KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
+    if (event is KeyRepeatEvent) {
+      return _handleDirection(event.logicalKey);
+    }
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
     final key = event.logicalKey;
     if (key == LogicalKeyboardKey.escape ||
         key == LogicalKeyboardKey.goBack ||
         key == LogicalKeyboardKey.browserBack ||
-        key == LogicalKeyboardKey.contextMenu) {
-      dismiss();
+        key == LogicalKeyboardKey.contextMenu ||
+        key == LogicalKeyboardKey.gameButtonB) {
+      handleBack();
       return KeyEventResult.handled;
     }
-    return KeyEventResult.ignored;
+    return _handleDirection(key);
+  }
+
+  KeyEventResult _handleDirection(LogicalKeyboardKey key) {
+    final direction = switch (key) {
+      LogicalKeyboardKey.arrowUp => TraversalDirection.up,
+      LogicalKeyboardKey.arrowDown => TraversalDirection.down,
+      LogicalKeyboardKey.arrowLeft => TraversalDirection.left,
+      LogicalKeyboardKey.arrowRight => TraversalDirection.right,
+      _ => null,
+    };
+    if (direction == null) return KeyEventResult.ignored;
+    final primary = FocusManager.instance.primaryFocus;
+    if (primary?.context?.widget is EditableText &&
+        (direction == TraversalDirection.left ||
+            direction == TraversalDirection.right)) {
+      return KeyEventResult.ignored;
+    }
+    primary?.focusInDirection(direction);
+    // Trap all 4 arrows inside the panel scope so they never leak to the video.
+    return KeyEventResult.handled;
   }
 
   @override
-  Widget build(BuildContext context) => Theme(
-    // The floating player panel always uses dark glass, even in light mode.
-    data: AppTheme.dark(tv: false),
-    child: Builder(builder: _buildPanel),
-  );
+  Widget build(BuildContext context) {
+    final isTvTheme = AdaptiveBehavior.formFactorOf(context) == FormFactor.tv;
+    return Theme(
+      // The floating player panel always uses dark glass, even in light mode,
+      // while preserving TV focus/type tokens on TV.
+      data: AppTheme.dark(tv: isTvTheme),
+      child: Builder(builder: _buildPanel),
+    );
+  }
 
   Widget _buildPanel(BuildContext context) {
     final tokens = RivuletTokens.of(context);
@@ -337,9 +433,10 @@ class PlayerPanelHostState extends State<PlayerPanelHost>
         },
         child: FocusScope(
           node: _scopeNode,
-          autofocus: AdaptiveBehavior.formFactorOf(context) == FormFactor.tv,
+          autofocus: true,
           onKeyEvent: _handleKey,
           child: FocusTraversalGroup(
+            policy: OrderedTraversalPolicy(),
             child: KeyedSubtree(
               key: const ValueKey<String>('player-panel-host'),
               child: GlassSurface(
@@ -349,14 +446,14 @@ class PlayerPanelHostState extends State<PlayerPanelHost>
                     : RivuletRadius.medium,
                 padding: const EdgeInsets.all(PlayerPanelGeometry.padding),
                 child: Column(
-                  mainAxisSize: fit
-                      ? MainAxisSize.min
-                      : MainAxisSize.max,
+                  mainAxisSize: fit ? MainAxisSize.min : MainAxisSize.max,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
                     if (widget.title case final title?)
                       Padding(
-                        padding: const EdgeInsets.only(bottom: RivuletSpacing.s4),
+                        padding: const EdgeInsets.only(
+                          bottom: RivuletSpacing.s4,
+                        ),
                         child: Row(
                           children: <Widget>[
                             Expanded(
@@ -365,18 +462,22 @@ class PlayerPanelHostState extends State<PlayerPanelHost>
                                 style: tokens.typeStyles.title,
                               ),
                             ),
-                            FocusRing(
-                              child: IconButton(
-                                autofocus:
-                                    AdaptiveBehavior.formFactorOf(context) ==
-                                    FormFactor.tv,
-                                key: const ValueKey<String>(
-                                  'close-player-overlay',
-                                ),
-                                onPressed: dismiss,
-                                icon: Icon(
-                                  PhosphorIconsRegular.x,
-                                  color: tokens.colors.textPrimary,
+                            FocusTraversalOrder(
+                              order: const NumericFocusOrder(999),
+                              child: FocusRing(
+                                child: IconButton(
+                                  focusNode: _closeNode
+                                    ..skipTraversal =
+                                        (widget.formFactor ?? formFactor) ==
+                                        FormFactor.tv,
+                                  key: const ValueKey<String>(
+                                    'close-player-overlay',
+                                  ),
+                                  onPressed: dismiss,
+                                  icon: Icon(
+                                    PhosphorIconsRegular.x,
+                                    color: tokens.colors.textPrimary,
+                                  ),
                                 ),
                               ),
                             ),
@@ -385,7 +486,10 @@ class PlayerPanelHostState extends State<PlayerPanelHost>
                       ),
                     Flexible(
                       fit: fit ? FlexFit.loose : FlexFit.tight,
-                      child: widget.builder(context, dismiss),
+                      child: FocusTraversalOrder(
+                        order: const NumericFocusOrder(1),
+                        child: widget.builder(context, dismiss),
+                      ),
                     ),
                   ],
                 ),

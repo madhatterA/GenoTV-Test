@@ -16,27 +16,30 @@ Future<T?> showChoiceDialog<T>(
   required String title,
   required List<Choice<T>> options,
   required T? current,
-}) => showAppDialog<T>(
-  context: context,
-  builder: (dialogContext) => ChoiceDialogShell(
-    title: title,
-    child: FocusTraversalGroup(
-      child: AppRowGroup(
-        children: <Widget>[
-          for (var i = 0; i < options.length; i++)
-            AppRow(
-              key: ValueKey<String>('choice-option-$i'),
-              label: options[i].label,
-              selected: options[i].value == current,
-              autofocus: options[i].value == current,
-              onActivate: () =>
-                  Navigator.of(dialogContext).pop(options[i].value),
-            ),
-        ],
+}) {
+  final hasMatch = options.any((o) => o.value == current);
+  return showAppDialog<T>(
+    context: context,
+    builder: (dialogContext) => ChoiceDialogShell(
+      title: title,
+      child: FocusTraversalGroup(
+        child: AppRowGroup(
+          children: <Widget>[
+            for (var i = 0; i < options.length; i++)
+              AppRow(
+                key: ValueKey<String>('choice-option-$i'),
+                label: options[i].label,
+                selected: options[i].value == current,
+                autofocus: hasMatch ? options[i].value == current : i == 0,
+                onActivate: () =>
+                    Navigator.of(dialogContext).pop(options[i].value),
+              ),
+          ],
+        ),
       ),
     ),
-  ),
-);
+  );
+}
 
 /// The heading + body shared by every browse dialog; the surface, width and
 /// padding come from [showAppDialog].

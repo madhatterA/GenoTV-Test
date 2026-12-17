@@ -4,7 +4,9 @@ import '../l10n/app_text.dart';
 import 'package:contracts/contracts.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
+import '../focus/focusable_action.dart';
 import '../states/loading_view.dart';
 import '../states/state_views.dart';
 
@@ -16,7 +18,7 @@ import '../theme/rivulet_tokens.dart';
 ///
 /// Source: `evidence/part-04-rivulet/infuse-ref/tvos/IMG_8307.jpg` — Info
 /// tab glass card with poster, title, synopsis, tech line.
-class InfoPanel extends StatelessWidget {
+class InfoPanel extends StatefulWidget {
   const InfoPanel({
     required this.description,
     required this.info,
@@ -33,74 +35,124 @@ class InfoPanel extends StatelessWidget {
   final ValueListenable<String?>? audioOutput;
 
   @override
+  State<InfoPanel> createState() => _InfoPanelState();
+}
+
+class _InfoPanelState extends State<InfoPanel> {
+  final ScrollController _scroll = ScrollController();
+  final FocusNode _scrollFocusNode = FocusNode(debugLabel: 'info-panel-scroll');
+
+  static const double _scrollStep = 72;
+
+  @override
+  void dispose() {
+    _scrollFocusNode.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    if (!_scroll.hasClients) return KeyEventResult.ignored;
+    final pos = _scroll.position;
+    if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
+      if (pos.pixels >= pos.maxScrollExtent - 0.5) {
+        return KeyEventResult.ignored;
+      }
+      _scroll.jumpTo((pos.pixels + _scrollStep).clamp(0.0, pos.maxScrollExtent));
+      return KeyEventResult.handled;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
+      if (pos.pixels <= 0.5) return KeyEventResult.ignored;
+      _scroll.jumpTo((pos.pixels - _scrollStep).clamp(0.0, pos.maxScrollExtent));
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  @override
   Widget build(BuildContext context) {
     final tokens = RivuletTokens.of(context);
-    return ListView(
-      key: const ValueKey<String>('info-panel-list'),
-      children: <Widget>[
-        if (description case final description? when description.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.only(bottom: RivuletSpacing.s16),
-            child: AppText(
-              description,
-              key: const ValueKey<String>('info-description'),
-              style: tokens.typeStyles.body,
-            ),
-          ),
-        for (final group in mediaInfoGroups(
-          AppStrings.of(context),
-          info,
-        )) ...<Widget>[
-          AppText(group.title, style: tokens.typeStyles.label),
-          const SizedBox(height: RivuletSpacing.s8),
-          for (final row in group.rows)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: RivuletSpacing.s4),
-              child: Row(
-                children: <Widget>[
-                  SizedBox(
-                    width: 96,
-                    child: AppText(row.$1, style: tokens.typeStyles.caption),
-                  ),
-                  Expanded(
-                    child: AppText(row.$2, style: tokens.typeStyles.body),
-                  ),
-                ],
+    return FocusRing(
+      child: Focus(
+        focusNode: _scrollFocusNode,
+        onKeyEvent: _handleKey,
+        child: ListView(
+          key: const ValueKey<String>('info-panel-list'),
+          controller: _scroll,
+          children: <Widget>[
+            if (widget.description case final description?
+                when description.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(bottom: RivuletSpacing.s16),
+                child: AppText(
+                  description,
+                  key: const ValueKey<String>('info-description'),
+                  style: tokens.typeStyles.body,
+                ),
               ),
-            ),
-          const SizedBox(height: RivuletSpacing.s12),
-        ],
-        ValueListenableBuilder<String?>(
-          valueListenable: audioOutput ?? _none,
-          builder: (context, line, _) => line == null || line.isEmpty
-              ? const SizedBox.shrink()
-              : Padding(
-                  padding: const EdgeInsets.only(bottom: RivuletSpacing.s12),
-                  child: AppText(
-                    AppStrings.of(context).player_audioOutput(line),
-                    key: const ValueKey<String>('info-audio-output'),
-                    style: tokens.typeStyles.body,
+            for (final group in mediaInfoGroups(
+              AppStrings.of(context),
+              widget.info,
+            )) ...<Widget>[
+              AppText(group.title, style: tokens.typeStyles.label),
+              const SizedBox(height: RivuletSpacing.s8),
+              for (final row in group.rows)
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    vertical: RivuletSpacing.s4,
+                  ),
+                  child: Row(
+                    children: <Widget>[
+                      SizedBox(
+                        width: 96,
+                        child: AppText(row.$1, style: tokens.typeStyles.caption),
+                      ),
+                      Expanded(
+                        child: AppText(row.$2, style: tokens.typeStyles.body),
+                      ),
+                    ],
                   ),
                 ),
+              const SizedBox(height: RivuletSpacing.s12),
+            ],
+            ValueListenableBuilder<String?>(
+              valueListenable: widget.audioOutput ?? _none,
+              builder: (context, line, _) => line == null || line.isEmpty
+                  ? const SizedBox.shrink()
+                  : Padding(
+                      padding: const EdgeInsets.only(
+                        bottom: RivuletSpacing.s12,
+                      ),
+                      child: AppText(
+                        AppStrings.of(context).player_audioOutput(line),
+                        key: const ValueKey<String>('info-audio-output'),
+                        style: tokens.typeStyles.body,
+                      ),
+                    ),
+            ),
+            AppText(
+              AppStrings.of(context).player_tracks,
+              style: tokens.typeStyles.label,
+            ),
+            const SizedBox(height: RivuletSpacing.s8),
+            _TrackSummaryRow(
+              label: AppStrings.of(context).player_video,
+              tracks: widget.tracks.video,
+            ),
+            _TrackSummaryRow(
+              label: AppStrings.of(context).player_audio,
+              tracks: widget.tracks.audio,
+            ),
+            _TrackSummaryRow(
+              label: AppStrings.of(context).player_subtitles,
+              tracks: widget.tracks.subtitle,
+            ),
+          ],
         ),
-        AppText(
-          AppStrings.of(context).player_tracks,
-          style: tokens.typeStyles.label,
-        ),
-        const SizedBox(height: RivuletSpacing.s8),
-        _TrackSummaryRow(
-          label: AppStrings.of(context).player_video,
-          tracks: tracks.video,
-        ),
-        _TrackSummaryRow(
-          label: AppStrings.of(context).player_audio,
-          tracks: tracks.audio,
-        ),
-        _TrackSummaryRow(
-          label: AppStrings.of(context).player_subtitles,
-          tracks: tracks.subtitle,
-        ),
-      ],
+      ),
     );
   }
 }

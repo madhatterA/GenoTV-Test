@@ -21,7 +21,6 @@ import 'movie_detail_presentation.dart';
 /// People, "More like this", Trailers, tags, About, then the library actions
 /// (Watched, Watchlist, Info) that used to sit in the hero's action row.
 /// Reuses [MediaShelf] for the two title rows.
-import '../platform/form_factor.dart';
 
 class DetailSections extends StatelessWidget {
   const DetailSections({
@@ -108,7 +107,9 @@ class DetailSections extends StatelessWidget {
               canRequestFocus: false,
               onFocusChange: (focused) {
                 if (focused &&
-                    (AdaptiveBehavior.formFactorOf(context) == FormFactor.tv)) {
+                    focusRingVisibleFor(
+                      AdaptiveBehavior.of(context).inputMode,
+                    )) {
                   FocusableCard.revealSection(context);
                 }
               },
@@ -182,16 +183,98 @@ class _TagsSection extends StatelessWidget {
   }
 }
 
-/// Circular portraits with the name (and role) under them (DESIGN_SPEC §8.5).
-class _PeopleSection extends StatelessWidget {
+/// Portraits with the name (and role) under them (DESIGN_SPEC §8.5).
+/// Keys each cast member's [FocusNode] by `member.id` so focus memory and
+/// Back restoration survive rebuilds and list updates cleanly.
+class _PeopleSection extends StatefulWidget {
   const _PeopleSection({required this.cast, required this.onTap, super.key});
 
   final List<CastMember> cast;
   final ValueChanged<CastMember>? onTap;
 
+  @override
+  State<_PeopleSection> createState() => _PeopleSectionState();
+}
+
+class _PeopleSectionState extends State<_PeopleSection> {
   static const double _thumbWidth = 84;
   static const double _thumbHeight = 126;
   static const double _cardWidth = 96;
+
+  final Map<Object, FocusNode> _nodes = <Object, FocusNode>{};
+  final Map<Object, VoidCallback> _listeners = <Object, VoidCallback>{};
+  Object? _activeKey;
+  Object? _restingKey;
+
+  Object _keyOf(CastMember member, int index) => member.id ?? 'index-$index';
+
+  FocusNode _nodeFor(CastMember member, int index) {
+    final key = _keyOf(member, index);
+    return _nodes.putIfAbsent(key, () {
+      final node = FocusNode(debugLabel: 'cast-${member.id ?? index}');
+      void listener() {
+        if (node.hasFocus) _activeKey = key;
+      }
+
+      _listeners[key] = listener;
+      node.addListener(listener);
+      return node;
+    });
+  }
+
+  @override
+  void didUpdateWidget(_PeopleSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final validKeys = <Object>{
+      for (var i = 0; i < widget.cast.length; i++) _keyOf(widget.cast[i], i),
+    };
+    final removed = _nodes.keys.where((k) => !validKeys.contains(k)).toList();
+    for (final key in removed) {
+      final node = _nodes.remove(key)!;
+      final listener = _listeners.remove(key);
+      if (listener != null) node.removeListener(listener);
+      node.dispose();
+    }
+    if (_activeKey != null && !validKeys.contains(_activeKey)) {
+      _activeKey = null;
+    }
+    if (_restingKey != null && !validKeys.contains(_restingKey)) {
+      _restingKey = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final entry in _nodes.entries) {
+      final listener = _listeners[entry.key];
+      if (listener != null) entry.value.removeListener(listener);
+      entry.value.dispose();
+    }
+    _nodes.clear();
+    _listeners.clear();
+    super.dispose();
+  }
+
+  void _onSectionFocusChange(bool focused) {
+    if (!focused) {
+      if (_activeKey != null) {
+        _restingKey = _activeKey;
+        _activeKey = null;
+      }
+      return;
+    }
+    if (!focusRingVisibleFor(AdaptiveBehavior.of(context).inputMode)) return;
+    final remembered = _restingKey;
+    if (remembered == null || remembered == _activeKey) return;
+    final target = _nodes[remembered];
+    if (target != null && target.context != null && target.canRequestFocus) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && target.context != null && target.canRequestFocus) {
+          target.requestFocus();
+        }
+      });
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -206,66 +289,82 @@ class _PeopleSection extends StatelessWidget {
                 (isFarsi(context) ? faHeight : style.height!))
             .ceilToDouble();
     final gutter = RivuletSpacing.gutterOf(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        _SectionTitle(AppStrings.of(context).detail_cast),
-        SizedBox(
-          height:
-              // Two lines each: names and roles show in full (owner 2026-10-10).
-              _thumbHeight +
-              RivuletSpacing.s8 +
-              2 * line(label, RivuletTypeStyles.labelHeightFa) +
-              2 * line(caption, RivuletTypeStyles.captionHeightFa),
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            padding: EdgeInsets.symmetric(horizontal: gutter),
-            itemCount: cast.length,
-            separatorBuilder: (_, _) =>
-                const SizedBox(width: RivuletSpacing.s8),
-            itemBuilder: (context, index) {
-              final member = cast[index];
-              return FocusableAction(
-                key: ValueKey<String>('people-item-$index'),
-                onActivate: onTap == null || member.id == null
-                    ? null
-                    : () => onTap!(member),
-                semanticLabel: member.name,
-                focusRadius: BorderRadius.circular(RivuletRadius.medium),
-                child: SizedBox(
-                  key: ValueKey<String>('cast-member-${member.id ?? index}'),
-                  width: _cardWidth,
-                  child: Column(
-                    children: <Widget>[
-                      _CastThumb(
-                        member: member,
-                        width: _thumbWidth,
-                        height: _thumbHeight,
-                      ),
-                      const SizedBox(height: RivuletSpacing.s8),
-                      AppText.content(
-                        member.name,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        textAlign: TextAlign.center,
-                        style: label,
-                      ),
-                      if (member.role case final role?)
+    final onTap = widget.onTap;
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      includeSemantics: false,
+      onFocusChange: _onSectionFocusChange,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          _SectionTitle(AppStrings.of(context).detail_cast),
+          SizedBox(
+            height:
+                // Two lines each: names and roles show in full (owner 2026-10-10).
+                _thumbHeight +
+                RivuletSpacing.s8 +
+                2 * line(label, RivuletTypeStyles.labelHeightFa) +
+                2 * line(caption, RivuletTypeStyles.captionHeightFa),
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              padding: EdgeInsets.symmetric(horizontal: gutter),
+              itemCount: widget.cast.length,
+              separatorBuilder: (_, _) =>
+                  const SizedBox(width: RivuletSpacing.s8),
+              itemBuilder: (context, index) {
+                final member = widget.cast[index];
+                final key = _keyOf(member, index);
+                final node = _nodeFor(member, index);
+                final canTap = onTap != null && member.id != null;
+                return FocusableAction(
+                  key: ValueKey<String>('people-item-$index'),
+                  focusNode: node,
+                  onActivate: !canTap
+                      ? null
+                      : () {
+                          _activeKey = key;
+                          _restingKey = key;
+                          if (node.canRequestFocus) node.requestFocus();
+                          onTap(member);
+                        },
+                  semanticLabel: member.name,
+                  focusRadius: BorderRadius.circular(RivuletRadius.medium),
+                  child: SizedBox(
+                    key: ValueKey<String>('cast-member-${member.id ?? index}'),
+                    width: _cardWidth,
+                    child: Column(
+                      children: <Widget>[
+                        _CastThumb(
+                          member: member,
+                          width: _thumbWidth,
+                          height: _thumbHeight,
+                        ),
+                        const SizedBox(height: RivuletSpacing.s8),
                         AppText.content(
-                          role,
+                          member.name,
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           textAlign: TextAlign.center,
-                          style: caption,
+                          style: label,
                         ),
-                    ],
+                        if (member.role case final role?)
+                          AppText.content(
+                            role,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.center,
+                            style: caption,
+                          ),
+                      ],
+                    ),
                   ),
-                ),
-              );
-            },
+                );
+              },
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }

@@ -482,4 +482,182 @@ void main() {
       );
     },
   );
+
+  testWidgets(
+    'P13 subtitles.font opens choice-option-* sheet across Phone, Desktop, and TV and keeps sibling rows intact',
+    (tester) async {
+      for (final (size, platform) in <(Size, PlatformCapabilities)>[
+        (const Size(400, 800), const PlatformCapabilities.touch()),
+        (const Size(1280, 800), const PlatformCapabilities()),
+        (const Size(1280, 720), const PlatformCapabilities.directionalPad()),
+      ]) {
+        await setLogicalSize(tester, size);
+        final store = MemorySettingsStore();
+        final settings = AppSettings(store);
+        await pumpSettings(
+          tester,
+          settings,
+          available: _all,
+          platform: platform,
+        );
+        await _openSection(tester, SettingSection.subtitles);
+        expect(_key('detail-subtitles'), findsOneWidget);
+        expect(_key('setting-subtitles.font'), findsOneWidget);
+
+        await tester.tap(_key('setting-subtitles.font'));
+        await tester.pumpAndSettle();
+        for (final option in const [
+          'DejaVu Sans',
+          'Vazirmatn',
+          'Roboto',
+          'Sans-serif',
+          'Monospace',
+        ]) {
+          expect(_key('choice-option-$option'), findsOneWidget);
+        }
+
+        await tester.tap(_key('choice-option-Vazirmatn'));
+        await tester.pumpAndSettle();
+        expect(
+          settings.values.read<String>(settingById('subtitles.font')),
+          'Vazirmatn',
+        );
+        expect(_key('detail-subtitles'), findsOneWidget);
+        expect(_key('setting-playback.defaultSubtitleSize'), findsOneWidget);
+        expect(_key('setting-subtitles.position'), findsOneWidget);
+        expect(_key('setting-subtitles.encoding'), findsOneWidget);
+      }
+
+      // Preserves an existing saved desktop custom/system font in the choice list.
+      await setLogicalSize(tester, const Size(1280, 800));
+      final store = MemorySettingsStore();
+      await store.write('subtitles.font', 'Arial');
+      final customSettings = AppSettings(store);
+      await customSettings.load();
+      await pumpSettings(tester, customSettings, available: _all);
+      await _openSection(tester, SettingSection.subtitles);
+      await tester.tap(_key('setting-subtitles.font'));
+      await tester.pumpAndSettle();
+      expect(_key('choice-option-Arial'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'N21 pushed SettingsScreen registers PageEntryFocus and Desktop settings-search handles Escape/Left/Right',
+    (tester) async {
+      await setLogicalSize(tester, const Size(1440, 900));
+      final settings = AppSettings(MemorySettingsStore());
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: AppStrings.localizationsDelegates,
+          supportedLocales: AppStrings.supportedLocales,
+          theme: AppTheme.dark(tv: false),
+          home: AdaptiveBehavior(
+            capabilities: const PlatformCapabilities(),
+            child: AppShell(
+              activeId: 'settings',
+              destinations: <AppDestination>[
+                AppDestination(
+                  id: 'home',
+                  label: 'Home',
+                  icon: Icons.home,
+                  builder: (_) => const SizedBox.expand(),
+                ),
+                AppDestination(
+                  id: 'settings',
+                  label: 'Settings',
+                  icon: Icons.settings,
+                  builder: (_) => SettingsScreen(
+                    settings: settings,
+                    capabilities: settingsTestReport(),
+                    available: _all,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Test settings-search text-end Right -> Clear X, caret-0 Left -> DesktopSidebar, Escape -> exit.
+      final searchFinder = _key('settings-search');
+      await tester.tap(searchFinder);
+      await tester.pump();
+      await tester.enterText(searchFinder, 'subtitle');
+      await tester.pumpAndSettle();
+
+      final field = tester.widget<TextField>(searchFinder);
+      field.controller!.selection = TextSelection.collapsed(
+        offset: field.controller!.text.length,
+      );
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      expect(_focusedKey(), isNot('settings-search'));
+      expect(
+        FocusManager.instance.primaryFocus?.context
+            ?.findAncestorWidgetOfExactType<AppTextField>(),
+        isNotNull,
+      );
+
+      // Escape with non-empty filter clears text and moves focus to first section row.
+      field.focusNode!.requestFocus();
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(field.controller!.text, isEmpty);
+      expect(_focusedKey(), 'section-languages');
+
+      // Caret-0 Left in empty settings-search moves focus into DesktopSidebar.
+      field.focusNode!.requestFocus();
+      await tester.pump();
+      field.controller!.selection = const TextSelection.collapsed(offset: 0);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pump();
+      expect(
+        FocusManager.instance.primaryFocus?.context
+            ?.findAncestorWidgetOfExactType<DesktopSidebar>(),
+        isNotNull,
+      );
+
+      // Empty Escape in settings-search also exits into DesktopSidebar.
+      field.focusNode!.requestFocus();
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      expect(
+        FocusManager.instance.primaryFocus?.context
+            ?.findAncestorWidgetOfExactType<DesktopSidebar>(),
+        isNotNull,
+      );
+
+      // Pushed SettingsScreen(section: subtitles) registers PageEntryFocus on first row.
+      await tester.tap(_key('section-subtitles'));
+      await tester.pumpAndSettle();
+      final subRoute =
+          ModalRoute.of(tester.element(_key('detail-subtitles')))
+              as AppPageRoute<void>;
+      expect(subRoute.entry.node, isNotNull);
+      subRoute.entry.node!.requestFocus();
+      await tester.pump();
+      expect(_focusedKey(), 'setting-playback.preferredSubtitleLanguage');
+
+      // Pop and verify pushed Downloads section (starts with a stepper at min=0) focuses its enabled "+".
+      Navigator.of(tester.element(_key('detail-subtitles'))).pop();
+      await tester.pumpAndSettle();
+      await tester.tap(_key('section-downloads'));
+      await tester.pumpAndSettle();
+      final dlRoute =
+          ModalRoute.of(tester.element(_key('detail-downloads')))
+              as AppPageRoute<void>;
+      expect(dlRoute.entry.node, isNotNull);
+      dlRoute.entry.node!.requestFocus();
+      await tester.pump();
+      expect(_focusedKey(), 'Bandwidth limit-Increase');
+    },
+  );
 }

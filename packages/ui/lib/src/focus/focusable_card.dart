@@ -40,10 +40,11 @@ class FocusableCard extends StatefulWidget {
       if (scrollable == null || object == null) return;
       final viewport = RenderAbstractViewport.maybeOf(object);
       if (viewport == null) return;
+      final formFactor = AdaptiveBehavior.formFactorOf(context);
       final position = scrollable.position;
       final target =
           viewport.getOffsetToReveal(object, 0).offset -
-          RivuletSpacing.contentTop(FormFactor.tv);
+          RivuletSpacing.contentTop(formFactor);
       scrollPositionTo(
         position,
         target.clamp(position.minScrollExtent, position.maxScrollExtent),
@@ -185,11 +186,14 @@ class _FocusableCardState extends State<FocusableCard>
     _restorationScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       // A row remounting while the user traverses must not steal focus from
-      // the card they are on; restoration is for a page that has none.
-      final current = FocusManager.instance.primaryFocus?.context;
-      if (mounted &&
-          !_focusNode.hasFocus &&
-          current?.findAncestorWidgetOfExactType<FocusableCard>() == null) {
+      // any active control (Sidebar, Hero, FilterBar, Search, or another card);
+      // restoration is strictly for genuinely lost focus.
+      final current = FocusManager.instance.primaryFocus;
+      final focusLost =
+          current == null ||
+          current == FocusManager.instance.rootScope ||
+          current is FocusScopeNode;
+      if (mounted && !_focusNode.hasFocus && focusLost) {
         _focusNode.requestFocus();
       }
     });
@@ -264,6 +268,9 @@ class _FocusableCardState extends State<FocusableCard>
                 setState(() => _focused = focused);
                 _syncScale();
                 if (!focused) {
+                  _hold?.cancel();
+                  _hold = null;
+                  _selectDown = false;
                   widget.memory.leave(widget.surfaceId, widget.itemId);
                 }
                 if (focused) {
@@ -402,9 +409,11 @@ class _FocusableCardState extends State<FocusableCard>
   /// activating (DESIGN_SPEC §6.3); the Menu key belongs to the shell there.
   KeyEventResult _onKeyEvent(FocusNode node, KeyEvent event) {
     final key = event.logicalKey;
-    final select =
+    final isEnter =
         key == LogicalKeyboardKey.enter ||
-        key == LogicalKeyboardKey.numpadEnter ||
+        key == LogicalKeyboardKey.numpadEnter;
+    final select =
+        isEnter ||
         key == LogicalKeyboardKey.select ||
         key == LogicalKeyboardKey.space;
     final tv = AdaptiveBehavior.formFactorOf(context) == FormFactor.tv;
@@ -412,11 +421,21 @@ class _FocusableCardState extends State<FocusableCard>
       return _onTvSelect(event);
     }
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    if (!tv &&
+        widget.enabled &&
+        widget.onSecondaryTap != null &&
+        isEnter &&
+        HardwareKeyboard.instance.isShiftPressed) {
+      _openMenu();
+      return KeyEventResult.handled;
+    }
     if (widget.enabled && select) {
       _activate();
       return KeyEventResult.handled;
     }
-    if (widget.onSecondaryTap == null || tv) return KeyEventResult.ignored;
+    if (!widget.enabled || widget.onSecondaryTap == null || tv) {
+      return KeyEventResult.ignored;
+    }
     final menuKey =
         key == LogicalKeyboardKey.contextMenu ||
         (key == LogicalKeyboardKey.f10 &&

@@ -108,14 +108,21 @@ void runStreamSourceContractTests(
     }
 
     if (unreachableSpec != null) {
-      test('an unreachable source reaches failed with a typed failure (§2 invariant 5)', () async {
+      test('an unreachable source fails fast or reaches failed with a typed failure (§2 invariant 5)', () async {
         final source = create();
-        final handle = await source.open(unreachableSpec());
-        final status = await handle.status
-            .firstWhere((value) => value.state == SourceState.failed)
-            .timeout(const Duration(seconds: 10));
-        expect(status.failure, isA<TransportFailure>());
-        await handle.dispose();
+        try {
+          final handle = await source.open(unreachableSpec());
+          try {
+            final status = await handle.status
+                .firstWhere((value) => value.state == SourceState.failed)
+                .timeout(const Duration(seconds: 10));
+            expect(status.failure, isA<TransportFailure>());
+          } finally {
+            await handle.dispose();
+          }
+        } on TransportFailure catch (failure) {
+          expect(failure.code, startsWith('transport.'));
+        }
       });
     }
   });

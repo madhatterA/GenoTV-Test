@@ -11,6 +11,7 @@ import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:contracts/contracts.dart';
+import 'package:core/core.dart' show AppFailure;
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -183,6 +184,44 @@ class ElementDriver implements JourneyDriver {
     return f.isEmpty ? null : (f.last.widget as PlayerScreen).controller;
   }
 
+  @override
+  AppFailure? get playbackFailure {
+    final overlays = _all((e) => e.widget is PlayerErrorOverlay);
+    if (overlays.isNotEmpty) {
+      return (overlays.last.widget as PlayerErrorOverlay).failure;
+    }
+    final opening = _all((e) => e.widget is StreamOpeningScreen);
+    if (opening.isNotEmpty) {
+      final failure = (opening.last.widget as StreamOpeningScreen).failure;
+      if (failure != null) return failure;
+    }
+    final screens = _all((e) => e.widget is PlayerScreen);
+    if (screens.isNotEmpty) {
+      final screen = screens.last.widget as PlayerScreen;
+      final playerFailure = screen.controller.currentState.failure;
+      if (playerFailure != null) return playerFailure;
+      final source = screen.sourceStatus;
+      if (source != null &&
+          source.state == SourceState.failed &&
+          source.failure != null) {
+        return source.failure;
+      }
+    }
+    final errors = _all((e) => e.widget is ErrorView);
+    if (errors.isNotEmpty) {
+      return (errors.last.widget as ErrorView).failure;
+    }
+    return null;
+  }
+
+  @override
+  String? get errorBannerMessage {
+    final banners = _all((e) => e.widget is PartialStateBanner);
+    if (banners.isEmpty) return null;
+    final msg = (banners.last.widget as PartialStateBanner).message.trim();
+    return msg.isEmpty ? null : msg;
+  }
+
   /// Every on-screen PlayerScreen's controller (diagnosis: more than one means a player is left under another).
   List<PlaybackController> get players =>
       [for (final e in _all((e) => e.widget is PlayerScreen)) (e.widget as PlayerScreen).controller];
@@ -207,20 +246,79 @@ class ElementDriver implements JourneyDriver {
   int _ptr = 0;
   static const _mouse = 11;
 
+  Rect _visibleBoundsFor(Element e) {
+    var bounds = Offset.zero & viewport;
+    e.visitAncestorElements((ancestor) {
+      if (ancestor is StatefulElement && ancestor.state is ScrollableState) {
+        final box = _rect(ancestor);
+        if (box != null) bounds = bounds.intersect(box);
+      }
+      return true;
+    });
+    return bounds;
+  }
+
   Future<void> _ensureVisible(Element e) async {
     try {
       final r = _rect(e);
-      final v = viewport;
+      final bounds = _visibleBoundsFor(e);
       if (r != null &&
-          r.top >= 0 &&
-          r.left >= 0 &&
-          r.bottom <= v.height &&
-          r.right <= v.width) {
+          r.top >= bounds.top &&
+          r.left >= bounds.left &&
+          r.bottom <= bounds.bottom &&
+          r.right <= bounds.right) {
         return;
       }
       await Scrollable.ensureVisible(e, alignment: .5);
       await pause(const Duration(milliseconds: 120));
     } catch (_) {}
+  }
+
+  ScrollPosition? _scrollableWithin(Target target) {
+    final scope = _find(target).lastOrNull;
+    if (scope == null) return null;
+    final scrollables = _all(
+      (element) =>
+          element is StatefulElement && element.state is ScrollableState,
+      under: scope,
+    );
+    for (final element in scrollables) {
+      final position = ((element as StatefulElement).state as ScrollableState).position;
+      if (position.hasContentDimensions &&
+          position.maxScrollExtent > position.minScrollExtent) {
+        return position;
+      }
+    }
+    return null;
+  }
+
+  @override
+  Future<bool> ensureVisible(Target target, {Target? within}) async {
+    var f = _find(target);
+    if (f.isEmpty && within != null) {
+      final position = _scrollableWithin(within);
+      if (position != null) {
+        final step = (position.viewportDimension * 0.6).clamp(80.0, 400.0);
+        final min = position.minScrollExtent;
+        final max = position.maxScrollExtent;
+        // Scan down from current offset to max, then from min to max so lazy
+        // ListView children above or below the viewport are built.
+        for (final start in [position.pixels, min]) {
+          for (var offset = start; offset <= max + step; offset += step) {
+            final clamped = offset.clamp(min, max).toDouble();
+            position.jumpTo(clamped);
+            await pause(const Duration(milliseconds: 50));
+            f = _find(target);
+            if (f.isNotEmpty) break;
+            if (clamped >= max) break;
+          }
+          if (f.isNotEmpty) break;
+        }
+      }
+    }
+    if (f.isEmpty) return false;
+    await _ensureVisible(f.first);
+    return exists(target);
   }
 
   Offset _centerOf(Target target, [Offset f = const Offset(.5, .5)]) {
@@ -1038,8 +1136,8 @@ class TouchDriver extends ElementDriver {
     // Scroll only when the target is not fully on screen: centring an item
     // that is already visible kept jumping the phone menu list (iOS 2026-11-09).
     final r = _rect(f.first);
-    final screen = Offset.zero & viewport;
-    if (r == null || screen.intersect(r) != r) await _ensureVisible(f.first);
+    final bounds = _visibleBoundsFor(f.first);
+    if (r == null || bounds.intersect(r) != r) await _ensureVisible(f.first);
     // The page may rebuild while it scrolls (a menu still opening): look the
     // target up again instead of reading the element found before the wait.
     final now = _find(target);

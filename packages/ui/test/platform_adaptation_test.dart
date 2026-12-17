@@ -181,6 +181,81 @@ void main() {
     expect(activated, 0);
   });
 
+  testWidgets(
+    'N11: desktop first arrow enters keyboard mode and focuses entry; unmounted leaf recovers focus',
+    (tester) async {
+      await setLogicalSize(tester, const Size(1280, 800));
+      var showFirst = true;
+      late StateSetter rebuild;
+      late InputMode observedMode;
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: const [AppStrings.delegate],
+          theme: AppTheme.dark(tv: false),
+          home: AdaptiveBehavior(
+            capabilities: const PlatformCapabilities(),
+            child: AppShell(
+              activeId: 'home',
+              destinations: [
+                AppDestination(
+                  id: 'home',
+                  label: 'Home',
+                  icon: Icons.home_filled,
+                  builder: (_) => StatefulBuilder(
+                    builder: (context, setState) {
+                      rebuild = setState;
+                      observedMode = AdaptiveBehavior.of(context).inputMode;
+                      return Scaffold(
+                        body: Padding(
+                          padding: const EdgeInsets.only(top: 100, left: 40),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (showFirst)
+                                ElevatedButton(
+                                  key: const ValueKey<String>('first-btn'),
+                                  onPressed: () {},
+                                  child: const Text('first-btn'),
+                                ),
+                              ElevatedButton(
+                                key: const ValueKey<String>('second-btn'),
+                                onPressed: () {},
+                                child: const Text('second-btn'),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(observedMode, InputMode.pointer);
+
+      // Very first arrow key from pointer mode switches to keyboard AND focuses first-btn.
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      expect(observedMode, InputMode.keyboard);
+      expect(
+        Focus.of(tester.element(find.text('first-btn'))).hasPrimaryFocus,
+        isTrue,
+      );
+
+      // Unmounting the currently focused button in Desktop keyboard mode recovers focus onto second-btn.
+      rebuild(() => showFirst = false);
+      await tester.pumpAndSettle();
+      expect(
+        Focus.of(tester.element(find.text('second-btn'))).hasPrimaryFocus,
+        isTrue,
+      );
+    },
+  );
+
   test(
     'static checks: forbidden imports, direct platform/I/O, skipped tests',
     () {

@@ -141,6 +141,8 @@ class StreamSourceImpl implements StreamSource {
     this.measureDiskSpeed = true,
     this.playbackGrants,
     this.residentBytes,
+    this.systemAvailableBytes,
+    this.processAvailableBytes,
     this.exactCacheLimit = false,
     this.fs,
     this.udpBlockedGrace = const Duration(seconds: 15),
@@ -189,6 +191,8 @@ class StreamSourceImpl implements StreamSource {
   final bool measureDiskSpeed;
   final PlaybackLedger? playbackGrants;
   final int Function()? residentBytes;
+  final int? Function()? systemAvailableBytes;
+  final int? Function()? processAvailableBytes;
 
   /// Tests of the cache window mechanics: `cacheLimitBytes` is the exact
   /// limit (always window mode, no free-space budget, no limit updates).
@@ -216,6 +220,7 @@ class StreamSourceImpl implements StreamSource {
       <SourceSpec, Future<_SharedOpen>>{};
   // Cache files of the streams that are open right now; clearCache keeps them.
   final Map<SourceSpec, String> _openFiles = <SourceSpec, String>{};
+  final Set<String> _activeTorrentDirs = <String>{};
   CacheBudget? _budget;
   StorageMonitor? _monitor;
   DiskSpeedProbe? _speedProbe;
@@ -286,11 +291,13 @@ class StreamSourceImpl implements StreamSource {
       return (await opening).acquire();
     } catch (error) {
       if (identical(_opens[spec], opening)) unawaited(_opens.remove(spec));
-      // A busy origin is not a reason to hand the raw URL to the player: it
-      // would be refused the same way and report a format error.
+      // Only non-terminal range-probe incompatibilities fall back to direct
+      // mpv playback via _FailedHandle. Terminal HTTP failures (404/401/403/
+      // 410/DNS/rate-limit) rethrow immediately so PlaybackSession fails fast
+      // without allocating mpv cache or mounting a video surface.
       if (spec.kind == SourceKind.httpUrl &&
           error is TransportFailure &&
-          error.cause is! OriginRateLimited) {
+          error.code == 'transport.http.no_range_support') {
         final failed = _SharedOpen(
           _FailedHandle(spec.uri, error),
           onClose: () => _remove(spec),
@@ -345,11 +352,16 @@ class StreamSourceImpl implements StreamSource {
       try {
         int? ram;
         if (lease != null && ledger != null) {
+          final totalRam = _measure(() => _budgetObject().fs.totalRamBytes());
+          final resident = residentBytes?.call();
+          final avail = _availableMemory(totalRam, resident);
           final sample = PlaybackCapacity(
             sampledAt: ledger.now,
             volume: 'media',
-            totalRam: _measure(() => _budgetObject().fs.totalRamBytes()),
-            rss: residentBytes?.call(),
+            processAvailable: avail.processAvailable,
+            systemAvailable: avail.systemAvailable,
+            totalRam: totalRam,
+            rss: resident,
             portableFallback: true,
             pressure: ledger.underPressure,
           );
@@ -359,7 +371,7 @@ class StreamSourceImpl implements StreamSource {
             minimumRam: HlsProxy.minimumRam,
           ).ram;
           if (ram < HlsProxy.minimumRam) {
-            throw const TransportFailure.engineUnavailable(
+            throw const TransportFailure.memoryInsufficient(
               cause: 'Insufficient memory for the HLS stream',
             );
           }
@@ -603,7 +615,7 @@ class StreamSourceImpl implements StreamSource {
               ? reservation.migrate(total: total)
               : plan.ramBudget;
           if (ring <= 0) {
-            throw const TransportFailure.engineUnavailable(
+            throw const TransportFailure.memoryInsufficient(
               cause: 'Insufficient memory for HTTP disk-to-RAM migration',
             );
           }
@@ -920,43 +932,105 @@ class StreamSourceImpl implements StreamSource {
     TransportOptions options,
   ) async {
     final ledger = playbackGrants;
-    if (ledger == null) return _startTorrent(spec, options, null, null);
+    if (ledger == null) return _startTorrent(spec, options, null);
     final reservation = TorrentPlaybackBudget(ledger);
     try {
-      final ring = reservation.reserve(
-        totalRam: _measure(() => _budgetObject().fs.totalRamBytes()),
-        resident: residentBytes?.call(),
-      );
-      return await _startTorrent(spec, options, reservation, ring);
+      return await _startTorrent(spec, options, reservation);
     } catch (_) {
       reservation.close();
       rethrow;
     }
   }
 
+  ({int? processAvailable, int? systemAvailable}) _availableMemory(
+    int? totalRam,
+    int? resident,
+  ) {
+    int? clampRemaining(int? value) {
+      if (value == null) return null;
+      if (totalRam != null && resident != null) {
+        final remaining = totalRam <= resident ? 0 : totalRam - resident;
+        return math.min(value, remaining);
+      }
+      return value;
+    }
+
+    final proc = clampRemaining(processAvailableBytes?.call());
+    final sysRaw = systemAvailableBytes != null
+        ? systemAvailableBytes!.call()
+        : (fs == null ? readOsAvailableRamBytes() : null);
+    final sys = clampRemaining(sysRaw);
+    return (processAvailable: proc, systemAvailable: sys);
+  }
+
+  /// Ephemeral bounded disk window used only when Minimal RAM mode cannot fit
+  /// huge torrent pieces (4–16 MiB) while safe temp disk headroom exists.
+  int? _ephemeralTempWindowBytes(CacheBudget budget, int pieceLength) {
+    const mib = 1024 * 1024;
+    if (pieceLength <= 0 || _diskCommitmentsFrozen) return null;
+    final free = _measure(() => budget.fs.freeBytes(cacheDir.path));
+    if (free == null || free <= reserveBytes) return null;
+    final safe = (free - reserveBytes) ~/ 2;
+    final minimum = math.max(64 * mib, 4 * pieceLength);
+    if (safe < minimum) return null;
+    final target = math.max(128 * mib, 8 * pieceLength);
+    return math.min(safe, math.min(target, 256 * mib));
+  }
+
   Future<_SharedOpen> _startTorrent(
     SourceSpec spec,
     TransportOptions options,
     TorrentPlaybackBudget? reservation,
-    int? provisionalRing,
   ) async {
     await cacheDir.create(recursive: true);
     // Before the torrent exists, so limiting starts the moment its metadata
     // arrives instead of after a burst of download.
-    final budget = reservation == null ? await _cacheBudget(options) : _budgetObject();
-    // Only the native RAM store enforces a hard ceiling on partial writes.
-    final plan = reservation == null
-        ? await _plan(budget, options, kind: 'torrent')
-        : _StoragePlan(StorageMode.streaming, 0, provisionalRing!, true);
+    final budget = await _cacheBudget(options);
+    var plan = await _plan(
+      budget,
+      options,
+      kind: 'torrent',
+      allowProbeFallback: reservation != null,
+    );
+    final totalRam = _measure(() => budget.fs.totalRamBytes());
+    final resident = residentBytes?.call();
+    final avail = _availableMemory(totalRam, resident);
+    if (reservation != null) {
+      if (plan.mode == StorageMode.streaming) {
+        final provisionalRing = reservation.reserve(
+          totalRam: totalRam,
+          resident: resident,
+          processAvailable: avail.processAvailable,
+          systemAvailable: avail.systemAvailable,
+        );
+        plan = _StoragePlan(StorageMode.streaming, 0, provisionalRing, true);
+      } else {
+        reservation.reserveDiskWindow(
+          totalRam: totalRam,
+          resident: resident,
+          processAvailable: avail.processAvailable,
+          systemAvailable: avail.systemAvailable,
+        );
+        plan = _StoragePlan(
+          plan.mode,
+          plan.limit,
+          plan.ramBudget,
+          false,
+          plan.limit,
+        );
+      }
+    }
     final session = _torrentSession ??= await _startTorrentSession();
     final native = session is _NativeTorrentSessionAdapter ? session : null;
-    if (reservation != null && native == null) {
+    if (reservation != null &&
+        plan.mode == StorageMode.streaming &&
+        native == null) {
       throw const TransportFailure.engineUnavailable(
         cause: 'Torrent playback requires bounded native memory storage',
       );
     }
     // Streaming mode: the torrent lives in memory, nothing goes to the disk.
-    final inMemory = plan.mode == StorageMode.streaming && native != null;
+    var inMemory = plan.mode == StorageMode.streaming && native != null;
     if (!inMemory) {
       if (plan.mode == StorageMode.streaming) _requireFloorSpace(budget);
       _openLimit(budget, plan.limit);
@@ -965,9 +1039,16 @@ class StreamSourceImpl implements StreamSource {
     final key = deriveSourceKey(spec);
     _latestOptions = options;
     await _stopSeeding(key);
+    final partialRamCap =
+        (totalRam != null &&
+                totalRam > 0 &&
+                totalRam <= TorrentPlaybackBudget.lowRamThreshold) ||
+            (playbackGrants?.underPressure ?? false)
+        ? TorrentPlaybackBudget.diskWindowRamMin
+        : TorrentPlaybackBudget.diskWindowRamMax;
     if (session is _NativeTorrentSessionAdapter) {
       try {
-        session.apply(options);
+        session.apply(options, maxQueuedDiskBytes: partialRamCap);
       } catch (error, stack) {
         throw TransportFailure.engineUnavailable(cause: error, stack: stack);
       }
@@ -991,7 +1072,36 @@ class StreamSourceImpl implements StreamSource {
     if (fakeIp) {
       _logger.warn('fake-IP address (198.18.0.0/15) found: UDP trackers skipped');
     }
-    late final TorrentHandleAdapter torrent;
+    final isProtected = protectedKeys?.call().contains(key) ?? false;
+    Directory? disposableDir;
+    String? disposableDirName;
+    var savePath = cacheDir.path;
+    if (!inMemory && reservation != null && !isProtected) {
+      disposableDirName =
+          'torrent-window-${_fnv1a(key).toRadixString(16)}-${_resumeWrites++}';
+      _activeTorrentDirs.add(disposableDirName);
+      disposableDir = Directory('${cacheDir.path}/$disposableDirName');
+      await disposableDir.create(recursive: true);
+      savePath = disposableDir.path;
+    }
+    Future<void> cleanupDisposableDir() async {
+      final dir = disposableDir;
+      final dirName = disposableDirName;
+      if (dir == null) return;
+      if (protectedKeys?.call().contains(key) ?? false) {
+        if (dirName != null) _activeTorrentDirs.remove(dirName);
+        return;
+      }
+      try {
+        if (await dir.exists()) await dir.delete(recursive: true);
+      } on FileSystemException catch (error) {
+        _logger.warn('Failed to remove disposable torrent cache: $error');
+      } finally {
+        if (dirName != null) _activeTorrentDirs.remove(dirName);
+      }
+    }
+
+    late TorrentHandleAdapter torrent;
     String? ramKey;
     var registered = false;
     try {
@@ -1024,7 +1134,7 @@ class StreamSourceImpl implements StreamSource {
       torrent = resume != null
           ? await session.loadResume(
               resume,
-              savePath: cacheDir.path,
+              savePath: savePath,
               payloadPaused: true,
             )
           : fileBytes == null
@@ -1032,12 +1142,12 @@ class StreamSourceImpl implements StreamSource {
               fakeIp
                   ? withoutUdpTrackers(withHttpTrackers(spec.uri.toString()))
                   : withHttpTrackers(spec.uri.toString()),
-              savePath: cacheDir.path,
+              savePath: savePath,
               payloadPaused: true,
             )
           : await session.addTorrent(
               fileBytes,
-              savePath: cacheDir.path,
+              savePath: savePath,
               payloadPaused: true,
             );
     } catch (error, stack) {
@@ -1045,6 +1155,7 @@ class StreamSourceImpl implements StreamSource {
         _ramTorrents.remove(ramKey);
         native?._session.native.ramRelease(ramKey);
       }
+      await cleanupDisposableDir();
       if (error is TransportFailure) rethrow;
       throw TransportFailure.torrentNoMetadata(cause: error, stack: stack);
     }
@@ -1061,6 +1172,7 @@ class StreamSourceImpl implements StreamSource {
       } catch (error, stack) {
         await torrent.close();
         if (inMemory) releaseRam();
+        await cleanupDisposableDir();
         throw TransportFailure.engineUnavailable(cause: error, stack: stack);
       }
     }
@@ -1122,8 +1234,58 @@ class StreamSourceImpl implements StreamSource {
                     'failures, last: $lastTrackerFailure',
         );
       }
-      final ring = reservation?.ringFor(torrent.pieceLength) ??
-          torrentRingBytes(plan.ramBudget, torrent.pieceLength);
+      if (inMemory &&
+          reservation != null &&
+          !reservation.canFitInRam(torrent.pieceLength)) {
+        final ephemeralLimit = _ephemeralTempWindowBytes(
+          budget,
+          torrent.pieceLength,
+        );
+        if (ephemeralLimit != null) {
+          final metaResume = torrent.saveResume();
+          await torrent.close();
+          releaseRam();
+          reservation.reserveDiskWindow(
+            totalRam: totalRam,
+            resident: resident,
+            processAvailable: avail.processAvailable,
+            systemAvailable: avail.systemAvailable,
+          );
+          disposableDirName =
+              'torrent-ephemeral-${_fnv1a(key).toRadixString(16)}-${_resumeWrites++}';
+          _activeTorrentDirs.add(disposableDirName);
+          disposableDir = Directory('${cacheDir.path}/$disposableDirName');
+          await disposableDir.create(recursive: true);
+          savePath = disposableDir.path;
+          torrent = await session.loadResume(
+            metaResume,
+            savePath: savePath,
+            payloadPaused: true,
+          );
+          if (torrent is _NativeTorrentHandleAdapter) {
+            torrent.configure(options);
+          }
+          inMemory = false;
+          plan = _StoragePlan(
+            StorageMode.window,
+            ephemeralLimit,
+            plan.ramBudget,
+            false,
+            ephemeralLimit,
+          );
+          _openLimit(budget, plan.limit);
+          await budget.makeRoom(force: true);
+          _logger.info(
+            'Storage: torrent piece=${torrent.pieceLength} exceeds Minimal RAM -> '
+            'ephemeral disk window=${(ephemeralLimit / (1024 * 1024)).round()}MB',
+          );
+        }
+      }
+      final ring = inMemory
+          ? (reservation?.ringFor(torrent.pieceLength) ??
+                torrentRingBytes(plan.ramBudget, torrent.pieceLength))
+          : (reservation?.fallbackRingFor(torrent.pieceLength) ??
+                torrentRingBytes(plan.ramBudget, torrent.pieceLength));
       final files = torrent.files;
       final selected = const MediaFileSelector().select(
         TorrentMetadata(files: files, pieceLength: torrent.pieceLength),
@@ -1133,7 +1295,10 @@ class StreamSourceImpl implements StreamSource {
         episodeTitle: spec.episodeTitle,
       );
       final fileIndex = files.indexOf(selected);
-      final filePath = '${cacheDir.path}/${selected.path}';
+      final filePath = '$savePath/${selected.path}';
+      if (!inMemory) {
+        _openFiles[spec] = filePath;
+      }
       if (reservation == null) {
         await _save(
           spec,
@@ -1151,7 +1316,7 @@ class StreamSourceImpl implements StreamSource {
       source = torrent.createSource(fileIndex: fileIndex, mapper: mapper);
       var onDisk = !inMemory;
       if (source is _NativeTorrentSourceAdapter) {
-        if (inMemory) {
+        if (inMemory && native != null) {
           native._session.native.ramRegister(ramKey!, ring);
           _logger.info(
             'Storage: torrent in memory, ring=${(ring / (1024 * 1024)).round()}MB '
@@ -1165,6 +1330,7 @@ class StreamSourceImpl implements StreamSource {
           budget: budget,
           logger: _logger,
           filePath: filePath,
+          diskWindow: inMemory ? null : (plan.diskWindow ?? plan.limit),
           ram: inMemory ? ramPlan : null,
           ramFallback: inMemory ? null : ramPlan,
           onDiskFull: () => _diskFull('torrent file error'),
@@ -1173,13 +1339,20 @@ class StreamSourceImpl implements StreamSource {
           onMovedToRam: () async {
             _detachStorage(plan);
             onDisk = false;
-            await _deleteTorrentFile(filePath);
+            _openFiles.remove(spec);
+            if (disposableDir != null) {
+              await cleanupDisposableDir();
+            } else {
+              await _deleteTorrentFile(filePath);
+            }
             await budget.deletePack(key);
-            final bytes = torrent.saveResume();
-            await _writeResumeFile(key, bytes);
-            await _state?.putTorrentResumeData(key, bytes);
+            if (reservation == null) {
+              final bytes = torrent.saveResume();
+              await _writeResumeFile(key, bytes);
+              await _state?.putTorrentResumeData(key, bytes);
+            }
           },
-          onClosing: inMemory
+          onClosing: inMemory || disposableDir != null
               ? null
               : (stop) => budget.writePack(
                   PackInfo.closed(
@@ -1240,6 +1413,8 @@ class StreamSourceImpl implements StreamSource {
                 try {
                   await torrent.close();
                 } finally {
+                  await cleanupDisposableDir();
+                  await budget.deletePack(key);
                   releaseRam();
                   reservation.close();
                 }
@@ -1291,6 +1466,7 @@ class StreamSourceImpl implements StreamSource {
             await torrent.close();
             if (inMemory) releaseRam();
           } finally {
+            await cleanupDisposableDir();
             if (playbackUri != null) server?.unregister(playbackUri);
             if (serverCreated && server != null) {
               if (identical(_server, server)) _server = null;
@@ -1632,7 +1808,7 @@ class StreamSourceImpl implements StreamSource {
 
   /// Top-level cache entries (and aria2 control files) of the open streams.
   Set<String> _openNames() {
-    final names = <String>{};
+    final names = <String>{..._activeTorrentDirs};
     for (final path in {
       ..._openFiles.values,
       ...?_httpBackend?.activeWindowPaths,
@@ -1737,23 +1913,34 @@ class StreamSourceImpl implements StreamSource {
     required String kind,
     int? size,
     bool complete = false,
+    bool allowProbeFallback = false,
   }) async {
     await cacheDir.create(recursive: true);
-    final free = budget.fs.freeBytes(cacheDir.path);
+    final free = allowProbeFallback
+        ? _measure(() => budget.fs.freeBytes(cacheDir.path))
+        : budget.fs.freeBytes(cacheDir.path);
     final own = await budget.usedBytes();
     final cap = options.cacheLimitBytes;
     if (exactCacheLimit && cap != null) {
       return _StoragePlan(StorageMode.window, cap);
     }
-    final ramBudget = _ramBudget(budget);
-    final disk = storageBudget(free: free, ownUsed: own, userCapBytes: cap);
+    final int ramBudget;
+    if (allowProbeFallback) {
+      final totalRam = _measure(() => budget.fs.totalRamBytes());
+      ramBudget = totalRam == null ? 64 * 1024 * 1024 : ramBudgetBytes(totalRam);
+    } else {
+      ramBudget = _ramBudget(budget);
+    }
+    final disk = free == null
+        ? 0
+        : storageBudget(free: free, ownUsed: own, userCapBytes: cap);
     final speed = await _speed.stored();
     _observedDiskSpeed = speed;
     final mode = chooseMode(
       disk: disk,
       size: size,
       diskBytesPerSecond: speed,
-      minimal: cap == 0 || _diskCommitmentsFrozen,
+      minimal: cap == 0 || _diskCommitmentsFrozen || free == null,
     );
     final limit = mode == StorageMode.streaming ? streamingFloorBytes : disk;
     String gb(num? bytes) =>
@@ -1997,8 +2184,13 @@ final class _NativeTorrentSessionAdapter implements TorrentSessionAdapter {
 
   /// Session-wide settings; applied on every open so a changed setting also
   /// reaches torrents that are already running.
-  void apply(TransportOptions o) =>
-      applyTorrentSessionOptions(_session.native, o, _defaultUserAgent);
+  void apply(TransportOptions o, {int maxQueuedDiskBytes = 8 * 1024 * 1024}) =>
+      applyTorrentSessionOptions(
+        _session.native,
+        o,
+        _defaultUserAgent,
+        maxQueuedDiskBytes: maxQueuedDiskBytes,
+      );
 }
 
 final class _NativeTorrentHandleAdapter implements TorrentHandleAdapter {
@@ -2079,6 +2271,7 @@ final class _NativeTorrentSourceAdapter
     required CacheBudget budget,
     required AppLogger logger,
     required String filePath,
+    int? diskWindow,
     TorrentRam? ram,
     TorrentRam? ramFallback,
     Future<void> Function()? onDiskFull,
@@ -2090,6 +2283,7 @@ final class _NativeTorrentSourceAdapter
     budget: budget,
     logger: logger,
     filePath: filePath,
+    diskWindow: diskWindow,
     ram: ram,
     ramFallback: ramFallback,
     onDiskFull: onDiskFull,

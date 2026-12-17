@@ -323,6 +323,11 @@ final class PlaybackSession {
       );
     }
     InputTiming.flowMark('play', 'handle'); // transport handle ready
+    final terminalFailure = await _terminalHandleFailure(handle);
+    if (terminalFailure != null) {
+      await handle.dispose();
+      throw terminalFailure;
+    }
     // Two engines must not hold the hardware decoder and audio device at once
     // (Mi Box: the next clip's MediaCodec and AudioTrack failed while the last
     // player was still closing, log 2026-11-09 APP-06).
@@ -464,6 +469,35 @@ final class PlaybackSession {
       if (_disposed && error is! PlaybackSessionClosed) throw const PlaybackSessionClosed();
       Error.throwWithStackTrace(error, stack);
     }
+  }
+
+  /// Checks whether [handle] is already in a terminal failed state before
+  /// instantiating an engine controller or emitting a view state. Only
+  /// `transport.http.no_range_support` is allowed to fall through to direct
+  /// mpv playback.
+  Future<TransportFailure?> _terminalHandleFailure(StreamHandle handle) async {
+    SourceStatus? initial;
+    final sub = handle.status.listen(
+      (status) => initial ??= status,
+      onError: (Object _) {},
+    );
+    try {
+      for (var i = 0; i < 3 && initial == null; i++) {
+        await Future<void>.microtask(() {});
+      }
+    } finally {
+      await sub.cancel();
+    }
+    final status = initial;
+    if (status == null || status.state != SourceState.failed) return null;
+    final failure = status.failure;
+    if (failure != null && failure.code == 'transport.http.no_range_support') {
+      return null;
+    }
+    return failure ??
+        const TransportFailure.httpUnreachable(
+          cause: 'Source failed before playback engine start',
+        );
   }
 
   Future<void> _loadHlsSubtitles(PlaybackController controller, List<HlsRendition> renditions) async {

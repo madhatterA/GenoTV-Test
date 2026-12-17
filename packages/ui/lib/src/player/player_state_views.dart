@@ -6,6 +6,7 @@ import '../l10n/app_text.dart';
 
 import 'package:contracts/contracts.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'player_chrome_controller.dart';
 
@@ -178,7 +179,12 @@ class PlayerErrorOverlay extends StatefulWidget {
 }
 
 class _PlayerErrorOverlayState extends State<PlayerErrorOverlay> {
+  final FocusScopeNode _scopeNode = FocusScopeNode(
+    debugLabel: 'player-error-scope',
+  );
   final FocusNode _retryNode = FocusNode(debugLabel: 'player-error-retry');
+  final FocusNode _anotherNode = FocusNode(debugLabel: 'player-error-another');
+  final FocusNode _dismissNode = FocusNode(debugLabel: 'player-error-dismiss');
 
   @override
   void initState() {
@@ -192,7 +198,26 @@ class _PlayerErrorOverlayState extends State<PlayerErrorOverlay> {
   @override
   void dispose() {
     _retryNode.dispose();
+    _anotherNode.dispose();
+    _dismissNode.dispose();
+    _scopeNode.dispose();
     super.dispose();
+  }
+
+  KeyEventResult _trapDirectionalKeys(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final direction = switch (event.logicalKey) {
+      LogicalKeyboardKey.arrowLeft => TraversalDirection.left,
+      LogicalKeyboardKey.arrowRight => TraversalDirection.right,
+      LogicalKeyboardKey.arrowUp => TraversalDirection.up,
+      LogicalKeyboardKey.arrowDown => TraversalDirection.down,
+      _ => null,
+    };
+    if (direction == null) return KeyEventResult.ignored;
+    FocusManager.instance.primaryFocus?.focusInDirection(direction);
+    return KeyEventResult.handled;
   }
 
   @override
@@ -202,73 +227,101 @@ class _PlayerErrorOverlayState extends State<PlayerErrorOverlay> {
     final onRetry = widget.onRetry;
     final onTryAnotherSource = widget.onTryAnotherSource;
     final onClose = widget.onClose;
-    return AnimatedBuilder(
-      animation: chrome,
-      builder: (context, _) => Center(
-        child: TintedSurface.overMedia(
-          key: const ValueKey<String>('player-error-overlay'),
-          radius: RivuletRadius.large,
-          child: Padding(
-            padding: const EdgeInsets.all(RivuletSpacing.s24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Icon(
-                  errorIconFor(failure.code),
-                  color: RivuletTokens.of(context).colors.decorative,
-                  size: 40,
-                ),
-                const SizedBox(height: RivuletSpacing.s12),
-                AppText(
-                  AppStrings.of(context).player_errorTitle,
-                  style: RivuletTokens.of(context).typeStyles.title,
-                  textAlign: TextAlign.center,
-                ),
-                const SizedBox(height: RivuletSpacing.s8),
-                AppText(
-                  playerFailureMessage(failure, AppStrings.of(context)),
-                  key: const ValueKey<String>('player-error-message'),
-                  style: RivuletTokens.of(context).typeStyles.body,
-                  textAlign: TextAlign.center,
-                ),
-                const SizedBox(height: RivuletSpacing.s20),
-                Wrap(
-                  alignment: WrapAlignment.center,
-                  spacing: RivuletSpacing.s12,
-                  runSpacing: RivuletSpacing.s12,
+    return FocusScope(
+      node: _scopeNode,
+      autofocus: true,
+      onKeyEvent: _trapDirectionalKeys,
+      child: FocusTraversalGroup(
+        policy: OrderedTraversalPolicy(),
+        child: AnimatedBuilder(
+          animation: chrome,
+          builder: (context, _) => Center(
+            child: TintedSurface.overMedia(
+              key: const ValueKey<String>('player-error-overlay'),
+              radius: RivuletRadius.large,
+              child: Padding(
+                padding: const EdgeInsets.all(RivuletSpacing.s24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
-                    AppButton.primary(
-                      key: const ValueKey<String>('player-error-retry'),
-                      label: AppStrings.of(context).common_retry,
-                      focusNode: _retryNode,
-                      // Always enabled so it can take focus on arrival; the
-                      // 300 ms guard is checked when it is pressed.
-                      onActivate: () {
-                        if (!chrome.canDismissError) return;
-                        chrome.retryFromError();
-                        onRetry?.call();
-                      },
+                    Icon(
+                      errorIconFor(failure.code),
+                      color: RivuletTokens.of(context).colors.decorative,
+                      size: 40,
                     ),
-                    if (onTryAnotherSource != null)
-                      AppButton.secondary(
-                        key: const ValueKey<String>('player-error-another'),
-                        label: AppStrings.of(context).player_tryAnotherSource,
-                        overMedia: true,
-                        onActivate: chrome.canDismissError
-                            ? onTryAnotherSource
-                            : null,
-                      ),
-                    AppButton.secondary(
-                      key: const ValueKey<String>('player-error-dismiss'),
-                      label: AppStrings.of(context).common_close,
-                      overMedia: true,
-                      onActivate: chrome.canDismissError
-                          ? (onClose ?? chrome.dismissError)
-                          : null,
+                    const SizedBox(height: RivuletSpacing.s12),
+                    AppText(
+                      AppStrings.of(context).player_errorTitle,
+                      style: RivuletTokens.of(context).typeStyles.title,
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: RivuletSpacing.s8),
+                    AppText(
+                      playerFailureMessage(failure, AppStrings.of(context)),
+                      key: const ValueKey<String>('player-error-message'),
+                      style: RivuletTokens.of(context).typeStyles.body,
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: RivuletSpacing.s20),
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: RivuletSpacing.s12,
+                      runSpacing: RivuletSpacing.s12,
+                      children: <Widget>[
+                        FocusTraversalOrder(
+                          order: const NumericFocusOrder(1),
+                          child: AppButton.primary(
+                            key: const ValueKey<String>('player-error-retry'),
+                            label: AppStrings.of(context).common_retry,
+                            focusNode: _retryNode,
+                            autofocus: true,
+                            // Always enabled so it can take focus on arrival; the
+                            // 300 ms guard is checked when it is pressed.
+                            onActivate: () {
+                              if (!chrome.canDismissError) return;
+                              chrome.retryFromError();
+                              onRetry?.call();
+                            },
+                          ),
+                        ),
+                        if (onTryAnotherSource != null)
+                          FocusTraversalOrder(
+                            order: const NumericFocusOrder(2),
+                            child: AppButton.secondary(
+                              key: const ValueKey<String>(
+                                'player-error-another',
+                              ),
+                              label: AppStrings.of(
+                                context,
+                              ).player_tryAnotherSource,
+                              focusNode: _anotherNode,
+                              overMedia: true,
+                              // Always enabled so D-pad can reach it immediately;
+                              // enforce the 300 ms guard inside the callback.
+                              onActivate: () {
+                                if (!chrome.canDismissError) return;
+                                onTryAnotherSource();
+                              },
+                            ),
+                          ),
+                        FocusTraversalOrder(
+                          order: const NumericFocusOrder(3),
+                          child: AppButton.secondary(
+                            key: const ValueKey<String>('player-error-dismiss'),
+                            label: AppStrings.of(context).common_close,
+                            focusNode: _dismissNode,
+                            overMedia: true,
+                            onActivate: () {
+                              if (!chrome.canDismissError) return;
+                              (onClose ?? chrome.dismissError)();
+                            },
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
-              ],
+              ),
             ),
           ),
         ),

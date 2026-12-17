@@ -133,18 +133,78 @@ class StateSkeleton extends StatelessWidget {
   }
 }
 
-/// A recoverable notification beside retained content; never requests focus.
-class PartialStateBanner extends StatelessWidget {
+/// A recoverable notification banner with Retry / Dismiss actions.
+///
+/// When [autofocus] is true (default) and at least one action is present,
+/// wraps actions in a [FocusScope] with [OrderedTraversalPolicy] and requests
+/// focus post-frame on Retry (if present) or Dismiss so D-pad / keyboard users
+/// always reach Dismiss cleanly. Pass `autofocus: false` when placed beside
+/// retained content that must keep focus.
+class PartialStateBanner extends StatefulWidget {
   const PartialStateBanner({
     required this.message,
     this.onRetry,
     this.onDismiss,
+    this.autofocus = true,
     super.key,
   });
 
   final String message;
   final VoidCallback? onRetry;
   final VoidCallback? onDismiss;
+  final bool autofocus;
+
+  @override
+  State<PartialStateBanner> createState() => _PartialStateBannerState();
+}
+
+class _PartialStateBannerState extends State<PartialStateBanner> {
+  final FocusScopeNode _scopeNode = FocusScopeNode(
+    debugLabel: 'partial-state-banner-scope',
+  );
+  final FocusNode _retryNode = FocusNode(debugLabel: 'error-banner-retry');
+  final FocusNode _dismissNode = FocusNode(debugLabel: 'error-banner-dismiss');
+
+  bool get _hasActions => widget.onRetry != null || widget.onDismiss != null;
+
+  @override
+  void initState() {
+    super.initState();
+    _scheduleFocusPrimary();
+  }
+
+  @override
+  void didUpdateWidget(covariant PartialStateBanner oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final hadActions =
+        oldWidget.onRetry != null || oldWidget.onDismiss != null;
+    if ((widget.autofocus && !oldWidget.autofocus) ||
+        (_hasActions && !hadActions) ||
+        (oldWidget.onRetry != null &&
+            widget.onRetry == null &&
+            widget.onDismiss != null)) {
+      _scheduleFocusPrimary();
+    }
+  }
+
+  void _scheduleFocusPrimary() {
+    if (!widget.autofocus || !_hasActions) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !widget.autofocus) return;
+      final target = widget.onRetry != null ? _retryNode : _dismissNode;
+      if (target.context != null && target.canRequestFocus) {
+        target.requestFocus();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _retryNode.dispose();
+    _dismissNode.dispose();
+    _scopeNode.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -163,18 +223,42 @@ class PartialStateBanner extends StatelessWidget {
           Expanded(
             child: Semantics(
               liveRegion: true,
-              child: AppText(message, style: tokens.typeStyles.caption),
+              child: AppText(widget.message, style: tokens.typeStyles.caption),
             ),
           ),
-          if (onRetry != null)
-            AppTextButton(
-              label: (labels?.retry ?? strings.common_retry),
-              onActivate: onRetry,
-            ),
-          if (onDismiss != null)
-            AppTextButton(
-              label: (labels?.dismiss ?? strings.common_dismiss),
-              onActivate: onDismiss,
+          if (_hasActions)
+            FocusScope(
+              node: _scopeNode,
+              autofocus: widget.autofocus,
+              child: FocusTraversalGroup(
+                policy: OrderedTraversalPolicy(),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (widget.onRetry != null)
+                      FocusTraversalOrder(
+                        order: const NumericFocusOrder(1),
+                        child: AppTextButton(
+                          focusNode: _retryNode,
+                          autofocus: widget.autofocus,
+                          label: (labels?.retry ?? strings.common_retry),
+                          onActivate: widget.onRetry,
+                        ),
+                      ),
+                    if (widget.onDismiss != null)
+                      FocusTraversalOrder(
+                        order: const NumericFocusOrder(2),
+                        child: AppTextButton(
+                          focusNode: _dismissNode,
+                          autofocus:
+                              widget.autofocus && widget.onRetry == null,
+                          label: (labels?.dismiss ?? strings.common_dismiss),
+                          onActivate: widget.onDismiss,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
             ),
         ],
       ),

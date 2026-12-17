@@ -60,7 +60,7 @@ void main() {
     collector.collect(
       playback: const {
         'url': 'https://user:secret@example.test/video.mkv?token=abc123',
-        'path': '/Users/fixture_user/private/video.mkv',
+        'path': '/Users/name/private/video.mkv',
       },
     );
     final text = collector.toReportText();

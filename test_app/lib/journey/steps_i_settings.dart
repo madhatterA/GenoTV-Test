@@ -22,7 +22,7 @@ Future<void> _openSettings(JourneyContext c) async {
 
 /// Exercises one settings page: every toggle flipped and restored, every
 /// choice row opened, another value picked and the original put back.
-Future<String> _exercise(JourneyContext c, String section) async {
+Future<String> exerciseSettingsSection(JourneyContext c, String section) async {
   final rows = c.d.keysWithPrefix('setting-').where((e) => e != 'setting-app.language').toList();
   final lines = <String>[];
   final problems = <String>[];
@@ -51,7 +51,7 @@ Future<String> _exercise(JourneyContext c, String section) async {
       problems.add('$id disappeared from $section');
       continue;
     }
-    final original = c.app.settingsStore.read(id);
+    final original = c.settingsStore.read(id);
     if (c.d.isToggle(row)) {
       final v = c.d.toggleValue(row);
       await c.d.activate(k(row));
@@ -75,7 +75,7 @@ Future<String> _exercise(JourneyContext c, String section) async {
         return null;
       }
 
-      double stored() => double.tryParse(c.app.settingsStore.read(id) ?? def.defaultValue) ?? 0;
+      double stored() => double.tryParse(c.settingsStore.read(id) ?? def.defaultValue) ?? 0;
       final before = stored();
       final down = button(en.settings_decrease);
       final up = button(en.settings_increase);
@@ -96,10 +96,16 @@ Future<String> _exercise(JourneyContext c, String section) async {
       await c.pause(450);
       final opts = c.d.keysWithPrefix('choice-option-');
       if (opts.isEmpty) {
+        if (c.d.exists(k('detail-$section'))) {
+          // Never blindly pop detail-$section when no picker opened: doing so
+          // leaves the section and drops all sibling rows.
+          problems.add('$id opened no picker');
+          continue;
+        }
         await c.d.back();
         await c.pause(300);
         if (!c.d.exists(k(row)) && !c.d.exists(k('settings-root-scroll'))) await c.d.back();
-        if (c.app.settingsStore.read(id) != original) problems.add('$id changed by opening the row');
+        if (c.settingsStore.read(id) != original) problems.add('$id changed by opening the row');
         lines.add('$id opens something');
         continue;
       }
@@ -117,12 +123,12 @@ Future<String> _exercise(JourneyContext c, String section) async {
         }
         await c.pause(300);
       }
-      if (c.app.settingsStore.read(id) != original) {
+      if (c.settingsStore.read(id) != original) {
         // Put the stored value back directly so the user's settings stay intact.
         if (original == null) {
-          await c.app.settingsStore.delete(id);
+          await c.settingsStore.delete(id);
         } else {
-          await c.app.settingsStore.write(id, original);
+          await c.settingsStore.write(id, original);
         }
         // An unset (default) value has no UI way back: picking an option stores it.
         if (original != null) problems.add('$id: value not restored through the UI (restored directly)');
@@ -165,7 +171,7 @@ StepList stepsI() => [
       final rows = c.d.keysWithPrefix('setting-').length;
       if (rows == 0) fails.add('$sec shows no settings');
       try {
-        out.add(await _exercise(c, sec.substring(8)));
+        out.add(await exerciseSettingsSection(c, sec.substring(8)));
       } on StepFail catch (e) {
         fails.add(e.message);
       }

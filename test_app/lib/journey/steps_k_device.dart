@@ -44,7 +44,13 @@ StepList stepsK() => [
   }),
   _s('K3', 'Pull down on Home reloads', 'swipe down from the top of Home',
       'a refresh indicator shows and the rows come back', (c) async {
-    _only(c, 'phone');
+    if (c.isTv || c.d.kind != 'phone') {
+      throw StepNotRun(
+        c.isTv
+            ? 'phone only; TV has no pull-to-refresh'
+            : 'phone only; this run is ${c.d.kind}',
+      );
+    }
     await c.goHome();
     await c.d.scroll(Dir.up, ticks: 4);
     await c.pause(500);

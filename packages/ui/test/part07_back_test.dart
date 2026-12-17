@@ -176,4 +176,129 @@ void main() {
     expect(pushed, findsNothing);
     debugDefaultTargetPlatformOverride = null;
   });
+
+  group('N12 BackDispatcher LIFO fall-through', () {
+    test('iterates LIFO until a handler returns true', () {
+      final dispatcher = BackDispatcher();
+      final calls = <String>[];
+      dispatcher.register(() {
+        calls.add('bottom');
+        return true;
+      });
+      dispatcher.register(() {
+        calls.add('middle');
+        return false;
+      });
+      dispatcher.register(() {
+        calls.add('top');
+        return false;
+      });
+
+      expect(dispatcher.dispatch(), isTrue);
+      expect(calls, ['top', 'middle', 'bottom']);
+    });
+
+    test('stops as soon as a higher handler consumes back', () {
+      final dispatcher = BackDispatcher();
+      final calls = <String>[];
+      dispatcher.register(() {
+        calls.add('bottom');
+        return true;
+      });
+      dispatcher.register(() {
+        calls.add('top');
+        return true;
+      });
+
+      expect(dispatcher.dispatch(), isTrue);
+      expect(calls, ['top']);
+    });
+
+    test('returns false when all handlers decline and tolerates unregistering', () {
+      final dispatcher = BackDispatcher();
+      final calls = <String>[];
+      late VoidCallback unregMiddle;
+      dispatcher.register(() {
+        calls.add('bottom');
+        return false;
+      });
+      unregMiddle = dispatcher.register(() {
+        calls.add('middle');
+        return false;
+      });
+      dispatcher.register(() {
+        calls.add('top');
+        unregMiddle();
+        return false;
+      });
+
+      expect(dispatcher.dispatch(), isFalse);
+      expect(calls, ['top', 'bottom']);
+    });
+  });
+
+  group('N16 desktop Escape and Backspace shell back routing', () {
+    testWidgets(
+      'Escape and Backspace run BackDispatcher on root tabs, return to Home on non-Home root, and never quit on Home',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+        var exits = 0;
+        final shell = await _pump(
+          tester,
+          size: const Size(1280, 800),
+          onExit: () => exits++,
+        );
+
+        // Register a BackDispatcher handler on Home root.
+        final dispatcher = AppShellScope.maybeOf(
+          tester.element(find.byKey(const ValueKey<String>('push-home'))),
+        )!;
+        var handledCount = 0;
+        var consume = true;
+        final unregister = dispatcher.register(() {
+          handledCount++;
+          return consume;
+        });
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pump();
+        expect(handledCount, 1);
+        expect(exits, 0);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+        await tester.pump();
+        expect(handledCount, 2);
+        expect(exits, 0);
+
+        // When handler declines on Home root, Desktop Escape/Backspace must not quit.
+        consume = false;
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+        await tester.pump();
+        expect(handledCount, 4);
+        expect(exits, 0);
+        unregister();
+
+        // Non-Home root tab: Escape returns to Home without quitting.
+        _select(tester, 'settings');
+        await tester.pumpAndSettle();
+        expect(shell.activeId, 'settings');
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(shell.activeId, 'home');
+        expect(exits, 0);
+
+        // Non-Home root tab: Backspace also returns to Home without quitting.
+        _select(tester, 'settings');
+        await tester.pumpAndSettle();
+        expect(shell.activeId, 'settings');
+        await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+        await tester.pumpAndSettle();
+        expect(shell.activeId, 'home');
+        expect(exits, 0);
+        debugDefaultTargetPlatformOverride = null;
+      },
+    );
+  });
 }

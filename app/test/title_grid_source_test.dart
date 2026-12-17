@@ -103,7 +103,7 @@ void main() {
     );
     expect(
       requests.single.queryParameters,
-      containsPair('with_production_country', 'GB'),
+      containsPair('with_origin_country', 'GB'),
     );
     expect(
       requests.single.queryParameters,

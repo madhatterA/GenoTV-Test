@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:contracts/fakes.dart';
 
 import 'package:content_sources/content_sources.dart';
+import 'package:core/core.dart' show RequestCancelToken;
 import 'package:contracts/contracts.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -36,6 +37,9 @@ class _Client extends TmdbClient {
     bool crew = false,
     String? searchText,
     bool trending = false,
+    bool instant = false,
+    int? searchLimit,
+    RequestCancelToken? cancel,
   }) async {
     requests.add((isTv: isTv, genreIds: genreIds, page: page));
     return const TmdbTitlePage(items: []);

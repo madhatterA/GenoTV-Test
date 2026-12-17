@@ -14,6 +14,8 @@ import '../components/pull_refresh.dart';
 import '../components/artwork.dart';
 import '../components/hints_scope.dart';
 import '../focus/focus_memory.dart';
+import '../focus/focusable_action.dart';
+import '../navigation/back_dispatcher.dart';
 import '../navigation/page_entry_focus.dart';
 import '../platform/adaptive_behavior.dart';
 import '../platform/form_factor.dart';
@@ -65,10 +67,15 @@ const int _tvHeroPreloadCount = 3;
 
 class _HomeScreenState extends State<HomeScreen> {
   final FocusMemory _memory = FocusMemory();
+  final ScrollController _scroll = ScrollController();
 
   /// Row titles already drawn; a row that shows up later (its data arrived)
   /// fades in instead of popping.
   final Set<String> _shownTitles = <String>{};
+
+  BackDispatcher? _backDispatcher;
+  VoidCallback? _unregisterBack;
+  late HomeLoadState _lastLoadState = widget.viewModel.loadState;
 
   // Part B: secondary-action gate + hero collapse/Back-staging focus plumbing.
   //
@@ -155,6 +162,45 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final dispatcher = AppShellScope.maybeOf(context);
+    if (dispatcher != _backDispatcher) {
+      _unregisterBack?.call();
+      _backDispatcher = dispatcher;
+      _unregisterBack = dispatcher?.register(_handleBack);
+    }
+  }
+
+  void _scheduleHeroFocusAfterLoad() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || widget.viewModel.loadState != HomeLoadState.content) {
+        return;
+      }
+      if (!TickerMode.valuesOf(context).enabled) return;
+      if (ModalRoute.of(context)?.isCurrent == false) return;
+      if (!focusRingVisibleFor(AdaptiveBehavior.of(context).inputMode)) {
+        return;
+      }
+      final current = FocusManager.instance.primaryFocus;
+      final currentContext = current?.context;
+      final focusLost =
+          current == null ||
+          current == FocusManager.instance.rootScope ||
+          current is FocusScopeNode ||
+          currentContext == null;
+      final insideHome =
+          currentContext != null &&
+          currentContext.findAncestorStateOfType<_HomeScreenState>() == this;
+      if (!focusLost && !insideHome) return;
+      if (_heroPlayFocusNode.context != null &&
+          _heroPlayFocusNode.canRequestFocus) {
+        _heroPlayFocusNode.requestFocus();
+      }
+    });
+  }
+
   /// Fetches and decodes the hero items' pictures (the same provider the
   /// hero paints with, so the image-cache key matches), first item first, so
   /// paging the hero never waits on the network. TV loads the first
@@ -212,40 +258,102 @@ class _HomeScreenState extends State<HomeScreen> {
     setState(() => _firstRowFocused = focused);
   }
 
-  /// Back-staging: pressing Back while focus is in the first shelf row
-  /// returns focus to the hero (the previously-focused action, defaulting
-  /// to Play) instead of leaving the screen. A second Back — focus already
-  /// in the hero — is left unhandled so it propagates to the shell, per the
-  /// Phase file step 6: "Back below the first row first moves to the top
-  /// row; the next Back goes to the shell."
+  bool _isShelfFocused() {
+    if (_firstRowFocused) return true;
+    final current = FocusManager.instance.primaryFocus;
+    if (current == null || _heroFocusScope.hasFocus) return false;
+    final ctx = current.context;
+    if (ctx == null) return false;
+    if (ctx.findAncestorStateOfType<_HomeScreenState>() != this) return false;
+    return ctx.findAncestorWidgetOfExactType<MediaRow>() != null;
+  }
+
+  bool _handleBack() {
+    if (!mounted) return false;
+    if (!TickerMode.valuesOf(context).enabled) return false;
+    if (ModalRoute.of(context)?.isCurrent == false) return false;
+    if (widget.viewModel.loadState != HomeLoadState.content) return false;
+    if (!_isShelfFocused()) return false;
+    _returnToHero(preferPlay: false);
+    return true;
+  }
+
+  void _focusHeroTarget(FocusNode target) {
+    if (!mounted) return;
+    final targetCtx = target.context;
+    final resolved =
+        (targetCtx != null && targetCtx.mounted && target.canRequestFocus)
+        ? target
+        : _heroPlayFocusNode;
+    final ctx = resolved.context;
+    if (ctx != null && ctx.mounted && resolved.canRequestFocus) {
+      FocusTraversalPolicy.defaultTraversalRequestFocusCallback(resolved);
+    }
+  }
+
+  void _returnToHero({required bool preferPlay}) {
+    if (_firstRowFocused || !_heroFocusEntered) {
+      setState(() {
+        _firstRowFocused = false;
+        _heroFocusEntered = true;
+      });
+    }
+    final target = preferPlay
+        ? _heroPlayFocusNode
+        : (_lastHeroFocusNode ?? _heroPlayFocusNode);
+    if (_scroll.hasClients && _scroll.offset > 0) {
+      final duration = effectiveDuration(context, RivuletMotion.base);
+      if (duration == Duration.zero) {
+        _scroll.jumpTo(0);
+        WidgetsBinding.instance.addPostFrameCallback(
+          (_) => _focusHeroTarget(target),
+        );
+      } else {
+        unawaited(
+          _scroll
+              .animateTo(0, duration: duration, curve: RivuletMotion.easeOut)
+              .whenComplete(() {
+                WidgetsBinding.instance.addPostFrameCallback(
+                  (_) => _focusHeroTarget(target),
+                );
+              }),
+        );
+        final ctx = target.context;
+        if (ctx != null && ctx.mounted) {
+          WidgetsBinding.instance.addPostFrameCallback(
+            (_) => _focusHeroTarget(target),
+          );
+        }
+      }
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => _focusHeroTarget(target),
+    );
+  }
+
+  /// Back-staging: pressing Back while focus is in any shelf row (`row 0..N`)
+  /// scrolls back to top and returns focus to the hero (the previously-focused
+  /// action, defaulting to Play) instead of leaving the screen. A second Back
+  /// — focus already in the hero — declines so it reaches the shell/exit.
   KeyEventResult _onKeyEvent(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
     final up = event.logicalKey == LogicalKeyboardKey.arrowUp;
-    // Android remote Back also sends a pop route; only that path handles it.
+    // Android remote Back also sends a pop route handled via BackDispatcher.
     final isBack =
         event.logicalKey == LogicalKeyboardKey.escape ||
         event.logicalKey == LogicalKeyboardKey.backspace;
     // Up from the first row goes to the hero's buttons, which the collapsed
-    // hero has moved out of the traversal geometry (DESIGN_SPEC
-    // §6.4 rule 4).
-    if (!_firstRowFocused || !(isBack || up)) {
-      return KeyEventResult.ignored;
+    // hero has moved out of the traversal geometry (DESIGN_SPEC §6.4 rule 4).
+    if (up && _firstRowFocused) {
+      _returnToHero(preferPlay: true);
+      return KeyEventResult.handled;
     }
-    // The collapsed hero is out of focus traversal; expand it, then focus.
-    setState(() {
-      _firstRowFocused = false;
-      _heroFocusEntered = true;
-    });
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      // Up lands on Play (DESIGN_SPEC §6.4 rule 4); Back returns to the
-      // action focus last had.
-      final target = up
-          ? _heroPlayFocusNode
-          : (_lastHeroFocusNode ?? _heroPlayFocusNode);
-      FocusTraversalPolicy.defaultTraversalRequestFocusCallback(target);
-    });
-    return KeyEventResult.handled;
+    if (isBack && _isShelfFocused()) {
+      _returnToHero(preferPlay: false);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
   }
 
   @override
@@ -256,6 +364,11 @@ class _HomeScreenState extends State<HomeScreen> {
       oldWidget.viewModel.removeListener(_onViewModelChanged);
       widget.viewModel.addListener(_onViewModelChanged);
       _shownTitles.clear();
+      final becameContent =
+          _lastLoadState == HomeLoadState.loading &&
+          widget.viewModel.loadState == HomeLoadState.content;
+      _lastLoadState = widget.viewModel.loadState;
+      if (becameContent) _scheduleHeroFocusAfterLoad();
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _precacheHero();
       });
@@ -264,8 +377,15 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _onViewModelChanged() {
     if (!mounted) return;
-    var changed = !identical(_shownRows, widget.viewModel.rows);
+    final loadStateChanged = _lastLoadState != widget.viewModel.loadState;
+    final becameContent =
+        _lastLoadState == HomeLoadState.loading &&
+        widget.viewModel.loadState == HomeLoadState.content;
+    _lastLoadState = widget.viewModel.loadState;
+    final changed =
+        loadStateChanged || !identical(_shownRows, widget.viewModel.rows);
     if (changed) setState(() {});
+    if (becameContent) _scheduleHeroFocusAfterLoad();
   }
 
   Object? _rowsKey;
@@ -276,10 +396,14 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    _unregisterBack?.call();
+    _unregisterBack = null;
+    _backDispatcher = null;
     widget.viewModel.removeListener(_onViewModelChanged);
     _entry?.release(_heroPlayFocusNode);
     _heroFocusScope.removeListener(_onHeroFocusScopeChanged);
     _firstRowFocusScope.removeListener(_onFirstRowFocusScopeChanged);
+    _scroll.dispose();
     _heroFocusScope.dispose();
     _firstRowFocusScope.dispose();
     _heroPlayFocusNode.dispose();
@@ -423,6 +547,7 @@ class _HomeScreenState extends State<HomeScreen> {
               onRefresh: () async => widget.onRetry?.call(),
               child: ListView(
                 key: const ValueKey<String>('home-scroll'),
+                controller: _scroll,
                 padding: EdgeInsets.zero,
                 children: children,
               ),

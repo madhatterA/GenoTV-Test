@@ -29,15 +29,15 @@ void main() {
     }
   });
 
-  test('type sizes: phone/desktop caption 14, TV body 20 / caption 17', () {
+  test('type sizes: P11 3-tier desktop/TV body 16, label 15, caption 14', () {
     final phone = RivuletTokens.dark(tv: false).typeStyles;
     final tv = RivuletTokens.dark(tv: true).typeStyles;
     expect(phone.caption.fontSize, greaterThanOrEqualTo(14));
     expect(phone.body.fontSize, greaterThanOrEqualTo(14));
-    expect(tv.body.fontSize, 20);
-    expect(tv.label.fontSize, 18);
-    expect(tv.caption.fontSize, 17);
-    expect(tv.display.fontSize, 38);
+    expect(tv.body.fontSize, 16);
+    expect(tv.label.fontSize, 15);
+    expect(tv.caption.fontSize, 14);
+    expect(tv.display.fontSize, 34);
     expect(tv.caption.color, const Color(0xBFFFFFFF));
   });
 

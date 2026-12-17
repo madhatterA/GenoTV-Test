@@ -217,7 +217,7 @@ void main() {
       }
       expect(FocusRingPainter.offset, 3);
       // 5. glyphs per tier
-      expect(RivuletControlSize.m.glyph(ff), ff == FormFactor.tv ? 24 : 20);
+      expect(RivuletControlSize.m.glyph(ff), 20);
       final icons = tester.widgetList<Icon>(
         find.descendant(
           of: find.byKey(const ValueKey('l')),

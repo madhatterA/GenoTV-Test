@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:phosphor_flutter/phosphor_flutter.dart';
 
+import '../../focus/focusable_action.dart';
 import '../../theme/stats_colors.dart';
 import 'player_stats.dart';
 import 'stats_popover.dart';
@@ -102,25 +103,29 @@ class _StatsOverlayState extends State<StatsOverlay> {
                       style: TextStyle(fontWeight: FontWeight.w700),
                     ),
                   ),
-                  IconButton(
-                    key: const ValueKey<String>('stats-copy'),
-                    tooltip: AppStrings.of(context).player_copyDebug,
-                    visualDensity: VisualDensity.compact,
-                    iconSize: 18,
-                    color: StatsColors.text,
-                    onPressed: () => Clipboard.setData(
-                      ClipboardData(text: statsAsText(groups)),
+                  FocusRing(
+                    child: IconButton(
+                      key: const ValueKey<String>('stats-copy'),
+                      tooltip: AppStrings.of(context).player_copyDebug,
+                      visualDensity: VisualDensity.compact,
+                      iconSize: 18,
+                      color: StatsColors.text,
+                      onPressed: () => Clipboard.setData(
+                        ClipboardData(text: statsAsText(groups)),
+                      ),
+                      icon: const Icon(PhosphorIconsRegular.copy),
                     ),
-                    icon: const Icon(PhosphorIconsRegular.copy),
                   ),
-                  IconButton(
-                    key: const ValueKey<String>('stats-close'),
-                    tooltip: AppStrings.of(context).common_close,
-                    visualDensity: VisualDensity.compact,
-                    iconSize: 18,
-                    color: StatsColors.text,
-                    onPressed: widget.onClose,
-                    icon: const Icon(PhosphorIconsRegular.x),
+                  FocusRing(
+                    child: IconButton(
+                      key: const ValueKey<String>('stats-close'),
+                      tooltip: AppStrings.of(context).common_close,
+                      visualDensity: VisualDensity.compact,
+                      iconSize: 18,
+                      color: StatsColors.text,
+                      onPressed: widget.onClose,
+                      icon: const Icon(PhosphorIconsRegular.x),
+                    ),
                   ),
                 ],
               ),

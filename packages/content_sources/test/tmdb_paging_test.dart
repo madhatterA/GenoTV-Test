@@ -78,8 +78,7 @@ void main() {
           'page': '2',
           'include_adult': 'false',
           'with_genres': '28,18',
-          if (tv) 'with_origin_country': 'US',
-          if (!tv) 'with_production_country': 'US',
+          'with_origin_country': 'US',
           '$date.gte': '2000-01-01',
           '$date.lte': '2020-12-31',
           'sort_by': switch (sort) {
@@ -94,6 +93,111 @@ void main() {
         expect(result.hasMore, isFalse);
       });
     }
+  }
+  test(
+    'strict person rejects generic and mismatched responses before caching',
+    () async {
+      final source = TmdbClient(
+        http: ProviderHttp(),
+        baseUrl: Uri.parse('http://127.0.0.1:${server.port}/api/catalogue'),
+      );
+      for (final filter in [
+        null,
+        {'role': 'crew', 'id': 101},
+        {'role': 'cast', 'id': 202},
+      ]) {
+        respond = (_) => {
+          'results': [title(4)],
+          'person_filter': filter,
+        };
+        await expectLater(
+          source.titlePage(isTv: false, personId: 101),
+          throwsA(isA<ContentSourceFailure>()),
+        );
+      }
+      respond = (_) => {
+        'results': [title(3)],
+        'person_filter': {'role': 'cast', 'id': 101},
+      };
+      expect(
+        (await source.titlePage(isTv: false, personId: 101)).items.single.id,
+        3,
+      );
+      expect(requests, hasLength(4));
+    },
+  );
+  test(
+    'strict person requires matching typed TV and combined credits',
+    () async {
+      final source = TmdbClient(
+        http: ProviderHttp(),
+        baseUrl: Uri.parse('http://127.0.0.1:${server.port}/api/catalogue'),
+      );
+      respond = (_) => {'id': 202, 'cast': [], 'crew': []};
+      await expectLater(
+        source.titlePage(isTv: true, personId: 101),
+        throwsA(isA<ContentSourceFailure>()),
+      );
+      await expectLater(
+        source.personCreditCounts(101),
+        throwsA(isA<ContentSourceFailure>()),
+      );
+      respond = (_) => {
+        'id': 101,
+        'cast': [
+          {...title(1, tv: true), 'media_type': 'tv'},
+        ],
+        'crew': [],
+      };
+      expect(await source.personCreditCounts(101), (movies: 0, tv: 1));
+      expect(
+        (await source.titlePage(isTv: true, personId: 101)).items.single.id,
+        1,
+      );
+    },
+  );
+  for (final strict in [true, false]) {
+    test('person filter survives strict=$strict and pagination', () async {
+      final base = 'http://127.0.0.1:${server.port}';
+      final prefix = strict ? '/api/catalogue' : '';
+      final source = TmdbClient(
+        http: ProviderHttp(),
+        baseUrl: Uri.parse('$base$prefix'),
+      );
+      respond = (uri) => {
+        'results': [title(1)],
+        'total_pages': 2,
+        if (strict)
+          'person_filter': {
+            'role': uri.queryParameters.containsKey('with_cast')
+                ? 'cast'
+                : 'crew',
+            'id': 101,
+          },
+      };
+      for (final crew in [false, true]) {
+        for (final page in [1, 2]) {
+          await source.titlePage(
+            isTv: false,
+            personId: 101,
+            crew: crew,
+            page: page,
+          );
+          expect(requests.last.path, '$prefix/discover/movie');
+          expect(
+            requests.last.queryParameters[crew ? 'with_crew' : 'with_cast'],
+            '101',
+          );
+          expect(
+            requests.last.queryParameters.containsKey(
+              crew ? 'with_cast' : 'with_crew',
+            ),
+            isFalse,
+          );
+          expect(requests.last.queryParameters['page'], '$page');
+        }
+      }
+    });
   }
   test('movie person cast and crew mapping; cap 500', () async {
     respond = (_) => {
@@ -429,5 +533,69 @@ void main() {
     expect(() => countries.add(countries.first), throwsUnsupportedError);
     await client.countries();
     expect(requests, hasLength(2));
+  });
+
+  test('all 36 countries route correctly for GenoMeta trending/discover and direct TMDB discover', () async {
+    final countries = await client.countries();
+    expect(countries, hasLength(36));
+
+    final geno = TmdbClient(
+      http: ProviderHttp(),
+      baseUrl: Uri.parse('http://127.0.0.1:${server.port}/api/catalogue'),
+    );
+
+    for (final country in countries) {
+      final code = country.code;
+
+      // 1. GenoMeta movie trending + country -> /api/catalogue/discover/movie
+      requests.clear();
+      await geno.titlePage(isTv: false, trending: true, countryCode: code);
+      expect(requests.single.path, '/api/catalogue/discover/movie');
+      expect(requests.single.queryParameters['with_production_country'], code);
+      expect(
+        requests.single.queryParameters.containsKey('with_origin_country'),
+        isFalse,
+      );
+
+      // 2. GenoMeta TV trending + country -> /api/catalogue/discover/tv
+      requests.clear();
+      await geno.titlePage(isTv: true, trending: true, countryCode: code);
+      expect(requests.single.path, '/api/catalogue/discover/tv');
+      expect(requests.single.queryParameters['with_origin_country'], code);
+      expect(
+        requests.single.queryParameters.containsKey('with_production_country'),
+        isFalse,
+      );
+
+      // 3. GenoMeta movie & TV discover + country (page 2 bypasses page-1 cache)
+      requests.clear();
+      await geno.titlePage(isTv: false, page: 2, countryCode: code);
+      expect(requests.single.path, '/api/catalogue/discover/movie');
+      expect(requests.single.queryParameters['with_production_country'], code);
+
+      requests.clear();
+      await geno.titlePage(isTv: true, page: 2, countryCode: code);
+      expect(requests.single.path, '/api/catalogue/discover/tv');
+      expect(requests.single.queryParameters['with_origin_country'], code);
+
+      // 4. Direct TMDB movie & TV discover + country both use with_origin_country
+      requests.clear();
+      await client.titlePage(isTv: false, countryCode: code);
+      expect(requests.single.path, '/discover/movie');
+      expect(requests.single.queryParameters['with_origin_country'], code);
+      expect(
+        requests.single.queryParameters.containsKey('with_production_country'),
+        isFalse,
+      );
+
+      requests.clear();
+      await client.titlePage(isTv: true, countryCode: code);
+      expect(requests.single.path, '/discover/tv');
+      expect(requests.single.queryParameters['with_origin_country'], code);
+      expect(
+        requests.single.queryParameters.containsKey('with_production_country'),
+        isFalse,
+      );
+    }
   });
 }

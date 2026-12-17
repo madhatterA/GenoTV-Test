@@ -7,6 +7,7 @@ import 'torrent_fetch.dart';
 // descriptors for the whole process, and libtorrent's default of 200 peers
 // exhausted it mid-playback (EMFILE took out logging, mpv and range reads).
 const int _defaultConnections = 200;
+const int _defaultMaxQueuedDiskBytes = 8 * 1024 * 1024;
 const int _socks5 = 2;
 const int _socks5Auth = 3;
 
@@ -18,8 +19,9 @@ int _lowest(int a, int b) => a <= 0 ? b : (b <= 0 ? a : (a < b ? a : b));
 void applyTorrentSessionOptions(
   LtFfiSession session,
   TransportOptions o,
-  String defaultUserAgent,
-) {
+  String defaultUserAgent, {
+  int maxQueuedDiskBytes = _defaultMaxQueuedDiskBytes,
+}) {
   final proxy = _torrentProxy(o.proxy);
   session.applySettings({
     'download_rate_limit':
@@ -27,6 +29,10 @@ void applyTorrentSessionOptions(
     'upload_rate_limit': '${o.torrentUploadBytesPerSecond}',
     'connections_limit':
         '${o.connectionsLimit > 0 ? o.connectionsLimit : _defaultConnections}',
+    // Cap libtorrent's in-flight partial-piece write RAM at 8-16 MiB so large
+    // 30 GiB streams stay flat in memory on 2 GiB RAM devices.
+    'max_queued_disk_bytes':
+        '${maxQueuedDiskBytes.clamp(8 * 1024 * 1024, 16 * 1024 * 1024)}',
     'enable_dht': o.dht ? '1' : '0',
     'dht_bootstrap_nodes':
         'dht.libtorrent.org:25401,router.bittorrent.com:6881,router.utorrent.com:6881,dht.transmissionbt.com:6881',

@@ -64,12 +64,22 @@ InputMode _initialInputMode(bool isTv, Size size) {
 class AdaptiveBehavior extends StatefulWidget {
   const AdaptiveBehavior({
     this.capabilities = const PlatformCapabilities(),
+    this.initialInputMode,
+    this.inputModeNotifier,
     required this.child,
     super.key,
   });
 
   final PlatformCapabilities capabilities;
+  final InputMode? initialInputMode;
+  final ValueNotifier<InputMode>? inputModeNotifier;
   final Widget child;
+
+  /// Live [InputMode] notifier owned by the enclosing [AdaptiveBehavior], if
+  /// any. Modal routes pass this through so opening a dialog, sheet, or menu
+  /// never resets Desktop keyboard mode back to pointer.
+  static ValueNotifier<InputMode>? inputModeNotifierOf(BuildContext context) =>
+      context.getInheritedWidgetOfExactType<_InputScope>()?.notifier;
 
   static PlatformCapabilities capabilitiesOf(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<_Config>()?.capabilities ??
@@ -134,8 +144,9 @@ class AdaptiveBehavior extends StatefulWidget {
       profile.formFactor,
       MediaQuery.sizeOf(context),
     );
-    if (profile.inputMode == InputMode.touch)
+    if (profile.inputMode == InputMode.touch) {
       return RivuletSizes.touchHitTarget;
+    }
     return sizes.minHitTarget ?? 0;
   }
 
@@ -156,35 +167,69 @@ class AdaptiveBehavior extends StatefulWidget {
 }
 
 class _AdaptiveBehaviorState extends State<AdaptiveBehavior> {
-  late final ValueNotifier<InputMode> _mode = ValueNotifier(
-    _initialInputMode(widget.capabilities.isTv, MediaQuery.sizeOf(context)),
-  );
+  ValueNotifier<InputMode>? _ownedMode;
+  bool _listening = false;
+
+  ValueNotifier<InputMode> get _mode =>
+      widget.inputModeNotifier ??
+      (_ownedMode ??= ValueNotifier<InputMode>(
+        widget.initialInputMode ??
+            _initialInputMode(
+              widget.capabilities.isTv,
+              MediaQuery.sizeOf(context),
+            ),
+      ));
 
   bool get _isTv => widget.capabilities.isTv;
+
+  void _syncListeners() {
+    final shouldListen = widget.inputModeNotifier == null;
+    if (shouldListen == _listening) return;
+    if (shouldListen) {
+      GestureBinding.instance.pointerRouter.addGlobalRoute(_onPointer);
+      HardwareKeyboard.instance.addHandler(_onKey);
+    } else {
+      GestureBinding.instance.pointerRouter.removeGlobalRoute(_onPointer);
+      HardwareKeyboard.instance.removeHandler(_onKey);
+    }
+    _listening = shouldListen;
+  }
 
   @override
   void initState() {
     super.initState();
-    GestureBinding.instance.pointerRouter.addGlobalRoute(_onPointer);
-    HardwareKeyboard.instance.addHandler(_onKey);
+    _syncListeners();
   }
 
   @override
   void didUpdateWidget(AdaptiveBehavior oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.inputModeNotifier != widget.inputModeNotifier) {
+      if (widget.inputModeNotifier != null) {
+        _ownedMode?.dispose();
+        _ownedMode = null;
+      }
+      _syncListeners();
+    }
     if (_isTv) _set(InputMode.remote);
   }
 
   @override
   void dispose() {
-    GestureBinding.instance.pointerRouter.removeGlobalRoute(_onPointer);
-    HardwareKeyboard.instance.removeHandler(_onKey);
-    _mode.dispose();
+    if (_listening) {
+      GestureBinding.instance.pointerRouter.removeGlobalRoute(_onPointer);
+      HardwareKeyboard.instance.removeHandler(_onKey);
+      _listening = false;
+    }
+    _ownedMode?.dispose();
     super.dispose();
   }
 
   void _set(InputMode mode) {
-    if (_mode.value != mode) _mode.value = mode;
+    final notifier = widget.inputModeNotifier ?? _ownedMode;
+    if (notifier != null && notifier.value != mode) {
+      notifier.value = mode;
+    }
   }
 
   void _onPointer(PointerEvent event) {
@@ -216,6 +261,8 @@ class _AdaptiveBehaviorState extends State<AdaptiveBehavior> {
     LogicalKeyboardKey.arrowRight,
     LogicalKeyboardKey.tab,
     LogicalKeyboardKey.enter,
+    LogicalKeyboardKey.numpadEnter,
+    LogicalKeyboardKey.select,
     LogicalKeyboardKey.space,
   };
 

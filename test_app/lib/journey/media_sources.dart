@@ -1,12 +1,18 @@
-// Test media for the in-app playback checks comes from Cloudflare R2.
+// Test media for the in-app playback checks comes exclusively from Cloudflare R2.
+
+/// Default public Cloudflare R2 base URL for the test-media bucket.
+const defaultR2PublicUrl =
+    'https://pub-4d78ad69207b4443a6e9f16ac3a9d381.r2.dev';
 
 /// Public Cloudflare R2 base URL for the test-media bucket, passed at build time
 /// with `--dart-define=GENOTV_R2_PUBLIC_URL=...`.
 const _r2PublicUrl = String.fromEnvironment(
   'GENOTV_R2_PUBLIC_URL',
+  defaultValue: defaultR2PublicUrl,
 );
 
-/// Optional base URL override for unit tests; null uses [_r2PublicUrl].
+/// Optional base URL override for unit tests; null or empty/whitespace uses the
+/// configured R2 URL or [defaultR2PublicUrl].
 String? r2PublicUrlOverride;
 
 /// Each clip's file name in the public Cloudflare R2 bucket (folder
@@ -53,6 +59,9 @@ const bucketFiles = <String, String>{
   'player': '37_h264_1080p_2audio_10subs_5min.mkv',
 };
 
+final String _configuredR2PublicUrl =
+    _r2PublicUrl.trim().isNotEmpty ? _r2PublicUrl.trim() : defaultR2PublicUrl;
+
 String _normalizeR2Base(String raw) {
   var base = raw.trim().replaceFirst(RegExp(r'/+$'), '');
   if (base.endsWith('/test_media')) {
@@ -61,18 +70,45 @@ String _normalizeR2Base(String raw) {
   return base;
 }
 
-/// Builds `<base>/test_media/<encoded file>` from [baseUrl] (or
-/// [r2PublicUrlOverride], or [_r2PublicUrl]), returning null if the base URL is
-/// empty.
-String? r2PublicUrlFor(String file, {String? baseUrl}) {
-  final base = _normalizeR2Base(baseUrl ?? r2PublicUrlOverride ?? _r2PublicUrl);
-  if (base.isEmpty) return null;
-  return '$base/test_media/${Uri.encodeComponent(file)}';
+/// Returns true iff [url] is a credential-free HTTPS Cloudflare R2 public URL
+/// (never HTTP, B2, or an unrelated third-party host).
+bool isCloudflareR2PublicUrl(String url) {
+  final uri = Uri.tryParse(url.trim());
+  if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) return false;
+  if (uri.userInfo.isNotEmpty || uri.hasQuery || uri.hasFragment) return false;
+  final host = uri.host.toLowerCase();
+  return host.endsWith('.r2.dev') || host.endsWith('.r2.cloudflarestorage.com');
 }
 
-/// The Cloudflare R2 address for [key], if this build has a matching clip.
+/// Resolves the R2 base URL from [baseUrl], [r2PublicUrlOverride], or
+/// `GENOTV_R2_PUBLIC_URL`, treating empty/whitespace values as unset so an
+/// empty `--dart-define=GENOTV_R2_PUBLIC_URL=` falls back to
+/// [defaultR2PublicUrl].
+String resolveR2BaseUrl([String? baseUrl]) {
+  final raw = baseUrl ?? r2PublicUrlOverride ?? _configuredR2PublicUrl;
+  final trimmed = raw.trim();
+  return _normalizeR2Base(
+    trimmed.isNotEmpty ? trimmed : defaultR2PublicUrl,
+  );
+}
+
+/// Builds `<base>/test_media/<encoded file>` from [baseUrl] (or
+/// [r2PublicUrlOverride], or [_r2PublicUrl], defaulting to
+/// [defaultR2PublicUrl] when empty/whitespace). Returns null if the resolved
+/// URL is not a valid Cloudflare R2 HTTPS public URL.
+String? r2PublicUrlFor(String file, {String? baseUrl}) {
+  final base = resolveR2BaseUrl(baseUrl);
+  if (!isCloudflareR2PublicUrl(base)) return null;
+  final url = '$base/test_media/${Uri.encodeComponent(file)}';
+  return isCloudflareR2PublicUrl(url) ? url : null;
+}
+
+/// The validated Cloudflare R2 HTTPS address for [key], if this build has a
+/// matching clip.
 List<String> sourcesOf(String key, {String? r2BaseUrl}) {
   final file = bucketFiles[key];
-  final url = file == null ? null : r2PublicUrlFor(file, baseUrl: r2BaseUrl);
-  return [if (url != null) url];
+  if (file == null) return const <String>[];
+  final url = r2PublicUrlFor(file, baseUrl: r2BaseUrl);
+  if (url == null || !isCloudflareR2PublicUrl(url)) return const <String>[];
+  return <String>[url];
 }

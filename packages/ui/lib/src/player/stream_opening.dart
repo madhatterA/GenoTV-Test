@@ -163,7 +163,7 @@ class StreamOpeningScreen extends StatelessWidget {
                         alignment: Alignment.topLeft,
                         child: AppButton.secondary(
                           key: const ValueKey<String>('stream-opening-back'),
-                          autofocus: true,
+                          autofocus: failure == null,
                           label: labels.back,
                           icon: PhosphorIconsRegular.arrowLeft,
                           overMedia: true,
@@ -182,10 +182,14 @@ class StreamOpeningScreen extends StatelessWidget {
                           ),
                           child: failure == null
                               ? _Progress(title: title, status: status)
-                              : ErrorView(
-                                  failure: failure,
-                                  onRetry: onRetry,
-                                  onBack: onBack,
+                              : FocusTraversalGroup(
+                                  policy: OrderedTraversalPolicy(),
+                                  child: ErrorView(
+                                    key: ValueKey<Object>(failure),
+                                    failure: failure,
+                                    onRetry: onRetry,
+                                    onBack: onBack,
+                                  ),
                                 ),
                         ),
                       ),
@@ -315,11 +319,18 @@ class _StreamOpeningHostState extends State<StreamOpeningHost>
   @override
   Widget build(BuildContext context) {
     _maybeReveal();
+    final playerReady = widget.ready && widget.screen.failure == null;
     return Stack(
       fit: StackFit.expand,
       children: <Widget>[
         if (widget.player case final player?)
-          FocusScope(node: _playerScope, child: player),
+          ExcludeFocus(
+            excluding: !playerReady,
+            child: IgnorePointer(
+              ignoring: !playerReady,
+              child: FocusScope(node: _playerScope, child: player),
+            ),
+          ),
         if (!_gone)
           IgnorePointer(
             ignoring: _revealing,

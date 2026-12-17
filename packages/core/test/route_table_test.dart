@@ -139,19 +139,116 @@ void main() {
     );
   });
 
-  test('live feed: a failure drops the route at once, success confirms, twice in a row is reported', () {
-    final table = RouteTable()
-      ..define('t', ['a', 'b'])
-      ..confirm('t', 'a', ms: 10);
-    expect(table.routesFor('t'), ['a', 'b']);
-    expect(table.markFailed('t', 'a'), isFalse);
-    expect(table.routesFor('t'), ['b', 'a']);
-    expect(table.markFailed('t', 'a'), isTrue);
-    expect(table.failuresInRow('t', 'a'), 2);
-    table.confirm('t', 'a');
-    expect(table.failuresInRow('t', 'a'), 0);
-    expect(table.routesFor('t'), ['a', 'b']);
+  test('only one warning per route failure episode', () {
+    final log = MemoryLogger();
+    final table = RouteTable(logger: log)..define(imgTarget, ['a', 'b']);
+    for (var i = 1; i <= 59; i++) {
+      expect(table.markFailed(imgTarget, 'a'), i >= 3);
+    }
+    expect(table.failuresInRow(imgTarget, 'a'), 59);
+    expect(log.records, hasLength(1));
+    table
+      ..confirm(imgTarget, 'a')
+      ..markFailed(imgTarget, 'a')
+      ..markFailed(imgTarget, 'a')
+      ..markFailed(imgTarget, 'a')
+      ..markFailed(imgTarget, 'b')
+      ..markFailed(imgTarget, 'b')
+      ..markFailed(imgTarget, 'b');
+    expect(log.records, hasLength(3));
   });
+
+  test(
+    'circuit breaker: opens only after 3 failures, cools down 30s->60s, and permits 1 half-open probe',
+    () {
+      var now = DateTime.utc(2026, 12, 16, 12);
+      final table = RouteTable(now: () => now)
+        ..define('t', ['primary', 'backup'])
+        ..confirm('t', 'primary', ms: 10);
+
+      // 1st and 2nd failures do NOT demote or open the primary circuit.
+      expect(table.markFailed('t', 'primary'), isFalse);
+      expect(table.circuitStateOf('t', 'primary'), RouteCircuitState.closed);
+      expect(table.routesFor('t'), ['primary', 'backup']);
+
+      expect(table.markFailed('t', 'primary'), isFalse);
+      expect(table.circuitStateOf('t', 'primary'), RouteCircuitState.closed);
+      expect(table.routesFor('t'), ['primary', 'backup']);
+
+      // 3rd consecutive failure opens the circuit for 30s and demotes primary.
+      expect(table.markFailed('t', 'primary'), isTrue);
+      expect(table.failuresInRow('t', 'primary'), 3);
+      expect(table.circuitStateOf('t', 'primary'), RouteCircuitState.open);
+      expect(
+        table.openUntilOf('t', 'primary'),
+        now.add(const Duration(seconds: 30)),
+      );
+      expect(table.routesFor('t'), ['backup', 'primary']);
+
+      table.confirm('t', 'backup', ms: 15);
+      expect(table.routesFor('t'), ['backup', 'primary']);
+
+      // Still open at 29s: primary stays demoted.
+      now = now.add(const Duration(seconds: 29));
+      expect(table.circuitStateOf('t', 'primary'), RouteCircuitState.open);
+      expect(table.acquireRoutes('t').halfOpenProbeRoute, isNull);
+      expect(table.routesFor('t'), ['backup', 'primary']);
+
+      // At 30s: circuit is half-open; strictly ONE probe request is permitted.
+      now = now.add(const Duration(seconds: 1));
+      expect(table.circuitStateOf('t', 'primary'), RouteCircuitState.halfOpen);
+      final probe1 = table.acquireRoutes('t');
+      expect(probe1.halfOpenProbeRoute, 'primary');
+      expect(probe1.routes, ['primary', 'backup']);
+      expect(table.isHalfOpenProbeInFlight('t', 'primary'), isTrue);
+
+      // Concurrent request while probe is in flight uses backup, no 2nd probe.
+      final concurrent = table.acquireRoutes('t');
+      expect(concurrent.halfOpenProbeRoute, isNull);
+      expect(concurrent.routes, ['backup', 'primary']);
+
+      // If probe fails, circuit re-opens immediately with exponential 60s cooldown.
+      expect(table.markFailed('t', 'primary'), isTrue);
+      expect(table.circuitStateOf('t', 'primary'), RouteCircuitState.open);
+      expect(table.isHalfOpenProbeInFlight('t', 'primary'), isFalse);
+      expect(
+        table.openUntilOf('t', 'primary'),
+        now.add(const Duration(seconds: 60)),
+      );
+
+      // Still open at 59s.
+      now = now.add(const Duration(seconds: 59));
+      expect(table.circuitStateOf('t', 'primary'), RouteCircuitState.open);
+
+      // At 60s: next half-open probe succeeds -> primary restored & backoff reset.
+      now = now.add(const Duration(seconds: 1));
+      final probe2 = table.acquireRoutes('t');
+      expect(probe2.halfOpenProbeRoute, 'primary');
+      expect(probe2.routes, ['primary', 'backup']);
+
+      table.confirm('t', 'primary', ms: 12);
+      expect(table.circuitStateOf('t', 'primary'), RouteCircuitState.closed);
+      expect(table.failuresInRow('t', 'primary'), 0);
+      expect(table.routesFor('t'), ['primary', 'backup']);
+
+      // Cancelled half-open probe releases its permit cleanly.
+      table
+        ..markFailed('t', 'primary')
+        ..markFailed('t', 'primary')
+        ..markFailed('t', 'primary');
+      expect(
+        table.openUntilOf('t', 'primary'),
+        now.add(const Duration(seconds: 30)),
+        reason: 'successful recovery reset exponential cooldown back to 30s',
+      );
+      now = now.add(const Duration(seconds: 30));
+      final cancelledProbe = table.acquireRoutes('t');
+      expect(cancelledProbe.halfOpenProbeRoute, 'primary');
+      table.releaseHalfOpenProbe('t', 'primary');
+      expect(table.isHalfOpenProbeInFlight('t', 'primary'), isFalse);
+      expect(table.acquireRoutes('t').halfOpenProbeRoute, 'primary');
+    },
+  );
 
   test('file round trip; missing file and corrupt file start empty (corrupt is logged)', () async {
     final dir = Directory.systemTemp.createTempSync('routes-');

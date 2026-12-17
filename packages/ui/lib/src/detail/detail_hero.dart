@@ -10,6 +10,7 @@ import 'dart:ui' as ui;
 
 import 'package:contracts/contracts.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:skeletonizer/skeletonizer.dart';
 import 'package:phosphor_flutter/phosphor_flutter.dart';
 
@@ -21,6 +22,7 @@ import '../components/app_dialog.dart';
 import '../components/app_text_button.dart';
 import '../components/artwork.dart';
 import '../components/tinted_surface.dart';
+import '../focus/focusable_action.dart';
 import '../l10n/app_text.dart';
 import '../navigation/page_top_inset.dart';
 import '../platform/adaptive_behavior.dart';
@@ -362,7 +364,7 @@ class _TextBlock extends StatelessWidget {
       minWidth: phone ? null : 4 * RivuletControlSize.l.height(ff),
       expand: phone,
       focusNode: playFocusNode,
-      autofocus: ff == FormFactor.tv,
+      autofocus: focusRingVisibleFor(AdaptiveBehavior.of(context).inputMode),
       onActivate: onPlay,
     );
     final others = <Widget>[
@@ -579,14 +581,153 @@ class _Summary extends StatelessWidget {
                 label: AppStrings.of(context).detail_more,
                 onActivate: () => showAppDialog<void>(
                   context: context,
-                  builder: (_) => SingleChildScrollView(
-                    child: AppText.content(text, paragraph: true, style: style),
-                  ),
+                  builder: (_) => _SynopsisDialogBody(text: text, style: style),
                 ),
               ),
           ],
         );
       },
+    );
+  }
+}
+
+/// Expanded synopsis dialog body with autofocused Up/Down/PageUp/PageDown
+/// scrolling and a focusable Close button for remote and keyboard users.
+class _SynopsisDialogBody extends StatefulWidget {
+  const _SynopsisDialogBody({required this.text, required this.style});
+
+  final String text;
+  final TextStyle style;
+
+  @override
+  State<_SynopsisDialogBody> createState() => _SynopsisDialogBodyState();
+}
+
+class _SynopsisDialogBodyState extends State<_SynopsisDialogBody> {
+  static const double _lineStep = 72;
+
+  final ScrollController _scroll = ScrollController();
+  final FocusNode _scrollNode = FocusNode(debugLabel: 'detail-summary-scroll');
+  final FocusNode _closeNode = FocusNode(debugLabel: 'detail-summary-close');
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _scrollNode.canRequestFocus) {
+        _scrollNode.requestFocus();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    _scrollNode.dispose();
+    _closeNode.dispose();
+    super.dispose();
+  }
+
+  KeyEventResult _onScrollKey(FocusNode node, KeyEvent event) {
+    if (event is KeyUpEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    final isDown = key == LogicalKeyboardKey.arrowDown;
+    final isUp = key == LogicalKeyboardKey.arrowUp;
+    final isPageDown = key == LogicalKeyboardKey.pageDown;
+    final isPageUp = key == LogicalKeyboardKey.pageUp;
+    if (!isDown && !isUp && !isPageDown && !isPageUp) {
+      return KeyEventResult.ignored;
+    }
+    if (!_scroll.hasClients) {
+      if (isDown) _closeNode.requestFocus();
+      return KeyEventResult.handled;
+    }
+    final pos = _scroll.position;
+    final pageStep = (pos.viewportDimension * 0.85).clamp(120.0, 600.0);
+    if (isDown) {
+      if (pos.pixels >= pos.maxScrollExtent - 0.5) {
+        _closeNode.requestFocus();
+        return KeyEventResult.handled;
+      }
+      final target = (pos.pixels + _lineStep).clamp(
+        pos.minScrollExtent,
+        pos.maxScrollExtent,
+      );
+      scrollPositionTo(
+        pos,
+        target,
+        duration: effectiveDuration(context, RivuletMotion.fast),
+        curve: RivuletMotion.easeOut,
+      );
+      return KeyEventResult.handled;
+    }
+    if (isUp) {
+      if (pos.pixels > pos.minScrollExtent + 0.5) {
+        final target = (pos.pixels - _lineStep).clamp(
+          pos.minScrollExtent,
+          pos.maxScrollExtent,
+        );
+        scrollPositionTo(
+          pos,
+          target,
+          duration: effectiveDuration(context, RivuletMotion.fast),
+          curve: RivuletMotion.easeOut,
+        );
+      }
+      return KeyEventResult.handled;
+    }
+    final delta = isPageDown ? pageStep : -pageStep;
+    final target = (pos.pixels + delta).clamp(
+      pos.minScrollExtent,
+      pos.maxScrollExtent,
+    );
+    scrollPositionTo(
+      pos,
+      target,
+      duration: effectiveDuration(context, RivuletMotion.fast),
+      curve: RivuletMotion.easeOut,
+    );
+    return KeyEventResult.handled;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final maxHeight = (MediaQuery.sizeOf(context).height * 0.55).clamp(
+      160.0,
+      560.0,
+    );
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Focus(
+          focusNode: _scrollNode,
+          autofocus: true,
+          onKeyEvent: _onScrollKey,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: maxHeight),
+            child: SingleChildScrollView(
+              key: const ValueKey<String>('detail-summary-dialog-scroll'),
+              controller: _scroll,
+              child: AppText.content(
+                widget.text,
+                paragraph: true,
+                style: widget.style,
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: RivuletSpacing.s16),
+        Align(
+          alignment: Alignment.centerRight,
+          child: AppButton.secondary(
+            key: const ValueKey<String>('detail-summary-close'),
+            label: AppStrings.of(context).common_close,
+            focusNode: _closeNode,
+            onActivate: () => Navigator.of(context).pop(),
+          ),
+        ),
+      ],
     );
   }
 }

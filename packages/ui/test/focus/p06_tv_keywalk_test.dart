@@ -262,14 +262,20 @@ void main() {
         findsOneWidget,
       );
       expect(
-        FocusManager.instance.primaryFocus?.context
-            ?.findAncestorWidgetOfExactType<KeyedSubtree>()
-            ?.key,
-        const ValueKey<String>('player-panel-host'),
+        FocusManager.instance.primaryFocus?.debugLabel,
+        'track-initial',
+      );
+      final focusedContext = FocusManager.instance.primaryFocus?.context;
+      expect(focusedContext, isNotNull);
+      expect(
+        find.ancestor(
+          of: find.byElementPredicate((e) => e == focusedContext),
+          matching: find.byKey(const ValueKey<String>('player-panel-host')),
+        ),
+        findsOneWidget,
       );
       expect(
-        FocusManager.instance.primaryFocus?.context
-            ?.findAncestorWidgetOfExactType<FocusRing>(),
+        focusedContext?.findAncestorWidgetOfExactType<PanelRow>(),
         isNotNull,
       );
       await _back(tester);
@@ -328,7 +334,7 @@ void main() {
       await _press(tester, LogicalKeyboardKey.enter);
       expect(
         FocusManager.instance.primaryFocus?.debugLabel,
-        'play-source-first-provider',
+        'play-source-provider-source',
       );
       expect(
         ModalRoute.of(tester.element(find.byType(PlaySourceScreen)))!
@@ -428,8 +434,8 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
       await tester.pumpAndSettle();
       final title = tester.getRect(find.text('Section title'));
-      expect(title.top, greaterThanOrEqualTo(96));
-      expect(title.top, closeTo(96, 1));
+      expect(title.top, greaterThanOrEqualTo(80));
+      expect(title.top, closeTo(80, 1));
       expect(_rect(tester, 'menu-pill').overlaps(title), isFalse);
       expect(
         tester
@@ -471,7 +477,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     await tester.pumpAndSettle();
     final title = tester.getRect(find.text('Cast'));
-    expect(title.top, closeTo(96, 1));
+    expect(title.top, closeTo(80, 1));
     expect(_rect(tester, 'menu-pill').overlaps(title), isFalse);
     expect(
       tester
@@ -575,7 +581,7 @@ void main() {
       find.byKey(const ValueKey<String>('top-scrim')),
     );
     expect(
-      <bool>[title.top >= 96, !pill.overlaps(title), scrim.tween.end! > 0],
+      <bool>[title.top >= 80, !pill.overlaps(title), scrim.tween.end! > 0],
       <bool>[true, true, true],
       reason: 'row 1 title=$title, pill=$pill, scrim=${scrim.tween.end}',
     );
@@ -777,7 +783,7 @@ void main() {
     await _press(tester, LogicalKeyboardKey.arrowLeft, times: 2);
     _expectKey(w, '3 Left Left back to Play', 'detail-play-action');
     await _press(tester, LogicalKeyboardKey.arrowDown);
-    _expectKey(w, '4 Down from the wider Play to the second person', 'people-item-1');
+    _expectKey(w, '4 Down to the first person', 'people-item-0');
     await _press(tester, LogicalKeyboardKey.arrowDown);
     _expectKey(w, '5 Down to More like this', 'detail-related-item-0');
     await _press(tester, LogicalKeyboardKey.arrowUp);

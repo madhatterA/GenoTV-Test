@@ -10,7 +10,7 @@ case "${RUNNER_OS:?}" in
 esac
 stage="$(mktemp -d "${parent%/}/genotv-build.XXXXXXXX")"
 mkdir "$stage/source" "$stage/pub-cache"
-git archive HEAD app test_app packages | tar -xf - -C "$stage/source"
+git archive HEAD app packages | tar -xf - -C "$stage/source"
 tar -xzf "$archive" -C "$stage/source"
 source_path="$stage/source"
 pub_cache="$stage/pub-cache"

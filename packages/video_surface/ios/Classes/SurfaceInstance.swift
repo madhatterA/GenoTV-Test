@@ -24,9 +24,12 @@ final class SurfaceView: UIView {
   override init(frame: CGRect) {
     super.init(frame: frame)
     metal.device = MTLCreateSystemDefaultDevice()
+    #if os(tvOS)
+    metal.pixelFormat = .bgra8Unorm
+    metal.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+    #else
     metal.pixelFormat = .rgba16Float
     metal.colorspace = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)
-    #if !os(tvOS)
     if #available(iOS 16.0, *) { metal.wantsExtendedDynamicRangeContent = true }
     #endif
     metal.isOpaque = true
@@ -48,7 +51,7 @@ final class SurfaceView: UIView {
     let scale = window?.screen.scale ?? UIScreen.main.scale
     var drawableScale = scale
     #if os(tvOS)
-    // The TV UI is drawn on a 960-wide canvas scaled up by Flutter (TvScale): size the
+    // The TV UI is drawn on a 1280-wide canvas scaled up by Flutter (TvScale): size the
     // drawable by the pixels this view really covers, not by its unscaled bounds.
     if let window = window, bounds.width > 0 {
       drawableScale *= convert(bounds, to: window).width / bounds.width
@@ -98,8 +101,8 @@ final class SurfaceInstance {
     view.layoutSubviews()
     suspended = UIApplication.shared.applicationState != .active
     #if os(tvOS)
-    // No EDR on tvOS: libplacebo picks the normal SDR swapchain and mpv matches it (the fp16 linear P3 path looked washed out).
-    let (hint, trc, prim) = ("no", "auto", "auto")
+    // No EDR on tvOS: match the bgra8Unorm sRGB layer and target SDR sRGB / BT.709 (the fp16 linear P3 path looked washed out).
+    let (hint, trc, prim) = ("no", "srgb", "bt.709")
     #else
     let (hint, trc, prim) = ("yes", "linear", "display-p3")
     #endif
