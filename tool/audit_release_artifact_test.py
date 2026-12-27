@@ -38,10 +38,10 @@ class NativeProvenanceTest(unittest.TestCase):
         self.commit = "a" * 40
         self.recipe = "b" * 64
 
-    def archive(self, source_commit, recipe_tree=None):
+    def archive(self, source_commit, recipe_tree=None, platform="android"):
         archive_path = self.root / "native.tar.gz"
         manifest = {
-            "platform": "android",
+            "platform": platform,
             "label": "v0.4-alpha",
             "source_commit": source_commit,
             "recipe_tree_sha256": recipe_tree or self.recipe,
@@ -157,6 +157,37 @@ class NativeProvenanceTest(unittest.TestCase):
 
         with self.assertRaisesRegex(RuntimeError, "recipe changes exceed"):
             verify_native(self.archive(self.commit), "android", "v0.4-alpha", "", allow_android_recipe_delta=True)
+
+    @patch("tool.audit_release_artifact._git_output")
+    @patch("tool.audit_release_artifact.ensure_git_commit")
+    @patch("tool.audit_release_artifact.recipe_tree_sha256")
+    def test_windows_reuse_allows_ios_metal_mpv_patch_delta(self, recipe_tree, ensure_commit, git_output):
+        git_output.side_effect = ["e" * 40, "packages/playback/tool/ios_metal_mpv.patch"]
+        recipe_tree.side_effect = [self.recipe, "c" * 64, self.recipe, "c" * 64, self.recipe, self.recipe]
+
+        verify_native(
+            self.archive(self.commit, platform="windows"),
+            "windows",
+            "v0.4-alpha",
+            "",
+            allow_android_recipe_delta=True,
+        )
+
+    @patch("tool.audit_release_artifact._git_output")
+    @patch("tool.audit_release_artifact.ensure_git_commit")
+    @patch("tool.audit_release_artifact.recipe_tree_sha256")
+    def test_ios_reuse_rejects_ios_metal_mpv_patch_delta(self, recipe_tree, ensure_commit, git_output):
+        git_output.side_effect = ["e" * 40, "packages/playback/tool/ios_metal_mpv.patch"]
+        recipe_tree.side_effect = [self.recipe, "c" * 64, self.recipe, "c" * 64]
+
+        with self.assertRaisesRegex(RuntimeError, "recipe changes exceed"):
+            verify_native(
+                self.archive(self.commit, platform="ios"),
+                "ios",
+                "v0.4-alpha",
+                "",
+                allow_android_recipe_delta=True,
+            )
 
     def test_relabel_preserves_payload_and_original_provenance(self):
         archive = self.archive(self.commit)

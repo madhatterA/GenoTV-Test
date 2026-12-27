@@ -157,6 +157,12 @@ ANDROID_ONLY_RECIPE_CHANGES = frozenset(
     }
 )
 ANDROID_DELTA_REUSABLE_PLATFORMS = frozenset({"macos", "ios", "tvos", "windows"})
+IOS_TVOS_ONLY_RECIPE_CHANGES = frozenset(
+    {
+        "packages/playback/tool/ios_metal_mpv.patch",
+    }
+)
+IOS_TVOS_DELTA_REUSABLE_PLATFORMS = frozenset({"android", "macos", "windows"})
 # These files are inside recipe directories, but no build consumes them.
 RECIPE_BUILD_GUIDES = frozenset(
     {
@@ -618,6 +624,8 @@ def verify_compatible_recipe_delta(platform: str, source_commit: str, producer_t
     excluded = RECIPE_BUILD_GUIDES
     if platform in ANDROID_DELTA_REUSABLE_PLATFORMS:
         excluded |= ANDROID_ONLY_RECIPE_CHANGES
+    if platform in IOS_TVOS_DELTA_REUSABLE_PLATFORMS:
+        excluded |= IOS_TVOS_ONLY_RECIPE_CHANGES
     ensure_git_commit(source_commit)
     source_tree = recipe_tree_sha256(source_commit)
     if producer_tree != source_tree and not (
