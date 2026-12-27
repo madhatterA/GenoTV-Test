@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'cancel_token.dart';
@@ -300,14 +301,18 @@ class NetworkConnectionWarmer {
 }
 
 /// Installs the rule for every `HttpClient` (and `package:http`) created in
-/// this isolate afterwards. Pass [isLocal] only in tests.
-void installNetworkPolicy({bool Function(String host) isLocal = isLocalHost}) {
-  HttpOverrides.global = _PolicyOverrides(isLocal);
+/// this isolate afterwards. Pass [isLocal] or [upgrade] only in tests.
+void installNetworkPolicy({
+  bool Function(String host) isLocal = isLocalHost,
+  Uri Function(Uri url) upgrade = _upgrade,
+}) {
+  HttpOverrides.global = _PolicyOverrides(isLocal, upgrade);
 }
 
 class _PolicyOverrides extends HttpOverrides {
-  _PolicyOverrides(this._isLocal);
+  _PolicyOverrides(this._isLocal, this._upgradeUri);
   final bool Function(String) _isLocal;
+  final Uri Function(Uri) _upgradeUri;
   @override
   HttpClient createHttpClient(SecurityContext? context) {
     HttpClient makeInner() {
@@ -316,7 +321,12 @@ class _PolicyOverrides extends HttpOverrides {
       return inner;
     }
 
-    final client = _HttpsFirstClient(makeInner(), _isLocal, makeInner);
+    final client = _HttpsFirstClient(
+      makeInner(),
+      _isLocal,
+      _upgradeUri,
+      makeInner,
+    );
     _activeClients.removeWhere((ref) {
       final target = ref.target;
       return target == null || target._closed;
@@ -330,9 +340,15 @@ class _PolicyOverrides extends HttpOverrides {
 /// ends in) tries https first. Supports [resetIdleConnections] to drop stale
 /// keep-alive sockets after OS sleep without aborting active transfers.
 class _HttpsFirstClient implements HttpClient {
-  _HttpsFirstClient(this._inner, this._isLocal, this._createInner);
+  _HttpsFirstClient(
+    this._inner,
+    this._isLocal,
+    this._upgradeUri,
+    this._createInner,
+  );
   HttpClient _inner;
   final bool Function(String) _isLocal;
+  final Uri Function(Uri) _upgradeUri;
   final HttpClient Function() _createInner;
   bool _closed = false;
 
@@ -398,9 +414,19 @@ class _HttpsFirstClient implements HttpClient {
   Future<HttpClientRequest> _open(String method, Uri url) async {
     if (!_eligible(url, _isLocal)) return _inner.openUrl(method, url);
     try {
-      return await _inner
-          .openUrl(method, _upgrade(url))
+      final upgraded = await _inner
+          .openUrl(method, _upgradeUri(url))
           .timeout(httpsConnectTimeout);
+      final upper = method.toUpperCase();
+      if (upper == 'GET' || upper == 'HEAD') {
+        return _HttpsFallbackRequest(
+          upgraded,
+          () => _inner,
+          method,
+          url,
+        );
+      }
+      return upgraded;
     } on Object {
       _markFailed(url);
       return _inner.openUrl(method, url);
@@ -573,5 +599,238 @@ class _HttpsFirstClient implements HttpClient {
           ),
       ],
     );
+  }
+}
+
+/// Wraps an auto-upgraded `GET`/`HEAD` request so that if port 443 accepts TLS
+/// (e.g. an unrelated vhost with a mismatched cert accepted under
+/// [verifyCertificates] == false) but answers with an HTTP error (such as 404)
+/// or fails while closing, the request transparently falls back to the
+/// original plain HTTP URL and caches the host as HTTP-only when HTTP succeeds.
+class _HttpsFallbackRequest implements HttpClientRequest {
+  _HttpsFallbackRequest(
+    this._upgraded,
+    this._client,
+    this._method,
+    this._originalUrl,
+  ) : _active = _upgraded {
+    _done.future.ignore();
+  }
+
+  final HttpClientRequest _upgraded;
+  HttpClientRequest _active;
+  final HttpClient Function() _client;
+  final String _method;
+  final Uri _originalUrl;
+  final Completer<HttpClientResponse> _done = Completer<HttpClientResponse>();
+  bool _hasBody = false;
+  bool _aborted = false;
+
+  Future<HttpClientResponse> _replayHttp({
+    required Map<String, List<String>> savedHeaders,
+    required bool savedFollowRedirects,
+    required int savedMaxRedirects,
+    required bool savedPersistentConnection,
+    required bool savedBufferOutput,
+    required int savedContentLength,
+    required List<Cookie> savedCookies,
+  }) async {
+    final fallback = await _client()
+        .openUrl(_method, _originalUrl)
+        .timeout(httpsConnectTimeout);
+    _active = fallback;
+    fallback
+      ..followRedirects = savedFollowRedirects
+      ..maxRedirects = savedMaxRedirects
+      ..persistentConnection = savedPersistentConnection
+      ..bufferOutput = savedBufferOutput;
+    if (savedContentLength >= 0) {
+      fallback.contentLength = savedContentLength;
+    }
+    savedHeaders.forEach((name, values) {
+      if (name.toLowerCase() == HttpHeaders.hostHeader) return;
+      fallback.headers.removeAll(name);
+      for (final value in values) {
+        fallback.headers.add(name, value);
+      }
+    });
+    if (savedCookies.isNotEmpty) {
+      fallback.cookies.addAll(savedCookies);
+    }
+    return fallback.close().timeout(httpsConnectTimeout);
+  }
+
+  @override
+  Future<HttpClientResponse> close() async {
+    final savedHeaders = <String, List<String>>{};
+    _upgraded.headers.forEach((name, values) {
+      savedHeaders[name] = List<String>.from(values);
+    });
+    final savedFollowRedirects = _upgraded.followRedirects;
+    final savedMaxRedirects = _upgraded.maxRedirects;
+    final savedPersistentConnection = _upgraded.persistentConnection;
+    final savedBufferOutput = _upgraded.bufferOutput;
+    final savedContentLength = _upgraded.contentLength;
+    final savedCookies = List<Cookie>.from(_upgraded.cookies);
+
+    HttpClientResponse response;
+    try {
+      response = await _upgraded.close();
+    } catch (error, stack) {
+      if (_hasBody || _aborted) {
+        if (!_done.isCompleted) _done.completeError(error, stack);
+        rethrow;
+      }
+      try {
+        final fallback = await _replayHttp(
+          savedHeaders: savedHeaders,
+          savedFollowRedirects: savedFollowRedirects,
+          savedMaxRedirects: savedMaxRedirects,
+          savedPersistentConnection: savedPersistentConnection,
+          savedBufferOutput: savedBufferOutput,
+          savedContentLength: savedContentLength,
+          savedCookies: savedCookies,
+        );
+        _markFailed(_originalUrl);
+        networkPolicyObserver?.call(_originalUrl, _originalUrl);
+        if (!_done.isCompleted) _done.complete(fallback);
+        return fallback;
+      } catch (_) {
+        if (!_done.isCompleted) _done.completeError(error, stack);
+        rethrow;
+      }
+    }
+
+    final shouldTryHttp =
+        !_hasBody &&
+        !_aborted &&
+        response.statusCode >= 400 &&
+        response.statusCode != HttpStatus.requestedRangeNotSatisfiable;
+    if (shouldTryHttp) {
+      try {
+        final fallback = await _replayHttp(
+          savedHeaders: savedHeaders,
+          savedFollowRedirects: savedFollowRedirects,
+          savedMaxRedirects: savedMaxRedirects,
+          savedPersistentConnection: savedPersistentConnection,
+          savedBufferOutput: savedBufferOutput,
+          savedContentLength: savedContentLength,
+          savedCookies: savedCookies,
+        );
+        if (fallback.statusCode < 400) {
+          unawaited(response.drain<void>().catchError((Object _) {}));
+          _markFailed(_originalUrl);
+          networkPolicyObserver?.call(_originalUrl, _originalUrl);
+          if (!_done.isCompleted) _done.complete(fallback);
+          return fallback;
+        }
+        unawaited(fallback.drain<void>().catchError((Object _) {}));
+      } on Object {
+        // Plain HTTP unreachable or timed out: return the HTTPS response as-is.
+      }
+    }
+
+    if (!_done.isCompleted) _done.complete(response);
+    return response;
+  }
+
+  @override
+  void abort([Object? exception, StackTrace? stackTrace]) {
+    _aborted = true;
+    _active.abort(exception, stackTrace);
+  }
+
+  @override
+  bool get bufferOutput => _upgraded.bufferOutput;
+  @override
+  set bufferOutput(bool value) => _upgraded.bufferOutput = value;
+
+  @override
+  int get contentLength => _upgraded.contentLength;
+  @override
+  set contentLength(int value) => _upgraded.contentLength = value;
+
+  @override
+  bool get followRedirects => _upgraded.followRedirects;
+  @override
+  set followRedirects(bool value) => _upgraded.followRedirects = value;
+
+  @override
+  int get maxRedirects => _upgraded.maxRedirects;
+  @override
+  set maxRedirects(int value) => _upgraded.maxRedirects = value;
+
+  @override
+  bool get persistentConnection => _upgraded.persistentConnection;
+  @override
+  set persistentConnection(bool value) =>
+      _upgraded.persistentConnection = value;
+
+  @override
+  Encoding get encoding => _upgraded.encoding;
+  @override
+  set encoding(Encoding value) => _upgraded.encoding = value;
+
+  @override
+  HttpHeaders get headers => _upgraded.headers;
+
+  @override
+  List<Cookie> get cookies => _upgraded.cookies;
+
+  @override
+  HttpConnectionInfo? get connectionInfo => _active.connectionInfo;
+
+  @override
+  String get method => _upgraded.method;
+
+  @override
+  Uri get uri => _upgraded.uri;
+
+  @override
+  Future<HttpClientResponse> get done => _done.future;
+
+  @override
+  void add(List<int> data) {
+    _hasBody = true;
+    _upgraded.add(data);
+  }
+
+  @override
+  void addError(Object error, [StackTrace? stackTrace]) {
+    _hasBody = true;
+    _upgraded.addError(error, stackTrace);
+  }
+
+  @override
+  Future addStream(Stream<List<int>> stream) {
+    _hasBody = true;
+    return _upgraded.addStream(stream);
+  }
+
+  @override
+  Future flush() => _upgraded.flush();
+
+  @override
+  void write(Object? object) {
+    _hasBody = true;
+    _upgraded.write(object);
+  }
+
+  @override
+  void writeAll(Iterable objects, [String separator = '']) {
+    _hasBody = true;
+    _upgraded.writeAll(objects, separator);
+  }
+
+  @override
+  void writeCharCode(int charCode) {
+    _hasBody = true;
+    _upgraded.writeCharCode(charCode);
+  }
+
+  @override
+  void writeln([Object? object = '']) {
+    _hasBody = true;
+    _upgraded.writeln(object);
   }
 }

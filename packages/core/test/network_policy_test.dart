@@ -234,4 +234,144 @@ void main() {
       expect(endpoints.map((u) => u.path), everyElement('/healthz'));
     });
   });
+
+  group('HTTPS-first HTTP error fallback', () {
+    test(
+      'falls back to plain HTTP when upgraded HTTPS returns 404 and caches host as HTTP-only',
+      () async {
+        var httpsHits = 0;
+        var httpHits = 0;
+        String? seenRange;
+        String? seenUa;
+
+        final httpsServer = await HttpServer.bindSecure(
+          InternetAddress.loopbackIPv4,
+          0,
+          SecurityContext()
+            ..useCertificateChain('${dir.path}/c.pem')
+            ..usePrivateKey('${dir.path}/k.pem'),
+        );
+        httpsServer.listen((r) async {
+          httpsHits++;
+          r.response.statusCode = HttpStatus.notFound;
+          r.response.write('wrong vhost 404');
+          await r.response.close();
+        });
+        addTearDown(() => httpsServer.close(force: true));
+
+        final httpServer = await HttpServer.bind(
+          InternetAddress.loopbackIPv4,
+          0,
+        );
+        httpServer.listen((r) async {
+          httpHits++;
+          seenRange = r.headers.value(HttpHeaders.rangeHeader);
+          seenUa = r.headers.value(HttpHeaders.userAgentHeader);
+          r.response.statusCode = HttpStatus.partialContent;
+          r.response.headers.set('Content-Range', 'bytes 0-3/4');
+          r.response.add([1, 2, 3, 4]);
+          await r.response.close();
+        });
+        addTearDown(() => httpServer.close(force: true));
+
+        installNetworkPolicy(
+          isLocal: (_) => false,
+          upgrade: (u) => u.port == httpServer.port
+              ? u.replace(scheme: 'https', port: httpsServer.port)
+              : u.replace(scheme: 'https'),
+        );
+        addTearDown(() => installNetworkPolicy(isLocal: (_) => false));
+
+        final client = HttpClient();
+        addTearDown(() => client.close(force: true));
+
+        Future<HttpClientResponse> fetch() async {
+          final req = await client.getUrl(
+            Uri.parse('http://127.0.0.1:${httpServer.port}/offload/ep1.mkv'),
+          );
+          req.headers
+            ..set(HttpHeaders.rangeHeader, 'bytes=0-3')
+            ..set(HttpHeaders.userAgentHeader, 'Mozilla/5.0');
+          return req.close();
+        }
+
+        final first = await fetch();
+        expect(first.statusCode, HttpStatus.partialContent);
+        await first.drain<void>();
+        expect(httpsHits, 1);
+        expect(httpHits, 1);
+        expect(seenRange, 'bytes=0-3');
+        expect(seenUa, 'Mozilla/5.0');
+
+        // Second request skips HTTPS because the host was cached as HTTP-only.
+        final second = await fetch();
+        expect(second.statusCode, HttpStatus.partialContent);
+        await second.drain<void>();
+        expect(httpsHits, 1);
+        expect(httpHits, 2);
+      },
+    );
+
+    test(
+      'returns original 404 without downgrading host when both HTTPS and HTTP return 404',
+      () async {
+        var httpsHits = 0;
+        var httpHits = 0;
+
+        final httpsServer = await HttpServer.bindSecure(
+          InternetAddress.loopbackIPv4,
+          0,
+          SecurityContext()
+            ..useCertificateChain('${dir.path}/c.pem')
+            ..usePrivateKey('${dir.path}/k.pem'),
+        );
+        httpsServer.listen((r) async {
+          httpsHits++;
+          r.response.statusCode = HttpStatus.notFound;
+          await r.response.close();
+        });
+        addTearDown(() => httpsServer.close(force: true));
+
+        final httpServer = await HttpServer.bind(
+          InternetAddress.loopbackIPv4,
+          0,
+        );
+        httpServer.listen((r) async {
+          httpHits++;
+          r.response.statusCode = HttpStatus.notFound;
+          await r.response.close();
+        });
+        addTearDown(() => httpServer.close(force: true));
+
+        installNetworkPolicy(
+          isLocal: (_) => false,
+          upgrade: (u) => u.port == httpServer.port
+              ? u.replace(scheme: 'https', port: httpsServer.port)
+              : u.replace(scheme: 'https'),
+        );
+        addTearDown(() => installNetworkPolicy(isLocal: (_) => false));
+
+        final client = HttpClient();
+        addTearDown(() => client.close(force: true));
+
+        final req = await client.getUrl(
+          Uri.parse('http://127.0.0.1:${httpServer.port}/missing.mkv'),
+        );
+        final res = await req.close();
+        expect(res.statusCode, HttpStatus.notFound);
+        await res.drain<void>();
+        expect(httpsHits, 1);
+        expect(httpHits, 1);
+
+        // Host was not downgraded: a second request still tries HTTPS first.
+        final req2 = await client.getUrl(
+          Uri.parse('http://127.0.0.1:${httpServer.port}/missing.mkv'),
+        );
+        final res2 = await req2.close();
+        expect(res2.statusCode, HttpStatus.notFound);
+        await res2.drain<void>();
+        expect(httpsHits, 2);
+      },
+    );
+  });
 }
