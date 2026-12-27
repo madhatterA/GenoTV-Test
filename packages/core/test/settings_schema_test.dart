@@ -292,4 +292,41 @@ void main() {
       expect(settingDefs.map((d) => d.id), isNot(contains(id)));
     }
   });
+
+  test('S14: parental safety settings default to safe values and validate PIN format', () async {
+    expect(safetyHideAdultSetting.id, 'safety.hideAdult');
+    expect(safetyHideAdultSetting.defaultValue, 'true');
+    expect(safetyHideSoftcoreSetting.id, 'safety.hideSoftcore');
+    expect(safetyHideSoftcoreSetting.defaultValue, 'true');
+    expect(safetyPinHashSetting.id, 'safety.pinHash');
+    expect(safetyPinHashSetting.defaultValue, '');
+
+    expect(settingById('safety.hideAdult'), same(safetyHideAdultSetting));
+    expect(settingById('safety.hideSoftcore'), same(safetyHideSoftcoreSetting));
+    expect(settingById('safety.pinHash'), same(safetyPinHashSetting));
+
+    final store = MemorySettingsStore();
+    final values = SettingsValues(store, logger: MemoryLogger());
+    expect(values.read<bool>(safetyHideAdultSetting), isTrue);
+    expect(values.read<bool>(safetyHideSoftcoreSetting), isTrue);
+    expect(values.read<String>(safetyPinHashSetting), '');
+
+    await values.write(safetyHideAdultSetting, false);
+    await values.write(safetyHideSoftcoreSetting, false);
+    expect(values.read<bool>(safetyHideAdultSetting), isFalse);
+    expect(values.read<bool>(safetyHideSoftcoreSetting), isFalse);
+    values.dispose();
+
+    expect(isValidParentalPin('0420'), isTrue);
+    expect(isValidParentalPin('123'), isFalse);
+    expect(isValidParentalPin('12ab'), isFalse);
+    expect(
+      isSaltedPinHash(
+        'sha256\$0123456789abcdef0123456789abcdef\$'
+        'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+      ),
+      isTrue,
+    );
+    expect(isSaltedPinHash('1234'), isFalse);
+  });
 }

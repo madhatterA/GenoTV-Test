@@ -210,4 +210,24 @@ void main() {
       c.dispose();
     },
   );
+
+  test(
+    'refreshOnResume triggers a single coalesced probe at >= 30s and ignores brief < 5s focus switches',
+    () async {
+      var runs = 0;
+      final c = checker(() {
+        runs++;
+        return [local('a')];
+      });
+      await c.refreshOnResume(const Duration(seconds: 4));
+      expect(runs, 0);
+
+      await Future.wait([
+        c.refreshOnResume(const Duration(seconds: 30)),
+        c.refreshOnResume(const Duration(seconds: 45)),
+      ]);
+      expect(runs, 1);
+      c.dispose();
+    },
+  );
 }

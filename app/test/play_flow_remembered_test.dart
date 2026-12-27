@@ -192,11 +192,13 @@ void main() {
           id: 'moviejavan',
           name: 'MovieJavan',
           provider: moviejavan,
+          signedIn: () => false,
         ),
         PlayProviderEntry(
           id: 'film2media',
           name: 'Film2Media',
           provider: film2media,
+          signedIn: () => false,
         ),
         PlayProviderEntry(id: 'torrents', name: 'Torrents', provider: torrents),
       ];
@@ -296,6 +298,56 @@ void main() {
         findsOneWidget,
       );
       expect(cancelled, 1);
+    },
+  );
+
+  testWidgets(
+    'faster rolling-latency providers rank ahead of slower providers (S48)',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final tracker = ProviderLatencyTracker();
+      tracker.record('slow', const Duration(milliseconds: 4500), fromCache: false);
+      tracker.record('fast', const Duration(milliseconds: 350), fromCache: false);
+      // Cache hits (0 ms / fromCache: true) do not skew live EWMA latency.
+      tracker.record('slow', Duration.zero, fromCache: true);
+      expect(tracker.latencyMs('slow'), closeTo(4500, 1));
+
+      final slow = _Provider('slow', [_spec('slow-1080p')]);
+      final fast = _Provider('fast', [_spec('fast-1080p')]);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: const [AppStrings.delegate],
+          theme: ThemeData.dark().copyWith(
+            extensions: <ThemeExtension<dynamic>>[RivuletTokens.dark(tv: false)],
+          ),
+          home: PlayFlowRoute(
+            media: const MediaItem(id: 'm', title: 'Movie', kind: MediaKind.movie),
+            providers: [
+              PlayProviderEntry(id: 'slow', name: 'Slow', provider: slow),
+              PlayProviderEntry(id: 'fast', name: 'Fast', provider: fast),
+            ],
+            latencyTracker: tracker,
+            onStreamSelected: (_, _) {},
+            onBack: () {},
+            onPlayLink: (_) async => null,
+            onLinkAccepted: () {},
+            pickTorrent: null,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final fastY = tester
+          .getTopLeft(find.byKey(const ValueKey<String>('provider-row-fast')))
+          .dy;
+      final slowY = tester
+          .getTopLeft(find.byKey(const ValueKey<String>('provider-row-slow')))
+          .dy;
+      expect(fastY, lessThan(slowY));
     },
   );
 }

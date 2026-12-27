@@ -39,9 +39,9 @@ void main() {
         2,
         3,
       ]);
-      // P07 bounded retries perform 1 initial + 2 retries = 3 attempts on 503
+      // Bounded retries perform 1 initial + 3 retries = 4 attempts on 503
       // before marking the route failed and falling back to second.
-      expect(firstCalls, 3);
+      expect(firstCalls, 4);
       expect(secondCalls, 2);
     } finally {
       client.close(force: true);

@@ -27,8 +27,8 @@ abstract final class AppTheme {
       canvasColor: colors.bgBase,
       colorScheme: ColorScheme(
         brightness: Brightness.dark,
-        primary: colors.accent,
-        onPrimary: colors.onAccent,
+        primary: colors.primaryFill,
+        onPrimary: colors.onPrimary,
         secondary: colors.accent,
         onSecondary: colors.onAccent,
         error: colors.danger,
@@ -41,15 +41,11 @@ abstract final class AppTheme {
       extensions: <ThemeExtension<dynamic>>[tokens],
       cardTheme: CardThemeData(
         color: colors.surfaceRaised,
-        // Generic app-wide Material card radius, not a Rivulet screen
-        // constant (no card in Rivulet's own design uses a shared default —
-        // every card there sets its own radius per view). Kept at the
-        // existing pre-phase value so this phase's token rewiring does not
-        // silently reshape every default-styled Card in the app; screens
-        // that need a cited Rivulet radius set it explicitly per phase.
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(RivuletRadius.medium)),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(RivuletRadius.large),
+        ),
       ),
-      focusColor: colors.accent,
+      focusColor: colors.focusRing,
     );
   }
 }

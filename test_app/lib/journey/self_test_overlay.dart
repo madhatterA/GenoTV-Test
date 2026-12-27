@@ -6,6 +6,7 @@
 // --dart-define=GENOTV_AUTORUN=<section letters> starts a run by itself.
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:core/core.dart' show appLanguageSetting, settingById;
 import 'package:flutter/material.dart';
@@ -344,21 +345,24 @@ class _SelfTestHostState extends State<SelfTestHost> {
   }
 
   @override
-  Widget build(BuildContext context) => Directionality(
-    textDirection: TextDirection.ltr,
-    child: Stack(
-      fit: StackFit.expand,
-      children: [
-        _app,
-        // Never takes input: the journey drives the app underneath it.
-        Positioned(
-          right: 8,
-          top: 8,
-          child: IgnorePointer(child: _ProgressPanel(run: _run)),
-        ),
-      ],
-    ),
-  );
+  Widget build(BuildContext context) {
+    final safeTop = MediaQuery.paddingOf(context).top;
+    return Directionality(
+      textDirection: TextDirection.ltr,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          _app,
+          // Never takes input: the journey drives the app underneath it.
+          PositionedDirectional(
+            end: 8,
+            top: safeTop + 8,
+            child: IgnorePointer(child: _ProgressPanel(run: _run)),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 String _mark(StageState s) => switch (s) {
@@ -386,9 +390,13 @@ class _ProgressPanel extends StatelessWidget {
     builder: (_, _) {
       if (!run.running) return const SizedBox.shrink();
       var n = 0;
+      final maxWidth = math.max(
+        180.0,
+        math.min(300.0, MediaQuery.sizeOf(context).width - 16),
+      );
       return Container(
         key: const ValueKey<String>('selftest-progress'),
-        width: 300,
+        width: maxWidth,
         padding: const EdgeInsets.all(10),
         color: const Color(0xE6101010),
         child: DefaultTextStyle(
@@ -444,23 +452,31 @@ class TestPage extends StatelessWidget {
       );
       final isDesktop =
           AdaptiveBehavior.formFactorOf(context) == FormFactor.desktop;
+      final viewPadding = MediaQuery.paddingOf(context);
       final topPadding = isDesktop
           ? 24.0
           : topControlsTop(context) +
                 AdaptiveBehavior.sizesOf(context).menuPillHeight +
                 RivuletSpacing.s16;
-      final bottomPadding = 24.0 + MediaQuery.paddingOf(context).bottom;
+      final bottomPadding = 24.0 + viewPadding.bottom;
+      final startPadding = 24.0 + viewPadding.left;
+      final endPadding = 24.0 + viewPadding.right;
       var n = 0;
       return Material(
         type: MaterialType.transparency,
         child: ListView(
           key: const ValueKey<String>('selftest-page'),
-          padding: EdgeInsets.fromLTRB(24, topPadding, 24, bottomPadding),
+          padding: EdgeInsets.fromLTRB(
+            startPadding,
+            topPadding,
+            endPadding,
+            bottomPadding,
+          ),
           children: [
           Text('Device test', style: theme.headlineSmall),
           const SizedBox(height: 12),
           Align(
-            alignment: Alignment.centerLeft,
+            alignment: AlignmentDirectional.centerStart,
             child: FilledButton.icon(
               key: const ValueKey<String>('selftest-run'),
               onPressed: run.running
@@ -473,7 +489,7 @@ class TestPage extends StatelessWidget {
           if (run.rerunCount > 0) ...[
             const SizedBox(height: 8),
             Align(
-              alignment: Alignment.centerLeft,
+              alignment: AlignmentDirectional.centerStart,
               child: OutlinedButton.icon(
                 key: const ValueKey<String>('selftest-rerun'),
                 onPressed: run.running
@@ -508,7 +524,7 @@ class TestPage extends StatelessWidget {
             ),
           const SizedBox(height: 8),
           Align(
-            alignment: Alignment.centerLeft,
+            alignment: AlignmentDirectional.centerStart,
             child: OutlinedButton.icon(
               key: const ValueKey<String>('selftest-run-selected'),
               onPressed: run.running

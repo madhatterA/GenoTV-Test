@@ -61,14 +61,69 @@ PlaybackState applyEngineBuffer(
 PlaybackState applyBuffering(PlaybackState state, bool buffering) =>
     state.copyWith(isBuffering: state.isPlaying && buffering);
 
-PlaybackState applyBuffered(PlaybackState state, Duration buffer) {
-  // media_kit's buffer is the absolute demuxer-cache position, not the
-  // duration ahead of the play head.
-  final ahead = buffer - state.position;
+PlaybackState applyBuffered(
+  PlaybackState state,
+  Duration buffer, {
+  Duration? demuxerCacheDuration,
+}) {
+  final ahead = effectiveAhead(
+    position: state.position,
+    engineBuffer: buffer,
+    demuxerCacheDuration: demuxerCacheDuration,
+  );
   final remaining = state.duration - state.position;
   final maximum = remaining.isNegative ? Duration.zero : remaining;
   final safe = ahead.isNegative ? Duration.zero : ahead;
   return state.copyWith(bufferedAhead: safe > maximum ? maximum : safe);
+}
+
+/// True when an mpv stringified flag property (`seeking`, etc.) is enabled.
+bool mpvFlagTrue(String raw) {
+  final value = raw.trim().toLowerCase();
+  return value == 'yes' || value == 'true' || value == '1';
+}
+
+/// Parses mpv `demuxer-cache-duration` (seconds) into a [Duration], or null
+/// when mpv has no value (empty/unavailable/negative).
+Duration? demuxerCacheDurationFromMpv(String raw) {
+  final seconds = double.tryParse(raw.trim());
+  if (seconds == null || !seconds.isFinite || seconds < 0) return null;
+  return Duration(microseconds: (seconds * Duration.microsecondsPerSecond).round());
+}
+
+/// Parses `cache-duration` (seconds) from mpv's `demuxer-cache-state` JSON.
+Duration? demuxerCacheDurationFromState(String state) {
+  if (state.isEmpty) return null;
+  final Object? decoded;
+  try {
+    decoded = jsonDecode(state);
+  } on FormatException {
+    return null;
+  }
+  if (decoded is! Map) return null;
+  final seconds = (decoded['cache-duration'] as num?)?.toDouble();
+  if (seconds == null || !seconds.isFinite || seconds < 0) return null;
+  return Duration(microseconds: (seconds * Duration.microsecondsPerSecond).round());
+}
+
+/// Forward buffered duration ahead of [position], combining media_kit's
+/// absolute `buffer` (`demuxer-cache-time`) with mpv's `demuxer-cache-duration`
+/// when available so post-seek cache progress is visible even before
+/// `demuxer-cache-time` catches up.
+Duration effectiveAhead({
+  required Duration position,
+  required Duration engineBuffer,
+  Duration? demuxerCacheDuration,
+}) {
+  // media_kit's buffer is the absolute demuxer-cache position, not the
+  // duration ahead of the play head.
+  final bufferAhead = engineBuffer - position;
+  if (demuxerCacheDuration == null) return bufferAhead;
+  final nonNegativeBuffer =
+      bufferAhead.isNegative ? Duration.zero : bufferAhead;
+  return demuxerCacheDuration > nonNegativeBuffer
+      ? demuxerCacheDuration
+      : nonNegativeBuffer;
 }
 
 /// mpv `cache-buffering-state` (0-100, percent of the cache needed before
@@ -161,11 +216,16 @@ class CacheGate {
     required bool atEnd,
     required bool wantsPlay,
     bool cacheFull = false,
+    bool seeking = false,
   }) {
     if (_holding) {
       if (!wantsPlay) {
         _holding = false;
         return CacheGateAction.none;
+      }
+      if (seeking) {
+        _holding = false;
+        return CacheGateAction.resume;
       }
       if (atEnd || cacheFull || ahead >= resumeAt) {
         _holding = false;
@@ -173,6 +233,7 @@ class CacheGate {
       }
       return CacheGateAction.none;
     }
+    if (seeking) return CacheGateAction.none;
     if (wantsPlay && !atEnd && !cacheFull && ahead < pauseBelow) {
       _holding = true;
       return CacheGateAction.pause;

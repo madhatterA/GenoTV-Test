@@ -63,6 +63,7 @@ String diagnosticsText(
   CapabilityReport report,
   Map<String, String> playback, {
   String? logDirectory,
+  Map<String, String> providerDiagnostics = const <String, String>{},
 }) {
   final raw = <String, String>{
     'hardwareDecode': report.hardwareDecode.toString(),
@@ -74,6 +75,7 @@ String diagnosticsText(
     'passthroughFormats': report.passthroughFormats.join(', '),
     ...report.diagnostics,
     ...playback,
+    ...providerDiagnostics,
     'logFolder': ?logDirectory,
   };
   return raw.entries.map((e) => '${e.key}: ${e.value}').join('\n');
@@ -83,6 +85,7 @@ class DiagnosticsScreen extends StatelessWidget {
   const DiagnosticsScreen({
     required this.report,
     this.playbackDiagnostics = const <String, String>{},
+    this.providerDiagnostics = const <String, String>{},
     this.copyText,
     this.live,
     this.logDirectory,
@@ -109,6 +112,7 @@ class DiagnosticsScreen extends StatelessWidget {
 
   final CapabilityReport report;
   final Map<String, String> playbackDiagnostics;
+  final Map<String, String> providerDiagnostics;
   final Future<void> Function(String text)? copyText;
 
   /// Where the app writes its log files; shown (and copied) when set.
@@ -242,7 +246,7 @@ class DiagnosticsScreen extends StatelessWidget {
     final styles = tokens.typeStyles;
     final size =
         playback['Video width'] != null && playback['Video height'] != null
-        ? '${playback['Video width']} \u00d7 ${playback['Video height']}'
+        ? '\u2066${playback['Video width']} \u00d7 ${playback['Video height']}\u2069'
         : null;
     final video = <(String, String)>[
       for (final e in playback.entries)
@@ -264,7 +268,7 @@ class DiagnosticsScreen extends StatelessWidget {
     ];
     final sep = AppStrings.of(context).localeName == 'fa' ? '\u060c ' : ', ';
     final device = <(String, String)>[
-      if (logDirectory != null) ('Log folder', logDirectory!),
+      if (logDirectory != null) ('Log folder', '\u2066$logDirectory\u2069'),
       (
         'Hardware decoding',
         _yesNo(report.hardwareDecode, AppStrings.of(context)),
@@ -284,7 +288,15 @@ class DiagnosticsScreen extends StatelessWidget {
       for (final e in report.diagnostics.entries)
         (e.key == 'fallbackReason' ? 'Decoder fallback' : e.key, e.value),
     ];
-    final text = diagnosticsText(report, playback, logDirectory: logDirectory);
+    final text = diagnosticsText(
+      report,
+      playback,
+      logDirectory: logDirectory,
+      providerDiagnostics: providerDiagnostics,
+    );
+    final providers = <(String, String)>[
+      for (final e in providerDiagnostics.entries) (e.key, e.value),
+    ];
 
     Widget row((String, String) r) => LayoutBuilder(
       builder: (context, constraints) => SelectionArea(
@@ -329,7 +341,7 @@ class DiagnosticsScreen extends StatelessWidget {
         body: Stack(
           children: [
             ListView(
-              padding: EdgeInsets.fromLTRB(
+              padding: EdgeInsetsDirectional.fromSTEB(
                 gutter,
                 pageTopInsetOf(context),
                 gutter,
@@ -337,7 +349,7 @@ class DiagnosticsScreen extends StatelessWidget {
               ),
               children: [
                 Align(
-                  alignment: Alignment.topLeft,
+                  alignment: AlignmentDirectional.topStart,
                   child: ConstrainedBox(
                     constraints: BoxConstraints(
                       maxWidth: sizes.settingsContentMaxWidth,
@@ -361,7 +373,7 @@ class DiagnosticsScreen extends StatelessWidget {
                           const SizedBox(height: RivuletSpacing.s16),
                         ],
                         Align(
-                          alignment: Alignment.centerLeft,
+                          alignment: AlignmentDirectional.centerStart,
                           child: AppButton.secondary(
                             key: const ValueKey<String>('copy-diagnostics'),
                             label: AppStrings.of(context).diagnostics_copy,
@@ -387,6 +399,10 @@ class DiagnosticsScreen extends StatelessWidget {
                           ),
                         ),
                         ..._logTools(context),
+                        ...section(
+                          AppStrings.of(context).diagnostics_providers,
+                          providers,
+                        ),
                         ...section(AppStrings.of(context).player_video, video),
                         ...section(
                           AppStrings.of(context).settings_playback_title,

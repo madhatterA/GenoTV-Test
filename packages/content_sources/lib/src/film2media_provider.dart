@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:contracts/contracts.dart';
+import 'package:core/core.dart';
 import 'package:html/dom.dart';
 import 'package:html/parser.dart' as html;
 
@@ -13,9 +14,10 @@ import 'provider_http.dart';
 /// Search is capped by the provider's observed ten-result suggestion response;
 /// no paging contract is inferred from that endpoint.
 class Film2MediaProvider implements SourceProvider {
-  Film2MediaProvider({required this.account});
+  Film2MediaProvider({required this.account, this.logger});
 
   final Film2MediaAccount account;
+  final AppLogger? logger;
   _Film2MediaInventory? _episodeInventory;
   final Map<String, _Film2MediaTitle> _recentSearch = {};
 
@@ -24,6 +26,13 @@ class Film2MediaProvider implements SourceProvider {
 
   @override
   String get displayName => 'Film2Media';
+
+  /// Route check for the Film2Media site host (public home page; no user
+  /// credentials sent).
+  List<RouteCheck> routeChecks() => hostChecks(
+    account.siteOrigin.resolve('/'),
+    (r) => r.text.trim().isNotEmpty,
+  );
 
   @override
   Future<MediaPage> browse(BrowseQuery query) async =>
@@ -60,6 +69,29 @@ class Film2MediaProvider implements SourceProvider {
 
   @override
   Future<List<SourceSpec>> resolve(MediaItem item) async {
+    final clock = Stopwatch()..start();
+    try {
+      final specs = await _resolve(item);
+      logger?.info(
+        'Resolved $id ${item.id}: ${specs.length} streams in ${clock.elapsedMilliseconds} ms',
+        data: <String, Object?>{
+          'provider': id,
+          'mediaId': item.id,
+          'streams': specs.length,
+          'durationMs': clock.elapsedMilliseconds,
+          'outcome': specs.isEmpty ? 'not_found' : 'ok',
+        },
+      );
+      return specs;
+    } on ContentSourceFailure catch (error) {
+      logger?.warn(
+        'Resolve $id ${item.id}: ${error.code} in ${clock.elapsedMilliseconds} ms',
+      );
+      rethrow;
+    }
+  }
+
+  Future<List<SourceSpec>> _resolve(MediaItem item) async {
     final series = item.kind == MediaKind.episode;
     if (series && (item.seasonNumber == null || item.episodeNumber == null)) {
       throw const ContentSourceFailure.notFound(
@@ -353,9 +385,17 @@ class Film2MediaProvider implements SourceProvider {
     required String id,
     required bool series,
   }) {
-    final anchors = series
+    if (series) {
+      final fdl = _parseFdlSeriesDownloads(document, origin: origin, id: id);
+      if (fdl.isNotEmpty) return fdl;
+    }
+    final fdlMovieAnchors = series
+        ? const <Element>[]
+        : document.querySelectorAll('.fdl .fdl-row a.fdl-btn.fdl-main[href]');
+    final legacyAnchors = series
         ? document.querySelectorAll('.series-downloaditems a.btn-default[href]')
         : document.querySelectorAll('.download-list a.btn-download[href]');
+    final anchors = <Element>[...fdlMovieAnchors, ...legacyAnchors];
     final downloads = <(int?, int?), List<SourceSpec>>{};
     final seen = <((int?, int?), Uri)>{};
     for (final anchor in anchors) {
@@ -377,11 +417,7 @@ class Film2MediaProvider implements SourceProvider {
           uri.queryParameters.containsKey('playit')) {
         continue;
       }
-      final context = [
-        anchor.text,
-        anchor.parent?.text,
-        anchor.parent?.parent?.text,
-      ].whereType<String>().join(' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+      final context = _downloadContextFor(anchor, series: series);
       final key = series ? _episodeFor(anchor, filename) : (null, null);
       if (key == null || !seen.add((key, uri))) continue;
       final (season, episode) = key;
@@ -413,6 +449,196 @@ class Film2MediaProvider implements SourceProvider {
           cacheKey: stableKey,
         ),
       );
+    }
+    return {
+      for (final entry in downloads.entries)
+        entry.key: List<SourceSpec>.unmodifiable(entry.value),
+    };
+  }
+
+  static String _downloadContextFor(Element anchor, {required bool series}) {
+    if (!series && anchor.classes.contains('fdl-btn')) {
+      final row = _closestClass(anchor, 'fdl-row');
+      final qualitySection = _closestClass(anchor, 'fdl-q');
+      final list = _closestClass(anchor, 'fdl-list');
+      final tabLabel = switch (list?.attributes['id']) {
+        'fdl-p-dub' => 'دوبله فارسی',
+        'fdl-p-sub' => 'زیرنویس چسبیده',
+        _ => null,
+      };
+      final parts = <String>[
+        ?qualitySection?.querySelector('.fdl-qname')?.text,
+        ?row?.querySelector('.fdl-spec')?.text,
+        ?row?.querySelector('.fdl-sub')?.text,
+        ?tabLabel,
+      ];
+      final joined = parts
+          .join(' ')
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
+      if (joined.isNotEmpty) return joined;
+    }
+    return [
+      anchor.text,
+      anchor.parent?.text,
+      anchor.parent?.parent?.text,
+    ].whereType<String>().join(' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+  }
+
+  static Element? _closestClass(Element element, String className) {
+    Element? current = element;
+    while (current != null) {
+      if (current.classes.contains(className)) return current;
+      current = current.parent;
+    }
+    return null;
+  }
+
+  static _DownloadInventory _parseFdlSeriesDownloads(
+    Document document, {
+    required Uri origin,
+    required String id,
+  }) {
+    final container = document.querySelector('.fdl');
+    final script = container?.querySelector('script[type="application/json"]');
+    if (container == null || script == null) return const {};
+    Object? decoded;
+    try {
+      decoded = jsonDecode(script.text);
+    } on FormatException {
+      return const {};
+    }
+    if (decoded is! Map) return const {};
+    final rawBase = decoded['base'];
+    final rawSeasons = decoded['seasons'];
+    if (rawBase is! Map || rawSeasons is! List) return const {};
+
+    final bases = <String, Uri>{};
+    for (final entry in rawBase.entries) {
+      final rawUrl = entry.value?.toString().trim();
+      if (rawUrl == null || rawUrl.isEmpty) continue;
+      final parsed = Uri.tryParse(rawUrl);
+      if (parsed == null ||
+          parsed.scheme != 'https' ||
+          parsed.host.isEmpty ||
+          parsed.userInfo.isNotEmpty) {
+        continue;
+      }
+      bases[entry.key.toString()] = parsed;
+    }
+    if (bases.isEmpty) return const {};
+
+    final seasonButtons = <int, int>{};
+    for (final button in container.querySelectorAll('button.fdl-season')) {
+      final index = int.tryParse(button.attributes['data-season'] ?? '');
+      final number = _seasonFromHeading(button.text);
+      if (index != null && number != null) {
+        seasonButtons[index] = number;
+      }
+    }
+
+    final downloads = <(int?, int?), List<SourceSpec>>{};
+    final seen = <((int?, int?), Uri)>{};
+
+    for (var seasonIndex = 0; seasonIndex < rawSeasons.length; seasonIndex++) {
+      final seasonMap = rawSeasons[seasonIndex];
+      if (seasonMap is! Map) continue;
+      final types = seasonMap['types'];
+      if (types is! Map) continue;
+      final defaultSeason = seasonButtons[seasonIndex] ?? (seasonIndex + 1);
+      for (final typeEntry in types.entries) {
+        final typeKey = typeEntry.key.toString();
+        final typeLabel = switch (typeKey) {
+          'dub' => 'دوبله فارسی',
+          'sub' => 'زیرنویس چسبیده',
+          _ => typeKey,
+        };
+        final buckets = typeEntry.value;
+        if (buckets is! List) continue;
+        for (final bucket in buckets) {
+          if (bucket is! Map) continue;
+          final rawQ = bucket['q']?.toString().trim() ?? '';
+          final rawSpec = bucket['spec']?.toString().trim() ?? '';
+          final eps = bucket['eps'];
+          if (eps is! List) continue;
+          for (final ep in eps) {
+            if (ep is! List || ep.length < 7) continue;
+            final baseKey = ep[5]?.toString();
+            final rawRelPath = ep[6]?.toString().trim();
+            final baseUri = baseKey == null ? null : bases[baseKey];
+            if (baseUri == null || rawRelPath == null || rawRelPath.isEmpty) {
+              continue;
+            }
+            final normalizedBase = baseUri.path.endsWith('/')
+                ? baseUri
+                : baseUri.replace(path: '${baseUri.path}/');
+            final rel = rawRelPath.startsWith('/')
+                ? rawRelPath.substring(1)
+                : rawRelPath;
+            if (rel.contains('..')) continue;
+            final effective = normalizedBase.resolve(rel);
+            if (effective.scheme != 'https' ||
+                effective.host != normalizedBase.host ||
+                effective.userInfo.isNotEmpty ||
+                effective.queryParameters.containsKey('playit')) {
+              continue;
+            }
+            final filename = effective.pathSegments.lastOrNull;
+            if (filename == null || !_mediaFile.hasMatch(filename)) continue;
+            final fileTag = _episodeTag.firstMatch(filename);
+            final seasonNumber =
+                _number(fileTag?.group(1)) ?? defaultSeason;
+            final epFromTuple = ep[0] is num ? (ep[0] as num).toInt() : null;
+            final episodeNumber =
+                _number(fileTag?.group(2)) ?? epFromTuple;
+            if (episodeNumber == null) continue;
+            final key = (seasonNumber, episodeNumber);
+            if (!seen.add((key, effective))) continue;
+
+            final sizeMb = ep[3] is num ? (ep[3] as num).toDouble() : null;
+            final expectedBytes =
+                sizeMb != null && sizeMb > 0 ? (sizeMb * 1024 * 1024).round() : null;
+            final quality = RegExp(
+              r'(2160|1440|1080|720|480|360)p',
+              caseSensitive: false,
+            ).firstMatch('$rawQ $filename')?.group(0)?.toLowerCase();
+            final audioOnly = filename.toLowerCase().endsWith('.mka') ||
+                rawQ == 'صوت';
+            final labelParts = <String>[
+              if (rawQ.isNotEmpty) rawQ,
+              if (rawSpec.isNotEmpty) rawSpec,
+              if (typeLabel.isNotEmpty) typeLabel,
+            ];
+            final baseLabel =
+                labelParts.isEmpty ? (quality ?? 'Download') : labelParts.join(' · ');
+            final specs = downloads.putIfAbsent(key, () => []);
+            final stableKey = <String>[
+              'direct',
+              id,
+              '$seasonNumber',
+              '$episodeNumber',
+              quality ?? 'audio',
+              '${specs.length}',
+            ].join(':');
+            specs.add(
+              SourceSpec(
+                kind: SourceKind.httpUrl,
+                uri: effective,
+                headers: const {},
+                label: audioOnly && !baseLabel.startsWith('Audio')
+                    ? 'Audio · $baseLabel'
+                    : baseLabel,
+                quality: audioOnly ? null : quality,
+                expectedBytes: expectedBytes,
+                fileHint: filename,
+                seasonNumber: seasonNumber,
+                episodeNumber: episodeNumber,
+                cacheKey: stableKey,
+              ),
+            );
+          }
+        }
+      }
     }
     return {
       for (final entry in downloads.entries)

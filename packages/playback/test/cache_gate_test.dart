@@ -57,4 +57,89 @@ void main() {
     expect(g.progress(_s(45)), 1);
     expect(g.progress(_s(-3)), 0);
   });
+
+  group('G12-web: CacheGate during hr-seek and demuxer-cache-duration', () {
+    test('never pauses while mpv seeking == true even when ahead is zero', () {
+      final g = CacheGate(
+        pauseBelow: const Duration(milliseconds: 250),
+        resumeAt: const Duration(seconds: 1),
+      );
+      expect(
+        g.update(
+          ahead: Duration.zero,
+          atEnd: false,
+          wantsPlay: true,
+          seeking: true,
+        ),
+        CacheGateAction.none,
+      );
+      expect(g.holding, isFalse);
+
+      // Once hr-seek completes with sufficient ahead, gate stays unpaused.
+      expect(
+        g.update(
+          ahead: const Duration(milliseconds: 500),
+          atEnd: false,
+          wantsPlay: true,
+          seeking: false,
+        ),
+        CacheGateAction.none,
+      );
+      expect(g.holding, isFalse);
+
+      // Once hr-seek completes with genuine starvation, gate pauses normally.
+      expect(
+        g.update(
+          ahead: const Duration(milliseconds: 100),
+          atEnd: false,
+          wantsPlay: true,
+          seeking: false,
+        ),
+        CacheGateAction.pause,
+      );
+      expect(g.holding, isTrue);
+
+      // An internal mpv seek while held releases the hold so hr-seek cannot deadlock.
+      expect(
+        g.update(
+          ahead: Duration.zero,
+          atEnd: false,
+          wantsPlay: true,
+          seeking: true,
+        ),
+        CacheGateAction.resume,
+      );
+      expect(g.holding, isFalse);
+    });
+
+    test('effectiveAhead incorporates demuxer-cache-duration after seek', () {
+      // Right after seek, engineBuffer was reset to target (20s), while mpv
+      // reports 1.5s of demuxer-cache-duration.
+      expect(
+        effectiveAhead(
+          position: const Duration(seconds: 20),
+          engineBuffer: const Duration(seconds: 20),
+          demuxerCacheDuration: const Duration(milliseconds: 1500),
+        ),
+        const Duration(milliseconds: 1500),
+      );
+      // Without demuxer-cache-duration, falls back to engineBuffer - position.
+      expect(
+        effectiveAhead(
+          position: const Duration(seconds: 20),
+          engineBuffer: const Duration(seconds: 23),
+        ),
+        const Duration(seconds: 3),
+      );
+      expect(mpvFlagTrue('yes'), isTrue);
+      expect(mpvFlagTrue('true'), isTrue);
+      expect(mpvFlagTrue('no'), isFalse);
+      expect(demuxerCacheDurationFromMpv('1.25'), const Duration(milliseconds: 1250));
+      expect(demuxerCacheDurationFromMpv(''), isNull);
+      expect(
+        demuxerCacheDurationFromState('{"cache-duration": 2.5, "idle": false}'),
+        const Duration(milliseconds: 2500),
+      );
+    });
+  });
 }

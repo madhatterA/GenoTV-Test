@@ -229,11 +229,14 @@ void main() {
     await setLogicalSize(tester, const Size(1400, 900));
     await tester.pumpWidget(host((q, p) async => TitlePage(items: [])));
     await tester.pumpAndSettle();
-    final chips = [for (var i = 0; i < 4; i++) _chip(i)];
+    final chips = [
+      find.byKey(const ValueKey('filter-panel-trigger')),
+      _chip(0),
+      _chip(1),
+    ];
     final positions = chips.map(tester.getTopLeft).toList();
     expect(positions[0].dx, lessThan(positions[1].dx));
     expect(positions[1].dx, lessThan(positions[2].dx));
-    expect(positions[2].dx, lessThan(positions[3].dx));
     await tester.tap(chips[0]);
     await tester.pumpAndSettle();
     await tester.tapAt(const Offset(5, 5));
@@ -248,8 +251,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(
-      tester.getTopLeft(_chip(0)).dy,
-      tester.getTopLeft(_chip(3)).dy,
+      tester.getTopLeft(find.byKey(const ValueKey('filter-panel-trigger'))).dy,
+      tester.getTopLeft(_chip(1)).dy,
       reason: 'one horizontal line',
     );
     await expectLater(
@@ -257,7 +260,7 @@ void main() {
       matchesGoldenFile('goldens/paged_title_filters_400.png'),
     );
   });
-  testWidgets('sort, genre, country and year chips set the query', (
+  testWidgets('sort and genre chips work on bar; country and year via FilterPanel', (
     tester,
   ) async {
     final calls = <TitleQuery>[];
@@ -268,26 +271,37 @@ void main() {
       }),
     );
     await tester.pumpAndSettle();
-    // 0 year, 1 country, 2 genre Action, 3 sort.
-    await tester.tap(_chip(3));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('TMDB rating').last);
-    await tester.pumpAndSettle();
-    expect(calls.last.sort, TitleSort.rating);
-    await tester.tap(_chip(2));
-    await tester.pumpAndSettle();
-    expect(calls.last.genreIds, [28]);
+    // Bar: filter-panel-trigger (Filters), filter-chip-0 (Action), filter-chip-1 (Sort).
     await tester.tap(_chip(1));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('United States').last);
+    await tester.tap(find.text('IMDb score').last);
     await tester.pumpAndSettle();
-    expect(calls.last.countryCode, 'US');
+    expect(calls.last.sort, TitleSort.rating);
     await tester.tap(_chip(0));
+    await tester.pumpAndSettle();
+    expect(calls.last.genreIds, [28]);
+    // Open FilterPanel for country and custom year range.
+    await tester.tap(find.byKey(const ValueKey('filter-panel-trigger')));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('filter-panel-country-US')),
+    );
+    await tester.tap(find.byKey(const ValueKey('filter-panel-country-US')));
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('filter-panel-custom-year')),
+    );
+    await tester.tap(find.byKey(const ValueKey('filter-panel-custom-year')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('year-preset-5')));
     await tester.pumpAndSettle();
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('filter-panel-apply')),
+    );
+    await tester.tap(find.byKey(const ValueKey('filter-panel-apply')));
+    await tester.pumpAndSettle();
+    expect(calls.last.countryCode, 'US');
     expect(calls.last.yearFrom, DateTime.now().year - 5);
-    await tester.tap(_chip(2));
+    await tester.tap(_chip(0));
     await tester.pumpAndSettle();
     expect(calls.last.genreIds, isEmpty);
     expect(calls.last.sort, TitleSort.rating);
@@ -450,6 +464,185 @@ void main() {
     );
     expect(byPop.map((i) => i.id), ['tie_low', 'tie_high', 'best', 'unrated']);
   });
+
+  testWidgets(
+    'S47: PagedTitleGrid restores page 2 items, scroll offset, and focused item #35 with 0 extra fetches and caps LRU at 5',
+    (tester) async {
+      await setLogicalSize(tester, const Size(1280, 800));
+      final cache = GridSnapshotCache();
+      final calls = <int>[];
+      final query = TitleQuery(kind: TitleKind.movie, base: TitleBase.trending);
+
+      Widget buildGrid() => MaterialApp(
+        localizationsDelegates: const [AppStrings.delegate],
+        theme: AppTheme.dark(tv: false),
+        home: AdaptiveBehavior(
+          child: PagedTitleGrid(
+            title: 'Movies',
+            cacheKey: 'movies-trending',
+            snapshotCache: cache,
+            initialQuery: query,
+            source: (q, page) async {
+              calls.add(page);
+              return TitlePage(
+                items: List.generate(20, (i) => item((page - 1) * 20 + i)),
+                nextPage: page < 2 ? page + 1 : null,
+              );
+            },
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(buildGrid());
+      await tester.pumpAndSettle();
+      expect(calls, containsAllInOrder([1, 2]));
+      expect(tester.widget<MediaGrid>(find.byType(MediaGrid)).items.length, 40);
+
+      // Scroll to an interior offset where item #35 is visible, focus item #35, and capture exact offset.
+      final gridController = tester
+          .widget<MediaGrid>(find.byType(MediaGrid))
+          .scrollController!;
+      final targetOffset = (gridController.position.maxScrollExtent - 100)
+          .clamp(100.0, gridController.position.maxScrollExtent);
+      gridController.jumpTo(targetOffset);
+      await tester.pumpAndSettle();
+      final scrollBefore = gridController.offset;
+      expect(scrollBefore, closeTo(targetOffset, 0.5));
+      tester.widget<MediaGrid>(find.byType(MediaGrid)).onFocused(item(35));
+
+      // Unmount (e.g. leaving grid) and remount with the same cacheKey:
+      // must restore page 2 items, exact scroll offset, and focusedId '35' with 0 extra fetches.
+      final callsBeforeReturn = calls.length;
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpWidget(buildGrid());
+      await tester.pumpAndSettle();
+
+      expect(calls.length, callsBeforeReturn);
+      final restoredGrid = tester.widget<MediaGrid>(find.byType(MediaGrid));
+      expect(restoredGrid.items.length, 40);
+      expect(restoredGrid.focusedId, '35');
+      expect(restoredGrid.scrollController!.offset, closeTo(scrollBefore, 0.5));
+
+      // Verify LRU cap of 5 entries evicts oldest entry.
+      final lru = GridSnapshotCache();
+      for (var i = 0; i < 7; i++) {
+        lru.put(
+          'grid-$i',
+          GridSnapshot(
+            query: query,
+            items: [item(i)],
+            metadata: const {},
+            nextPage: null,
+            scrollOffset: i * 10.0,
+          ),
+        );
+      }
+      expect(lru.length, 5);
+      expect(lru.get('grid-0'), isNull);
+      expect(lru.get('grid-1'), isNull);
+      expect(lru.get('grid-6'), isNotNull);
+    },
+  );
+
+  testWidgets(
+    'T01 & T04: Discover content filters and ISO-2 Farsi countries live in FilterPanel, not the top bar',
+    (tester) async {
+      await setLogicalSize(tester, const Size(1400, 900));
+      final calls = <TitleQuery>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: const Locale('en'),
+          localizationsDelegates: AppStrings.localizationsDelegates,
+          supportedLocales: AppStrings.supportedLocales,
+          theme: AppTheme.dark(tv: false),
+          home: PagedTitleGrid(
+            title: 'Movies',
+            initialQuery: TitleQuery(
+              kind: TitleKind.movie,
+              enableContentFilters: true,
+            ),
+            genres: const [TitleFilterOption(28, 'Action')],
+            countries: const [
+              TitleFilterOption('IR', 'Iran'),
+              TitleFilterOption('US', 'United States'),
+            ],
+            source: (q, p) async {
+              calls.add(q);
+              return TitlePage(items: const []);
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Top bar omits Year, Country, and Content chips.
+      expect(find.text('Any year'), findsNothing);
+      expect(find.text('All countries'), findsNothing);
+      expect(find.text('Shorts'), findsNothing);
+      expect(find.text('Upcoming'), findsNothing);
+      expect(find.text('Reality / Talk / Docs'), findsNothing);
+
+      // Content filters remain accessible and functional inside FilterPanel.
+      await tester.tap(find.byKey(const ValueKey('filter-panel-trigger')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('filter-panel-shorts')));
+      await tester.tap(find.byKey(const ValueKey('filter-panel-upcoming')));
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('filter-panel-apply')),
+      );
+      await tester.tap(find.byKey(const ValueKey('filter-panel-apply')));
+      await tester.pumpAndSettle();
+      expect(calls.last.contentClass, 'short_film');
+      expect(calls.last.isReleased, isFalse);
+      expect(find.text('Filters (2)'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('filter-panel-trigger')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('filter-panel-reality')));
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('filter-panel-apply')),
+      );
+      await tester.tap(find.byKey(const ValueKey('filter-panel-apply')));
+      await tester.pumpAndSettle();
+      expect(calls.last.contentClass, 'reality_talk_news');
+
+      // Clear resets contentClass & isReleased back to null.
+      await tester.tap(find.text('Clear'));
+      await tester.pumpAndSettle();
+      expect(calls.last.contentClass, isNull);
+      expect(calls.last.isReleased, isNull);
+
+      // Verify Farsi country labels inside FilterPanel emit canonical uppercase ISO-2 codes.
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: const Locale('fa'),
+          localizationsDelegates: AppStrings.localizationsDelegates,
+          supportedLocales: AppStrings.supportedLocales,
+          theme: AppTheme.dark(tv: false),
+          home: FilterBar(
+            query: TitleQuery(kind: TitleKind.movie),
+            countries: const [
+              TitleFilterOption('ir', 'Iran'),
+              TitleFilterOption('us', 'United States'),
+            ],
+            onChanged: calls.add,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('filter-panel-trigger')));
+      await tester.pumpAndSettle();
+      expect(find.text('ایران'), findsOneWidget);
+      await tester.ensureVisible(find.text('ایران'));
+      await tester.tap(find.text('ایران'));
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('filter-panel-apply')),
+      );
+      await tester.tap(find.byKey(const ValueKey('filter-panel-apply')));
+      await tester.pumpAndSettle();
+      expect(calls.last.countryCode, 'IR');
+    },
+  );
 }
 
 Finder _chip(int i) => find.byKey(ValueKey('filter-chip-$i'));

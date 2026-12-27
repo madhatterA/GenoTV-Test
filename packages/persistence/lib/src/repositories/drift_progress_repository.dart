@@ -27,6 +27,10 @@ class DriftProgressRepository implements ProgressRepository {
   final AppLogger _logger;
   final WriteQueue<String, PlaybackProgress> _queue;
 
+  /// SQLite caps bound parameters at 999 by default; chunk `WHERE IN` batches
+  /// at 500 IDs so large lookups stay safely inside that limit.
+  static const int _maxInClauseBatch = 500;
+
   @override
   Future<PlaybackProgress?> get(String mediaId) async {
     final pending = _queue.pendingValueFor(mediaId);
@@ -40,6 +44,46 @@ class DriftProgressRepository implements ProgressRepository {
     } catch (e, stack) {
       _logger.failure(PersistenceFailure.openFailed(cause: e, stack: stack));
       return null;
+    }
+  }
+
+  @override
+  Future<Map<String, PlaybackProgress>> getMany(
+    Iterable<String> mediaIds,
+  ) async {
+    final uniqueIds = mediaIds.toSet();
+    if (uniqueIds.isEmpty) return const <String, PlaybackProgress>{};
+
+    final result = <String, PlaybackProgress>{};
+    final toQuery = <String>[];
+    for (final id in uniqueIds) {
+      final pending = _queue.pendingValueFor(id);
+      if (pending != null) {
+        result[id] = pending;
+      } else {
+        toQuery.add(id);
+      }
+    }
+    if (toQuery.isEmpty) return result;
+
+    try {
+      for (var i = 0; i < toQuery.length; i += _maxInClauseBatch) {
+        final end = i + _maxInClauseBatch < toQuery.length
+            ? i + _maxInClauseBatch
+            : toQuery.length;
+        final batch = toQuery.sublist(i, end);
+        final rows = await (_db.select(
+          _db.playbackProgress,
+        )..where((t) => t.mediaId.isIn(batch))).get();
+        for (final row in rows) {
+          final pending = _queue.pendingValueFor(row.mediaId);
+          result[row.mediaId] = pending ?? _fromRow(row);
+        }
+      }
+      return result;
+    } catch (e, stack) {
+      _logger.failure(PersistenceFailure.openFailed(cause: e, stack: stack));
+      return result;
     }
   }
 
@@ -91,6 +135,8 @@ class DriftProgressRepository implements ProgressRepository {
 
   @override
   Future<void> clear(String mediaId) async {
+    await _queue.cancel(mediaId);
+    if (_queue.pendingValueFor(mediaId) != null) return;
     try {
       await (_db.delete(
         _db.playbackProgress,

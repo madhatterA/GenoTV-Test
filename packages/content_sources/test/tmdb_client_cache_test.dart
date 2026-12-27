@@ -1,6 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:content_sources/content_sources.dart';
+import 'package:core/core.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _GatedHttp extends ProviderHttp {
@@ -180,6 +183,93 @@ void main() {
         },
         hasLength(6),
       );
+    },
+  );
+
+  test(
+    'S45: TmdbClient stores _etag inside disk JSON payload, sends If-None-Match on refresh, and revalidates in place on 304',
+    () async {
+      final tempDir = await Directory.systemTemp.createTemp('tmdb-etag-');
+      addTearDown(() => tempDir.delete(recursive: true));
+      final disk = JsonDiskCache(tempDir, MemoryLogger(), maxBytes: 1 << 20);
+      final seenIfNoneMatch = <String?>[];
+      final seenStatuses = <int>[];
+
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((req) async {
+        final inm = req.headers.value(HttpHeaders.ifNoneMatchHeader);
+        seenIfNoneMatch.add(inm);
+        if (inm == 'W/"movie-603-v1"') {
+          seenStatuses.add(HttpStatus.notModified);
+          req.response
+            ..statusCode = HttpStatus.notModified
+            ..headers.set(HttpHeaders.etagHeader, 'W/"movie-603-v1"');
+          await req.response.close();
+          return;
+        }
+        seenStatuses.add(HttpStatus.ok);
+        final payload = gzip.encode(
+          utf8.encode(
+            jsonEncode({
+              'id': 603,
+              'title': 'The Matrix',
+              'release_date': '1999-03-31',
+              'external_ids': {'imdb_id': 'tt0133093'},
+            }),
+          ),
+        );
+        req.response
+          ..statusCode = HttpStatus.ok
+          ..headers.contentType = ContentType.json
+          ..headers.set(HttpHeaders.contentEncodingHeader, 'gzip')
+          ..headers.set(HttpHeaders.etagHeader, 'W/"movie-603-v1"')
+          ..add(payload);
+        await req.response.close();
+      });
+
+      var now = DateTime.now();
+      final http = ProviderHttp();
+      addTearDown(http.close);
+      final client = TmdbClient(
+        http: http,
+        baseUrl: Uri.parse('http://127.0.0.1:${server.port}$cataloguePath'),
+        disk: disk,
+        clock: () => now,
+      );
+      addTearDown(client.close);
+
+      // 1. Cold fetch stores body + `_etag` in JsonDiskCache without modifying JsonDiskCache.
+      final first = await client.movie(603);
+      expect(first.title, 'The Matrix');
+      expect(first.imdbId, 'tt0133093');
+      expect(seenIfNoneMatch, [null]);
+      expect(seenStatuses, [200]);
+
+      // Verify `_etag` was saved inside the cached JSON payload on disk.
+      final cached = await disk.read(
+        '/movie/603?append_to_response=external_ids,credits,keywords&language=en-US',
+      );
+      expect(cached, isNotNull);
+      expect((cached!.json as Map)['_etag'], 'W/"movie-603-v1"');
+
+      // 2. Advance past the 12h fresh TTL (still within 30d keep) so SWR triggers
+      // a background conditional refresh with `If-None-Match: W/"movie-603-v1"`.
+      now = now.add(const Duration(hours: 13));
+      final second = await client.movie(603);
+      expect(second.title, 'The Matrix');
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+
+      expect(seenIfNoneMatch, [null, 'W/"movie-603-v1"']);
+      expect(seenStatuses, [200, 304]);
+
+      // Cached payload still preserves `_etag` after 304 refresh.
+      final refreshed = await disk.read(
+        '/movie/603?append_to_response=external_ids,credits,keywords&language=en-US',
+      );
+      expect(refreshed, isNotNull);
+      expect((refreshed!.json as Map)['_etag'], 'W/"movie-603-v1"');
+      expect((refreshed.json as Map)['title'], 'The Matrix');
     },
   );
 }

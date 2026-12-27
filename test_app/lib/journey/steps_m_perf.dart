@@ -75,8 +75,15 @@ StepList stepsM() => [
     await c.waitFor(k('search-field'), timeout: 6, record: false);
     _watch(c, 'search');
     await c.d.typeInto(k('search-field'), 'matrix');
-    await c.waitAny([k('search-groups'), k('search-results'), k('search-no-results')], timeout: 15, record: false);
-    await c.pause(500);
+    bool hasRemoteResults() => InputTiming.perfLines
+        .skip(_from)
+        .any((line) => line.startsWith('perf search.results '));
+    final wait = Stopwatch()..start();
+    while (!hasRemoteResults() && wait.elapsedMilliseconds < 15000) {
+      await c.pause(100);
+    }
+    await c.waitAny([k('search-groups'), k('search-results'), k('search-no-results')], timeout: 5, record: false);
+    c.check(hasRemoteResults(), 'search did not log perf search.results');
     return _report(c, 'search');
   }, 20),
   _s('M7', 'Grid: category press to first page and next page', 'first genre tile, scroll to the bottom',

@@ -1,6 +1,7 @@
 import 'package:contracts/contracts.dart';
 import 'package:contracts/fakes/fake_repositories.dart';
 import 'package:contracts/fakes/fake_stream_source.dart';
+import 'package:core/core.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ui/ui.dart' show DownloadItem, DownloadKeep;
 import 'package:video_player/downloads_view.dart';
@@ -74,7 +75,7 @@ void main() {
   });
 
   group('kept downloads', () {
-    test('a kept stream is listed with its progress, even before its coverage file exists', () async {
+    test('a kept stream is listed with its progress and speed, even before its coverage file exists', () async {
       final library = FakeStreamLibraryRepository();
       await library.upsert(row('empty', 'tmdb:movie:1', 1));
       final source = _Keeping();
@@ -82,6 +83,7 @@ void main() {
       expect(items.single.keep, DownloadKeep.downloading);
       expect(items.single.have, 40);
       expect(items.single.total, 100);
+      expect(items.single.bytesPerSecond, 4096);
     });
 
     test('keep downloading starts on the open stream and stops on request (fake backend)', () async {
@@ -91,6 +93,92 @@ void main() {
       expect(source.keeping.keys, [deriveSourceKey(spec)]);
       await source.stopKeeping(deriveSourceKey(spec));
       expect(source.keeping, isEmpty);
+    });
+  });
+
+  group('external deletion reconciliation', () {
+    test('removes entries whose files were deleted externally while preserving present ones', () async {
+      final library = FakeStreamLibraryRepository();
+      await library.upsert(row('empty', 'tmdb:movie:1', 1));
+      await library.upsert(row('kept', 'tmdb:tv:2:s1e2', 2));
+      final settings = MemorySettingsStore();
+      final keptStore = KeptDownloadsStore(settings)..load();
+      await keptStore.markCompleted('httpUrl|key:empty', 'empty');
+      await keptStore.markCompleted('httpUrl|key:kept', 'kept');
+      final source = _SelectiveBytes({'httpUrl|key:kept': (have: 100, total: 100)});
+
+      final removed = await reconcileDownloads(
+        library: library,
+        streamSource: source,
+        keptStore: keptStore,
+      );
+      expect(removed, 1);
+      expect((await library.all()).map((r) => r.cacheKey), ['kept']);
+      expect(keptStore.keys, {'httpUrl|key:kept'});
+    });
+  });
+
+  group('download retention auto-delete', () {
+    test('default retention is 7 days; deletes older completed downloads and keeps newer ones', () async {
+      final values = SettingsValues(MemorySettingsStore(), logger: MemoryLogger());
+      expect(downloadRetentionFor(values), DownloadRetention.days7);
+
+      final now = DateTime.utc(2026, 12, 26, 12);
+      final library = FakeStreamLibraryRepository();
+      await library.upsert(row('old', 'tmdb:tv:2:s1e1', now.subtract(const Duration(days: 8)).millisecondsSinceEpoch));
+      await library.upsert(row('fresh', 'tmdb:tv:2:s1e2', now.subtract(const Duration(days: 3)).millisecondsSinceEpoch));
+      final settings = MemorySettingsStore();
+      final keptStore = KeptDownloadsStore(settings)..load();
+      await keptStore.markCompleted('httpUrl|key:old', 'old', at: now.subtract(const Duration(days: 8)));
+      await keptStore.markCompleted('httpUrl|key:fresh', 'fresh', at: now.subtract(const Duration(days: 3)));
+      final source = _SelectiveBytes({
+        'httpUrl|key:old': (have: 100, total: 100),
+        'httpUrl|key:fresh': (have: 100, total: 100),
+      });
+
+      final removed = await sweepExpiredDownloads(
+        library: library,
+        streamSource: source,
+        keptStore: keptStore,
+        retention: DownloadRetention.days7,
+        now: now,
+      );
+      expect(removed, 1);
+      expect(source.deleted, ['httpUrl|key:old']);
+      expect((await library.all()).map((r) => r.cacheKey), ['fresh']);
+      expect(keptStore.keys, {'httpUrl|key:fresh'});
+    });
+
+    test('indefinite retention skips auto-delete completely', () async {
+      final now = DateTime.utc(2026, 12, 26, 12);
+      final library = FakeStreamLibraryRepository();
+      await library.upsert(row('ancient', 'tmdb:movie:1', now.subtract(const Duration(days: 365)).millisecondsSinceEpoch));
+      final settings = MemorySettingsStore();
+      final keptStore = KeptDownloadsStore(settings)..load();
+      await keptStore.markCompleted('httpUrl|key:ancient', 'ancient', at: now.subtract(const Duration(days: 365)));
+      final source = _SelectiveBytes({'httpUrl|key:ancient': (have: 100, total: 100)});
+
+      final removed = await sweepExpiredDownloads(
+        library: library,
+        streamSource: source,
+        keptStore: keptStore,
+        retention: DownloadRetention.indefinite,
+        now: now,
+      );
+      expect(removed, 0);
+      expect(source.deleted, isEmpty);
+      expect((await library.all()).map((r) => r.cacheKey), ['ancient']);
+    });
+
+    test('kept downloads store persists across reload', () async {
+      final store = MemorySettingsStore();
+      final first = KeptDownloadsStore(store)..load();
+      final ts = DateTime.utc(2026, 12, 20, 8, 30);
+      await first.markCompleted('httpUrl|key:a', 'a', at: ts);
+
+      final second = KeptDownloadsStore(store)..load();
+      expect(second.keys, {'httpUrl|key:a'});
+      expect(second.completedAtOf('httpUrl|key:a'), ts);
     });
   });
 
@@ -140,8 +228,22 @@ class _Keeping extends FakeStreamSource {
 
   @override
   Map<String, KeepStatus> get keeping => {
-    'httpUrl|key:empty': const KeepStatus(have: 40, total: 100, paused: false),
+    'httpUrl|key:empty': const KeepStatus(
+      have: 40,
+      total: 100,
+      paused: false,
+      bytesPerSecond: 4096,
+    ),
   };
+}
+
+class _SelectiveBytes extends FakeStreamSource {
+  _SelectiveBytes(this._entries);
+  final Map<String, ({int have, int? total})> _entries;
+
+  @override
+  Future<({int have, int? total})> cachedBytes(String sourceKey) async =>
+      _entries[sourceKey] ?? (have: 0, total: 100);
 }
 
 class _Provider implements SourceProvider {

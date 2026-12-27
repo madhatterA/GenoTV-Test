@@ -23,7 +23,10 @@ Future<void> _openSettings(JourneyContext c) async {
 /// Exercises one settings page: every toggle flipped and restored, every
 /// choice row opened, another value picked and the original put back.
 Future<String> exerciseSettingsSection(JourneyContext c, String section) async {
-  final rows = c.d.keysWithPrefix('setting-').where((e) => e != 'setting-app.language').toList();
+  final rows = c.d
+      .keysWithPrefix('setting-')
+      .where((e) => e != 'setting-app.language' && e != 'setting-safety.pinHash')
+      .toList();
   final lines = <String>[];
   final problems = <String>[];
   final driver = c.rawDriver;

@@ -5,6 +5,7 @@
 import 'dart:ui' as ui;
 import 'dart:io';
 
+import 'package:contracts/contracts.dart';
 import 'package:contracts/fakes.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -893,6 +894,72 @@ void main() {
         await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
         await tester.pump(const Duration(seconds: 2));
         expect(controller.recordedSeeks.length, seeksBefore);
+      },
+    );
+  });
+
+  group('S31 & S32: chapter markers, chapter jumps, and RangeSet downloaded bars', () {
+    testWidgets(
+      'showChapterMarkers displays chapter tooltip on scrub and ChaptersOverlay jumps accurately',
+      (tester) async {
+        final chapters = const <ProgressChapter>[
+          ProgressChapter(start: Duration.zero, name: 'Prologue'),
+          ProgressChapter(start: Duration(minutes: 5), name: 'Arrival'),
+          ProgressChapter(start: Duration(minutes: 15), name: 'Finale'),
+        ];
+        expect(
+          chapterTitleAt(chapters, const Duration(minutes: 7)),
+          'Arrival',
+        );
+        expect(
+          chapterTitleAt(chapters, const Duration(minutes: 18)),
+          'Finale',
+        );
+
+        await _pump(
+          tester,
+          ProgressRail(
+            position: const Duration(minutes: 2),
+            duration: const Duration(minutes: 20),
+            bufferedAhead: const Duration(minutes: 1),
+            downloadedRanges: const [
+              (start: 0.0, end: 0.25),
+              (start: 0.9, end: 1.0),
+            ],
+            chapters: chapters,
+            showChapterMarkers: true,
+            isExternalScrubbing: true,
+            previewPosition: const Duration(minutes: 8),
+          ),
+          size: const Size(1280, 400),
+        );
+        expect(
+          find.byKey(const ValueKey<String>('rail-chapter-tooltip')),
+          findsOneWidget,
+        );
+        expect(find.text('Arrival'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+
+        Duration? jumpedTo;
+        await _pump(
+          tester,
+          SizedBox(
+            height: 360,
+            child: ChaptersOverlay(
+              chapters: const [
+                Chapter(start: Duration.zero, title: 'Prologue'),
+                Chapter(start: Duration(minutes: 5), title: 'Arrival'),
+                Chapter(start: Duration(minutes: 15), title: 'Finale'),
+              ],
+              onSeek: (target) => jumpedTo = target,
+              onClose: () {},
+            ),
+          ),
+          size: const Size(1280, 480),
+        );
+        await tester.tap(find.byKey(const ValueKey<String>('chapter-2')));
+        await tester.pump();
+        expect(jumpedTo, const Duration(minutes: 15));
       },
     );
   });

@@ -122,21 +122,21 @@ void main() {
   );
 
   test(
-    'transient 503 recovers within bounded retries; persistent 503 caps strictly at 3 attempts',
+    'transient 503 recovers within bounded retries; persistent 503 caps strictly at 4 attempts',
     () async {
       final delays = <Duration>[];
       final scheduler = ResilientHttpScheduler.metadata(
         random: Random(42),
         sleep: (d) async => delays.add(d),
         policy: BoundedRetryPolicy(
-          // Even requesting 99 retries is clamped to hard cap 2 (3 attempts).
+          // Even requesting 99 retries is clamped to hard cap 3 (4 attempts).
           maxRetries: 99,
-          baseDelay: const Duration(milliseconds: 250),
-          backoffMultiplier: 3.0,
+          baseDelay: const Duration(milliseconds: 200),
+          backoffMultiplier: 2.0,
         ),
       );
-      expect(scheduler.policy.maxRetries, 2);
-      expect(scheduler.policy.maxAttempts, 3);
+      expect(scheduler.policy.maxRetries, 3);
+      expect(scheduler.policy.maxAttempts, 4);
 
       // Transient 503 on attempt 1 recovers on attempt 2.
       var transientCalls = 0;
@@ -153,9 +153,9 @@ void main() {
       expect(recovered, 'ok');
       expect(transientCalls, 2);
       expect(delays, hasLength(1));
-      expect(delays.single.inMilliseconds, inInclusiveRange(0, 250));
+      expect(delays.single.inMilliseconds, inInclusiveRange(0, 200));
 
-      // Persistent 503 stops strictly at 3 attempts (initial + 2 retries).
+      // Persistent 503 stops strictly at 4 attempts (initial + 3 retries).
       delays.clear();
       var persistentCalls = 0;
       await expectLater(
@@ -168,10 +168,11 @@ void main() {
         ),
         throwsA(isA<HttpStatusException>()),
       );
-      expect(persistentCalls, 3);
-      expect(delays, hasLength(2));
-      expect(delays[0].inMilliseconds, inInclusiveRange(0, 250));
-      expect(delays[1].inMilliseconds, inInclusiveRange(0, 750));
+      expect(persistentCalls, 4);
+      expect(delays, hasLength(3));
+      expect(delays[0].inMilliseconds, inInclusiveRange(0, 200));
+      expect(delays[1].inMilliseconds, inInclusiveRange(0, 400));
+      expect(delays[2].inMilliseconds, inInclusiveRange(0, 800));
     },
   );
 

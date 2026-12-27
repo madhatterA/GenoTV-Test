@@ -163,7 +163,7 @@ void main() {
     final controller = await _open(tester, prefs);
     await _hideControls(tester);
     await _key(tester, LogicalKeyboardKey.arrowRight);
-    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump(kSkipTapCoalesceWindow);
     expect(
       controller.recordedSeeks.last,
       const Duration(minutes: 5, seconds: 10),
@@ -253,7 +253,7 @@ void main() {
     expect(prefs.seen, contains('tvSeek'));
     await _hideControls(tester);
     await _key(tester, LogicalKeyboardKey.arrowRight);
-    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump(kSkipTapCoalesceWindow);
     expect(
       controller.recordedSeeks.last,
       const Duration(minutes: 5, seconds: 10),

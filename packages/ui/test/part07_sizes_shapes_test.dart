@@ -202,9 +202,12 @@ void main() {
       expect(h('rowPlay'), h('rowLike'));
       expect(h('im'), h('bm'));
       expect(sz('rowPlay').width, greaterThanOrEqualTo(2 * h('rowPlay')));
-      // 3. shapes: controls are capsules, focus ring follows the radius
+      // 3. shapes: Option 1 squircle controls, focus ring follows the radius
       for (final k in <String>['m', 'l', 's', 'rowPlay', 'bm']) {
-        expect(_radiusOf(tester, find.byKey(ValueKey(k))), RivuletRadius.full);
+        expect(
+          _radiusOf(tester, find.byKey(ValueKey(k))),
+          RivuletRadius.control,
+        );
       }
       for (final k in <String>['m', 'l', 's', 'im', 'rowLike']) {
         final fa = tester.widget<FocusableAction>(
@@ -213,7 +216,14 @@ void main() {
             matching: find.byType(FocusableAction),
           ),
         );
-        expect(fa.focusRadius, BorderRadius.circular(RivuletRadius.full));
+        expect(
+          fa.focusRadius,
+          BorderRadius.circular(
+            k == 'im' || k == 'rowLike'
+                ? RivuletRadius.full
+                : RivuletRadius.control,
+          ),
+        );
       }
       expect(FocusRingPainter.offset, 3);
       // 5. glyphs per tier

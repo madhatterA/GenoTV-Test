@@ -20,6 +20,7 @@ class AppText extends StatelessWidget {
     this.textDirection,
     this.maxLines,
     this.overflow,
+    this.opticalCenter = false,
     super.key,
   }) : _content = false;
 
@@ -34,6 +35,7 @@ class AppText extends StatelessWidget {
     this.textDirection,
     this.maxLines,
     this.overflow,
+    this.opticalCenter = false,
     super.key,
   }) : _content = true;
 
@@ -47,18 +49,39 @@ class AppText extends StatelessWidget {
   final TextDirection? textDirection;
   final int? maxLines;
   final TextOverflow? overflow;
+
+  /// Optically centers single-line Latin/LTR glyphs inside buttons, chips,
+  /// pills, badges, and rows by compensating for Vazirmatn's taller Arabic/
+  /// Persian ascent metrics. No-op for RTL/Farsi text.
+  final bool opticalCenter;
   final bool _content;
+
+  /// Vertical optical shift (logical px) for single-line LTR/Latin text using
+  /// Vazirmatn. Returns `0` when [rtl] is true so Persian glyphs never clip.
+  static double opticalYOffset(
+    BuildContext context,
+    TextStyle? style, {
+    required bool rtl,
+  }) {
+    if (rtl) return 0;
+    final base = style ?? DefaultTextStyle.of(context).style;
+    final rawSize = base.fontSize;
+    if (rawSize == null || rawSize <= 0) return 0;
+    final scaledSize = MediaQuery.textScalerOf(context).scale(rawSize);
+    return scaledSize * RivuletTokens.latinOpticalYOffsetFactor;
+  }
 
   @override
   Widget build(BuildContext context) {
     final fa = isFarsi(context);
     final rtl = _content ? Bidi.detectRtlDirectionality(text) : fa;
+    final effectiveDirection =
+        textDirection ?? (rtl ? TextDirection.rtl : TextDirection.ltr);
     final effective = effectiveStyle(context, style);
-    return Text(
+    final child = Text(
       text,
       style: effective,
-      textDirection:
-          textDirection ?? (rtl ? TextDirection.rtl : TextDirection.ltr),
+      textDirection: effectiveDirection,
       textAlign:
           textAlign ??
           (rtl
@@ -68,6 +91,14 @@ class AppText extends StatelessWidget {
       maxLines: maxLines,
       overflow: overflow,
     );
+    if (!opticalCenter) return child;
+    final dy = opticalYOffset(
+      context,
+      effective,
+      rtl: effectiveDirection == TextDirection.rtl,
+    );
+    if (dy == 0) return child;
+    return Transform.translate(offset: Offset(0, dy), child: child);
   }
 
   /// The style [AppText] really draws with (tracking / Farsi line height).
@@ -77,18 +108,25 @@ class AppText extends StatelessWidget {
     var effective = style;
     final tokens = Theme.of(context).extension<RivuletTokens>();
     if (!fa && tokens != null) {
-      // English display/title tracking -0.5% (Part 07 p01); Farsi stays 0 so letters join.
+      // Apple optical tracking for Latin (`apple-design` §15); Farsi stays 0.
       final base = effective ?? DefaultTextStyle.of(context).style;
       final roles = tokens.typeStyles;
       final size = base.fontSize;
-      if (size == roles.display.fontSize || size == roles.title.fontSize) {
-        effective = base.copyWith(letterSpacing: -0.005 * size!);
+      if (size == roles.display.fontSize) {
+        effective = base.copyWith(letterSpacing: -0.025 * size!);
+      } else if (size == roles.title.fontSize ||
+          size == roles.headline.fontSize) {
+        effective = base.copyWith(letterSpacing: -0.015 * size!);
       }
     }
     if (fa) {
       final base = effective ?? DefaultTextStyle.of(context).style;
       final height = _faHeight(RivuletTokens.of(context).typeStyles, base);
-      if (height != null) effective = base.copyWith(height: height);
+      effective = base.copyWith(
+        height: height,
+        leadingDistribution: TextLeadingDistribution.even,
+        letterSpacing: 0,
+      );
     }
     return effective;
   }

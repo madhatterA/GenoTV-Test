@@ -4,6 +4,10 @@ import 'package:contracts/contracts.dart';
 import 'package:core/core.dart';
 import 'package:flutter/widgets.dart';
 import 'package:playback/playback.dart' show HdrPolicy;
+// Needed so idle keep-alive stops active mpv media/loopback sockets immediately.
+// ignore: implementation_imports
+import 'package:playback/src/controller/media_kit_playback_controller.dart'
+    show MediaKitPlaybackController;
 import 'package:transport/transport.dart' show PlaybackLedger;
 
 /// Keeps one paused engine (and its audio output) between player routes.
@@ -17,6 +21,9 @@ final class AudioDeviceKeepAlive with WidgetsBindingObserver {
     required this.hdrPolicy,
     required this.logger,
     this.ledger,
+    this.stopMedia,
+    this.releaseIdleLease,
+    this.onControllerDisposed,
   }) {
     WidgetsBinding.instance.addObserver(this);
     ledger?.addPressureListener(_onLedgerPressure);
@@ -40,6 +47,21 @@ final class AudioDeviceKeepAlive with WidgetsBindingObserver {
   final HdrPolicy Function() hdrPolicy;
   final AppLogger logger;
   final PlaybackLedger? ledger;
+
+  /// Optional override to stop active media/loopback proxy connections before
+  /// retaining an idle engine. Defaults to [MediaKitPlaybackController.stop].
+  final Future<void> Function(PlaybackController controller)? stopMedia;
+
+  /// Releases the controller's `EngineCacheLease` immediately upon entering
+  /// idle keep-alive so zero bytes remain promised while idle.
+  final FutureOr<void> Function(PlaybackController controller)? releaseIdleLease;
+
+  /// Invoked after a controller is permanently disposed so owners can drop
+  /// per-controller lease wrappers.
+  final void Function(PlaybackController controller)? onControllerDisposed;
+
+  /// Whether an idle audio-device handle is currently retained.
+  bool get hasRetainedEngine => _retained != null;
   final _policies = <PlaybackController, HdrPolicy>{};
   final _reused = Set<PlaybackController>.identity();
   late final StreamSubscription<SettingDef> _changes;
@@ -73,6 +95,14 @@ final class AudioDeviceKeepAlive with WidgetsBindingObserver {
   ]) {
     if (level == MemoryPressureLevel.normal) return Future<void>.value();
     return _discard();
+  }
+
+  /// Immediately disposes any idle retained engine (releasing its cache lease
+  /// and any paused loopback media socket). Returns true if one was retained.
+  Future<bool> discardIdle() async {
+    final hadRetained = _retained != null;
+    await _discard();
+    return hadRetained;
   }
 
   void _expire() => unawaited(
@@ -109,6 +139,33 @@ final class AudioDeviceKeepAlive with WidgetsBindingObserver {
     return controller;
   }
 
+  Future<void> _stopActiveMedia(PlaybackController controller) async {
+    final override = stopMedia;
+    if (override != null) {
+      await override(controller);
+      return;
+    }
+    if (controller is MediaKitPlaybackController) {
+      await controller.stop();
+    }
+  }
+
+  Future<void> _releaseCacheLease(PlaybackController controller) async {
+    final release = releaseIdleLease;
+    if (release != null) {
+      await release(controller);
+    }
+  }
+
+  Future<void> _disposeController(PlaybackController controller) async {
+    await _releaseCacheLease(controller);
+    try {
+      await controller.dispose();
+    } finally {
+      onControllerDisposed?.call(controller);
+    }
+  }
+
   Future<void> release(PlaybackController controller) async {
     _reused.remove(controller);
     if (!_disposed &&
@@ -119,7 +176,7 @@ final class AudioDeviceKeepAlive with WidgetsBindingObserver {
       if (controller.currentState.duration == Duration.zero) {
         // Its file never finished loading: its network read may be stuck. Never reuse it.
         _policies.remove(controller);
-        await controller.dispose();
+        await _disposeController(controller);
         return;
       }
       try {
@@ -127,11 +184,16 @@ final class AudioDeviceKeepAlive with WidgetsBindingObserver {
       } on StateError {
         // Released while still opening (no media yet): nothing to keep alive.
         _policies.remove(controller);
-        await controller.dispose();
+        await _disposeController(controller);
         return;
       }
+      // Hard invariant on idle transition: stop active media/loopback proxy
+      // sockets and release 100% of EngineCacheLease bytes before entering the
+      // idle keep-alive state. Only the lightweight audio-device handle stays.
+      await _stopActiveMedia(controller);
+      await _releaseCacheLease(controller);
       await _discard();
-      // A setting or pressure signal can change while pause/disposal awaits.
+      // A setting or pressure signal can change while pause/stop/disposal awaits.
       if (!_disposed &&
           enabled &&
           _focused &&
@@ -144,7 +206,7 @@ final class AudioDeviceKeepAlive with WidgetsBindingObserver {
       }
     }
     _policies.remove(controller);
-    await controller.dispose();
+    await _disposeController(controller);
   }
 
   Future<void> _discard() {
@@ -154,7 +216,7 @@ final class AudioDeviceKeepAlive with WidgetsBindingObserver {
     _retainedPolicy = null;
     if (controller != null) {
       _policies.remove(controller);
-      _releasing = _releasing.then((_) => controller.dispose());
+      _releasing = _releasing.then((_) => _disposeController(controller));
     }
     return _releasing;
   }

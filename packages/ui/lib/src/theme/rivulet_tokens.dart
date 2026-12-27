@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart' show SpringDescription, SpringSimulation;
 
 import '../platform/adaptive_behavior.dart';
 import '../platform/form_factor.dart';
@@ -27,18 +28,20 @@ final class RivuletTokens extends ThemeExtension<RivuletTokens> {
 
   /// The one theme (DESIGN_SPEC §4.8). [tv] selects the TV type column and
   /// [compact] selects the Compact Phone (`<600w`) type column.
-  factory RivuletTokens.dark({required bool tv, bool compact = false}) =>
-      RivuletTokens(
-        colors: RivuletColors.dark(),
-        geometry: RivuletGeometry.standard,
-        motion: RivuletMotion.standard,
-        focus: RivuletFocusMetrics.standard,
-        typeStyles: RivuletTypeStyles.forColors(
-          RivuletColors.dark(),
-          tv: tv,
-          compact: compact,
-        ),
-      );
+  factory RivuletTokens.dark({required bool tv, bool compact = false}) {
+    final colors = RivuletColors.dark(tv: tv);
+    return RivuletTokens(
+      colors: colors,
+      geometry: RivuletGeometry.standard,
+      motion: RivuletMotion.standard,
+      focus: RivuletFocusMetrics.standard,
+      typeStyles: RivuletTypeStyles.forColors(
+        colors,
+        tv: tv,
+        compact: compact,
+      ),
+    );
+  }
 
   /// The only font family (DESIGN_SPEC §4.2); bundled by `packages/ui`.
   static const String fontFamily = 'Vazirmatn';
@@ -47,8 +50,18 @@ final class RivuletTokens extends ThemeExtension<RivuletTokens> {
   /// Family name for `ThemeData.fontFamily`, which needs the package prefix.
   static const String themeFontFamily = 'packages/$fontPackage/$fontFamily';
 
-  /// The one blur sigma (DESIGN_SPEC P4).
+  /// Vertical optical-centering offset (fraction of rendered font size) that
+  /// centers Latin capitals/digits inside Vazirmatn's tall Arabic/Persian
+  /// em-box, derived from bundled `Vazirmatn-Medium.ttf` metrics:
+  /// capCenter (+0.3555) - emBoxCenter ((1.0254 - 0.5371) / 2 = +0.2441)
+  /// = +0.1114 em. Applied only to LTR/Latin single-line labels (never Farsi/RTL).
+  static const double latinOpticalYOffsetFactor = 0.1114;
+
+  /// Structural glass blur sigma (`apple-design` §12).
   static const double glassSigma = 20;
+
+  /// Lighter interactive glass blur sigma for secondary buttons over media.
+  static const double glassButtonSigma = 18;
 
   final RivuletColors colors;
   final RivuletGeometry geometry;
@@ -99,17 +112,28 @@ final class RivuletColors {
   const RivuletColors({
     required this.bgBase,
     required this.ambientGlow,
+    required this.ambientGlowSecondary,
     required this.surfaceRaised,
+    required this.primaryFill,
+    required this.primaryFillHover,
+    required this.onPrimary,
     required this.textPrimary,
     required this.textSecondary,
     required this.textTertiary,
     required this.decorative,
     required this.accent,
+    required this.accentHighlight,
     required this.onAccent,
+    required this.focusRing,
     required this.danger,
     required this.success,
+    required this.sidebarGlassFill,
     required this.glassFill,
     required this.glassFillSolid,
+    required this.glassButtonFill,
+    required this.glassButtonHighlight,
+    required this.glassHighlight,
+    required this.artworkOutline,
     required this.tintFill,
     required this.tintFillOverMedia,
     required this.tintFillHover,
@@ -128,63 +152,70 @@ final class RivuletColors {
     required this.panelRowSelectedForeground,
   });
 
-  factory RivuletColors.dark() => const RivuletColors(
-    bgBase: Color(0xFF121212),
-    ambientGlow: Color(0xFF3B2223),
-    surfaceRaised: Color(0xFF202020),
-    textPrimary: Color(0xFFF4F4F4),
-    textSecondary: Color(0xADFFFFFF),
-    textTertiary: Color(0x99FFFFFF),
-    decorative: Color(0x70FFFFFF),
-    accent: Color(0xFFFFD166),
-    onAccent: Color(0xFF1A1300),
-    danger: Color(0xFFFF6B6B),
-    success: Color(0xFF3DDC97),
-    glassFill: Color(0x99121212),
-    glassFillSolid: Color(0xF51C1C1E),
-    tintFill: Color(0x0FFFFFFF),
-    tintFillOverMedia: Color(0xCC000000),
-    tintFillHover: Color(0x1AFFFFFF),
-    tintFillSelected: Color(0x29FFD166),
-    hairline: Color(0x1AFFFFFF),
-    orbWhite: Color(0x99FFFFFF),
-    scrim: Color(0x99000000),
-    // HeroButtonRowView.swift:218,305 — pill idle fill: white at 20% alpha.
+  /// Solid warm-ivory focus ring used when high contrast is enabled.
+  static const Color focusRingHighContrast = Color(0xFFF7F0DE);
 
-    // HeroButtonRowView.swift:364,439 — circle idle fill: white at 12% alpha.
+  /// Upper-left roasted walnut-cognac plume stops for [AmbientBackground].
+  static const Color ambientGlowCore = Color(0xFF5E3822);
+  static const Color ambientGlowMid = Color(0xFF2E1C11);
 
-    // HeroButtonRowView.swift:230,376 — stroke color: white at 20% alpha
-    // (the "0.5" in the same lines is stroke line WIDTH in points, not an
-    // alpha; see comment at HeroButtonRowView.swift:14, "white-20% 0.5pt
-    // stroke").
-
+  factory RivuletColors.dark({bool tv = false}) => RivuletColors(
+    bgBase: const Color(0xFF110D0A),
+    ambientGlow: const Color(0xFF442A1B),
+    ambientGlowSecondary: const Color(0xFF684824),
+    surfaceRaised: const Color(0xFF1C1612),
+    primaryFill: const Color(0xFFF3EADB),
+    primaryFillHover: const Color(0xFFFAF4E8),
+    onPrimary: const Color(0xFF17110B),
+    textPrimary: const Color(0xFFF6F3EE),
+    textSecondary: tv ? const Color(0xC7F6F3EE) : const Color(0xB8F6F3EE),
+    textTertiary: const Color(0x94F6F3EE),
+    decorative: const Color(0x70F6F3EE),
+    accent: const Color(0xFFCFA35D),
+    accentHighlight: const Color(0xFFE4CFA6),
+    onAccent: const Color(0xFF17110B),
+    focusRing: tv ? const Color(0xDCF7F0DE) : const Color(0xB8F7F0DE),
+    danger: const Color(0xFFFF5A5F),
+    success: const Color(0xFF3DDC97),
+    sidebarGlassFill: const Color(0x991C140F),
+    glassFill: const Color(0xA318120E),
+    glassFillSolid: const Color(0xF51B1511),
+    glassButtonFill: const Color(0x1FFFFFFF),
+    glassButtonHighlight: const Color(0x38FFFFFF),
+    glassHighlight: const Color(0x2EFFFFFF),
+    artworkOutline: const Color(0x1CFFFFFF),
+    tintFill: const Color(0x0EFFFFFF),
+    tintFillOverMedia: const Color(0xB818120E),
+    tintFillHover: const Color(0x1CFFFFFF),
+    tintFillSelected: const Color(0x1AFFFFFF),
+    hairline: const Color(0x17FFFFFF),
+    orbWhite: const Color(0x99F6F3EE),
+    scrim: const Color(0x99000000),
     // TransportControlButton.swift:55 — idle background: white at 10% alpha
-    railButtonIdle: Color(0x1AFFFFFF),
+    railButtonIdle: const Color(0x1AFFFFFF),
     // PlayerRailView.swift:90 — tintView: rgb(18,20,26) at 50% alpha.
-    railPlateFill: Color(0x8012141A),
+    railPlateFill: const Color(0x8012141A),
     // PlayerRailView.swift:80 — border: white at 10% alpha.
-    railBorder: Color(0x1AFFFFFF),
-    // No Rivulet macOS source exists (tvOS/iOS only). measured from
-    // infuse-ref/macos/macos_1.png: sampled the flattened pill interior at
-    // several points (e.g. (1550,975)->rgb(23,28,34), (850,1000)->rgb(23,23,23))
-    // — near-black dark glass, not the pale/light translucent white this
-    // token previously held (that was the ch03-p02 visual-polish bug).
-
-    // measured from infuse-ref/macos/macos_1.png — same subtle white
-    // hairline edge as the TV rail's own border (railBorder).
-    playerPillBorder: Color(0x1AFFFFFF),
-    // measured from infuse-ref/tvos/IMG_8303.jpg — soft black gradient
-    // scrim rising from the bottom edge behind the resting TV chrome
-    // (no boxed plate on TV, per the owner's ch03-p02 rejection).
-    playerScrim: Color(0xFF000000),
+    railBorder: const Color(0x1AFFFFFF),
+    playerPillBorder: const Color(0x1AFFFFFF),
+    playerScrim: const Color(0xFF000000),
     // Muted glass selection keeps content and geometry steady in every panel.
-    panelRowSelectedFill: Color(0x24FFFFFF),
-    panelRowSelectedForeground: Color(0xFFF4F4F4),
+    panelRowSelectedFill: const Color(0x24FFFFFF),
+    panelRowSelectedForeground: const Color(0xFFF6F3EE),
   );
 
   final Color bgBase;
   final Color ambientGlow;
+  final Color ambientGlowSecondary;
   final Color surfaceRaised;
+
+  /// Warm Ivory matte primary CTA fill (zero gradient, zero glow).
+  final Color primaryFill;
+  final Color primaryFillHover;
+
+  /// Deep espresso ink on [primaryFill] (>15:1 WCAG AAA).
+  final Color onPrimary;
+
   final Color textPrimary;
   final Color textSecondary;
   final Color textTertiary;
@@ -192,13 +223,42 @@ final class RivuletColors {
   /// Non-text decoration (icons, skeleton blocks); too dim for text.
   final Color decorative;
 
-  /// The only accent (DESIGN_SPEC §4.1).
+  /// Antique Brass brand accent (progress bars, active nav icon, toggle track, player scrubber).
   final Color accent;
+
+  /// Warm Pale Brass variant for metadata links, active checkmarks, and toast actions (>11:1 AAA on `bgBase`).
+  final Color accentHighlight;
+
+  /// Deep espresso ink on [accent] (>8:1 WCAG AAA).
   final Color onAccent;
+
+  /// Soft, semi-translucent warm-ivory focus margin (72% desktop/phone, 86% TV).
+  final Color focusRing;
+
+  /// Resolves the focus ring color for the current contrast setting.
+  Color focusRingColor({required bool highContrast}) =>
+      highContrast ? focusRingHighContrast : focusRing;
+
   final Color danger;
   final Color success;
+
+  /// Heavier translucent dark espresso structural layer (sidebar).
+  final Color sidebarGlassFill;
   final Color glassFill;
   final Color glassFillSolid;
+
+  /// Lighter neutral frosted fill for interactive secondary buttons over media.
+  final Color glassButtonFill;
+
+  /// Top-edge directional catchlight for interactive glass buttons.
+  final Color glassButtonHighlight;
+
+  /// Directional 1 px top-edge catchlight for frosted panels and grouped cards.
+  final Color glassHighlight;
+
+  /// Pure-white low-opacity inset outline for posters and thumbnails.
+  final Color artworkOutline;
+
   final Color tintFill;
   final Color tintFillOverMedia;
   final Color tintFillHover;
@@ -218,28 +278,27 @@ final class RivuletColors {
   final Color panelRowSelectedFill;
   final Color panelRowSelectedForeground;
 
-  /// Hero/backdrop bottom fade into [bgBase] (DESIGN_SPEC §4.1); the caller
-  /// places it over the bottom 45 % of the image.
+  /// Hero/backdrop bottom fade into [bgBase]; the caller places it over the
+  /// bottom 45 % of the image.
   LinearGradient get scrimBottom => LinearGradient(
     begin: Alignment.topCenter,
     end: Alignment.bottomCenter,
     colors: <Color>[bgBase.withAlpha(0), bgBase],
   );
 
-  /// Text-side darkening of a hero (DESIGN_SPEC §4.1); the caller places it
-  /// over the left 55 % of the image.
+  /// Text-side darkening of a hero; seamless blend into Espresso canvas.
   LinearGradient get scrimSide => const LinearGradient(
     begin: Alignment.centerLeft,
     end: Alignment.centerRight,
-    colors: <Color>[Color(0xBF000000), Color(0x00000000)],
+    colors: <Color>[Color(0xD1110D0A), Color(0x00110D0A)],
   );
 
-  /// Behind the floating top controls while the page is scrolled
-  /// (DESIGN_SPEC §7.2): black 45 % → 0 over 96 px (the caller sizes it).
+  /// Behind the floating top controls while the page is scrolled:
+  /// dark espresso 45 % → 0 over 96 px (the caller sizes it).
   LinearGradient get scrimTopBar => const LinearGradient(
     begin: Alignment.topCenter,
     end: Alignment.bottomCenter,
-    colors: <Color>[Color(0x73000000), Color(0x00000000)],
+    colors: <Color>[Color(0x73110D0A), Color(0x00110D0A)],
   );
 
   /// Black over the page while the menu panel is open (DESIGN_SPEC §7.3):
@@ -249,17 +308,36 @@ final class RivuletColors {
   RivuletColors lerp(RivuletColors other, double t) => RivuletColors(
     bgBase: Color.lerp(bgBase, other.bgBase, t)!,
     ambientGlow: Color.lerp(ambientGlow, other.ambientGlow, t)!,
+    ambientGlowSecondary: Color.lerp(
+      ambientGlowSecondary,
+      other.ambientGlowSecondary,
+      t,
+    )!,
     surfaceRaised: Color.lerp(surfaceRaised, other.surfaceRaised, t)!,
+    primaryFill: Color.lerp(primaryFill, other.primaryFill, t)!,
+    primaryFillHover: Color.lerp(primaryFillHover, other.primaryFillHover, t)!,
+    onPrimary: Color.lerp(onPrimary, other.onPrimary, t)!,
     textPrimary: Color.lerp(textPrimary, other.textPrimary, t)!,
     textSecondary: Color.lerp(textSecondary, other.textSecondary, t)!,
     textTertiary: Color.lerp(textTertiary, other.textTertiary, t)!,
     decorative: Color.lerp(decorative, other.decorative, t)!,
     accent: Color.lerp(accent, other.accent, t)!,
+    accentHighlight: Color.lerp(accentHighlight, other.accentHighlight, t)!,
     onAccent: Color.lerp(onAccent, other.onAccent, t)!,
+    focusRing: Color.lerp(focusRing, other.focusRing, t)!,
     danger: Color.lerp(danger, other.danger, t)!,
     success: Color.lerp(success, other.success, t)!,
+    sidebarGlassFill: Color.lerp(sidebarGlassFill, other.sidebarGlassFill, t)!,
     glassFill: Color.lerp(glassFill, other.glassFill, t)!,
     glassFillSolid: Color.lerp(glassFillSolid, other.glassFillSolid, t)!,
+    glassButtonFill: Color.lerp(glassButtonFill, other.glassButtonFill, t)!,
+    glassButtonHighlight: Color.lerp(
+      glassButtonHighlight,
+      other.glassButtonHighlight,
+      t,
+    )!,
+    glassHighlight: Color.lerp(glassHighlight, other.glassHighlight, t)!,
+    artworkOutline: Color.lerp(artworkOutline, other.artworkOutline, t)!,
     tintFill: Color.lerp(tintFill, other.tintFill, t)!,
     tintFillOverMedia: Color.lerp(
       tintFillOverMedia,
@@ -376,8 +454,14 @@ final class RivuletMotion {
   static const Curve easeInOut = Cubic(0.77, 0, 0.175, 1);
   static const Curve drawer = Cubic(0.32, 0.72, 0, 1);
 
-  /// DESIGN_SPEC §5.1 durations.
-  static const Duration press = Duration(milliseconds: 120);
+  /// Subtle critically damped spring curve for chip/switch micro-interactions.
+  static const Curve spring = _DampedSpringCurve();
+
+  /// Player chrome scrim and control fade duration (#41).
+  static const Duration chromeFade = Duration(milliseconds: 180);
+
+  /// Instant pointer-down press feedback (`apple-design` §1: 100 ms ease-out).
+  static const Duration press = Duration(milliseconds: 100);
   static const Duration fast = Duration(milliseconds: 150);
   static const Duration base = Duration(milliseconds: 200);
   static const Duration panel = Duration(milliseconds: 260);
@@ -519,8 +603,8 @@ final class RivuletTypeStyles {
     required bool tv,
     bool compact = false,
   }) {
-    // TV secondary text is 75% white (Part 07 p01).
-    final secondary = tv ? const Color(0xBFFFFFFF) : colors.textSecondary;
+    // TV secondary text is 78% warm off-white (Espresso & Antique Brass contrast spec).
+    final secondary = tv ? const Color(0xC7F6F3EE) : colors.textSecondary;
     final useCompact = compact && !tv;
     TextStyle style(
       double compactPhone,
@@ -534,6 +618,7 @@ final class RivuletTypeStyles {
       fontSize: useCompact ? compactPhone : desktopTv,
       fontWeight: weight,
       height: height,
+      leadingDistribution: TextLeadingDistribution.even,
       letterSpacing: 0,
       color: color,
     );
@@ -549,12 +634,14 @@ final class RivuletTypeStyles {
         package: RivuletTokens.fontPackage,
         fontSize: 18,
         fontWeight: FontWeight.w600,
+        leadingDistribution: TextLeadingDistribution.even,
         color: colors.textPrimary,
       ),
       panelRowCaption: TextStyle(
         fontFamily: RivuletTokens.fontFamily,
         package: RivuletTokens.fontPackage,
         fontSize: 14,
+        leadingDistribution: TextLeadingDistribution.even,
         color: secondary,
       ),
     );
@@ -719,15 +806,24 @@ enum RivuletControlSize {
   double iconGap(FormFactor f) => f == FormFactor.tv ? 12 : 8;
 }
 
-/// DESIGN_SPEC §4.4.
+/// Option 1 Apple TV+/Infuse radius hierarchy (varied by component tier).
 abstract final class RivuletRadius {
-  static const double medium = 14;
-  static const double large = 22;
-
-  /// Badges.
+  /// Tiny inline indicators/badges.
   static const double xs = 4;
 
-  /// Pills and circular buttons.
+  /// Squircle controls: buttons, filter chips, text fields, compact toggles.
+  static const double control = 10;
+
+  /// Media cards (`PosterCard`, `ContinueCard`), episode rows, nav rows.
+  static const double medium = 12;
+
+  /// Floating sidebar dock, grouped settings cards, modals, dialogs.
+  static const double large = 14;
+
+  /// Large overlay sheets.
+  static const double sheet = 16;
+
+  /// Circular icon buttons, switch tracks, hero page dots, floating menu pill.
   static const double full = 999;
 }
 
@@ -879,6 +975,26 @@ Duration effectiveDuration(BuildContext context, Duration duration) =>
 
 /// Scrolls [position] to [offset] over [duration]; a zero duration (reduced
 /// motion) jumps, because `ScrollPosition.animateTo` asserts on one.
+/// Normalized gentle damped spring curve (zeta ~ 0.9, zero harsh bounce).
+final class _DampedSpringCurve extends Curve {
+  const _DampedSpringCurve();
+
+  static final SpringSimulation _sim = SpringSimulation(
+    const SpringDescription(mass: 1, stiffness: 320, damping: 32),
+    0,
+    1,
+    0,
+  );
+  static final double _end = _sim.x(1);
+
+  @override
+  double transformInternal(double t) {
+    if (t <= 0) return 0;
+    if (t >= 1) return 1;
+    return (_sim.x(t) / _end).clamp(0.0, 1.05);
+  }
+}
+
 void scrollPositionTo(
   ScrollPosition position,
   double offset, {

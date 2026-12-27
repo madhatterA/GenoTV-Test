@@ -47,9 +47,7 @@ class TorrentGalaxySearch {
       Uri.parse('$baseUrl/get-posts/keywords:${Uri.encodeComponent(query)}'),
       headers: {'User-Agent': _userAgent},
     );
-    Future<Document> parseBody(String payload) =>
-        Isolate.run(() => parser.parse(payload));
-    final document = await parseBody(body!);
+    final document = await _parseHtmlInIsolate(body!);
     if (document.querySelector('.tgxtable') == null) {
       throw const ContentSourceFailure.invalidResponse(
         'TorrentGalaxy page has no results table',
@@ -117,9 +115,7 @@ class TorrentGalaxySearch {
   ) async {
     try {
       final body = await http.getText(url, headers: {'User-Agent': _userAgent});
-      Future<Document> parseBody(String payload) =>
-          Isolate.run(() => parser.parse(payload));
-      final document = await parseBody(body!);
+      final document = await _parseHtmlInIsolate(body!);
       final magnet = document
           .querySelector('a[href^="magnet:"]')
           ?.attributes['href'];
@@ -170,3 +166,6 @@ String? _torrentFileUrl(String? href) {
   }
   return uri.toString();
 }
+
+Future<Document> _parseHtmlInIsolate(String payload) =>
+    Isolate.run(() => parser.parse(payload));

@@ -40,6 +40,8 @@ class DownloadItem {
     this.keep = DownloadKeep.none,
     required this.have,
     this.total,
+    this.bytesPerSecond = 0,
+    this.error,
   });
 
   /// Opens the title's detail page: the app maps it back to a title.
@@ -63,6 +65,12 @@ class DownloadItem {
   final int have;
   final int? total;
 
+  /// Live download speed in bytes per second when actively downloading.
+  final double bytesPerSecond;
+
+  /// Failure that halted this download (e.g. insufficient disk space), if any.
+  final TransportFailure? error;
+
   double? get fraction =>
       total == null || total! <= 0 ? null : (have / total!).clamp(0.0, 1.0);
 }
@@ -78,6 +86,7 @@ class DownloadsPage extends StatefulWidget {
     required this.onDeleteAll,
     required this.onKeep,
     required this.onStop,
+    this.isDiskLow,
     super.key,
   });
 
@@ -88,25 +97,31 @@ class DownloadsPage extends StatefulWidget {
   final Future<String?> Function(DownloadItem item) onKeep;
   final Future<void> Function(DownloadItem item) onStop;
 
+  /// Optional probe returning true when free storage is critically low so a
+  /// non-intrusive recommendation banner can suggest deleting downloads.
+  final Future<bool> Function()? isDiskLow;
+
   @override
   State<DownloadsPage> createState() => _DownloadsPageState();
 }
 
 class _DownloadsPageState extends State<DownloadsPage> {
-  late Future<List<DownloadItem>> _items = _load();
+  late Future<({List<DownloadItem> items, bool diskLow})> _data = _load();
   bool _visible = true;
   Timer? _refresh;
 
-  Future<List<DownloadItem>> _load() async {
+  Future<({List<DownloadItem> items, bool diskLow})> _load() async {
     final items = await widget.load();
+    final diskLow =
+        items.isNotEmpty && (await widget.isDiskLow?.call() ?? false);
     // Kept downloads move on their own: look again while any runs and the page is on screen.
     _refresh?.cancel();
-    if (items.any((i) => i.keep != DownloadKeep.none) && _visible) {
+    if (items.any((i) => i.keep == DownloadKeep.downloading) && _visible) {
       _refresh = Timer(const Duration(seconds: 2), () {
         if (mounted) _reload();
       });
     }
-    return items;
+    return (items: items, diskLow: diskLow);
   }
 
   @override
@@ -121,7 +136,7 @@ class _DownloadsPageState extends State<DownloadsPage> {
     // The shell keeps every page alive offstage: reload when this one comes back on screen.
     final visible = TickerMode.of(context);
     _visible = visible;
-    if (visible && !_wasVisible) _items = _load();
+    if (visible && !_wasVisible) _data = _load();
     if (!visible) _refresh?.cancel();
     _wasVisible = visible;
   }
@@ -131,7 +146,7 @@ class _DownloadsPageState extends State<DownloadsPage> {
   void _reload() {
     final next = _load();
     setState(() {
-      _items = next;
+      _data = next;
     });
   }
 
@@ -272,14 +287,15 @@ class _DownloadsPageState extends State<DownloadsPage> {
             showBackButton: ModalRoute.of(context)?.canPop ?? false,
           ),
         ),
-        body: FutureBuilder<List<DownloadItem>>(
-          future: _items,
+        body: FutureBuilder<({List<DownloadItem> items, bool diskLow})>(
+          future: _data,
           builder: (context, snapshot) {
             if (snapshot.connectionState != ConnectionState.done &&
                 !snapshot.hasData) {
               return const SizedBox.shrink();
             }
-            final items = snapshot.data ?? const <DownloadItem>[];
+            final items = snapshot.data?.items ?? const <DownloadItem>[];
+            final diskLow = snapshot.data?.diskLow ?? false;
             if (items.isEmpty) {
               return Padding(
                 padding: const EdgeInsets.all(RivuletSpacing.s24),
@@ -301,6 +317,39 @@ class _DownloadsPageState extends State<DownloadsPage> {
                   RivuletSpacing.s48,
                 ),
                 children: [
+                  if (diskLow)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: RivuletSpacing.s16),
+                      child: Container(
+                        key: const ValueKey<String>('downloads-low-disk-banner'),
+                        padding: const EdgeInsets.all(RivuletSpacing.s12),
+                        decoration: BoxDecoration(
+                          color: tokens.colors.surfaceRaised,
+                          borderRadius: BorderRadius.circular(RivuletRadius.medium),
+                          border: Border.all(
+                            color: tokens.colors.accent.withValues(alpha: 0.45),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              PhosphorIconsRegular.warning,
+                              size: 18,
+                              color: tokens.colors.accentHighlight,
+                            ),
+                            const SizedBox(width: RivuletSpacing.s12),
+                            Expanded(
+                              child: AppText(
+                                strings.downloads_lowDiskWarning,
+                                style: tokens.typeStyles.caption.copyWith(
+                                  color: tokens.colors.textPrimary,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
                   Padding(
                     padding: const EdgeInsets.only(bottom: RivuletSpacing.s16),
                     child: Row(
@@ -388,19 +437,27 @@ class _Thumb extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final artwork = item.artwork;
+    final tokens = RivuletTokens.of(context);
     return ExcludeSemantics(
       child: SizedBox(
         width: 96,
         height: 54,
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(RivuletRadius.medium),
-          child: ArtworkView(
-            requestId: artwork?.toString() ?? 'no-artwork',
-            provider: artwork == null
-                ? null
-                : ArtworkResolverScope.of(context)(artwork.toString()),
-            aspect: 96 / 54,
-            fallbackKind: item.kind,
+        child: DecoratedBox(
+          position: DecorationPosition.foreground,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(RivuletRadius.medium),
+            border: Border.all(color: tokens.colors.artworkOutline),
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(RivuletRadius.medium),
+            child: ArtworkView(
+              requestId: artwork?.toString() ?? 'no-artwork',
+              provider: artwork == null
+                  ? null
+                  : ArtworkResolverScope.of(context)(artwork.toString()),
+              aspect: 96 / 54,
+              fallbackKind: item.kind,
+            ),
           ),
         ),
       ),
@@ -417,6 +474,7 @@ class _Detail extends StatelessWidget {
     final tokens = RivuletTokens.of(context);
     final caption = tokens.typeStyles.caption.copyWith(
       color: tokens.colors.textSecondary,
+      fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
     );
     final strings = AppStrings.of(context);
     final fraction = item.fraction;
@@ -427,10 +485,27 @@ class _Detail extends StatelessWidget {
         item.streamLabel!,
     ].join(' · ');
     final have = formatFileSize(context, item.have);
+    final isDiskError =
+        item.error?.code == const TransportFailure.diskInsufficient(cause: '').code;
     final size = item.keep == DownloadKeep.paused
-        ? strings.downloads_paused
+        ? (isDiskError
+              ? strings.downloads_noSpace
+              : item.error != null
+              ? strings.downloads_failed
+              : strings.downloads_paused)
         : item.keep == DownloadKeep.downloading && fraction != null
-        ? strings.downloads_downloading(formatPercent(context, fraction))
+        ? (item.bytesPerSecond > 0
+              ? strings.downloads_downloadingSpeed(
+                  formatPercent(context, fraction),
+                  have,
+                  formatFileSize(context, item.total!),
+                  formatSpeed(context, item.bytesPerSecond),
+                )
+              : strings.downloads_downloadingDetail(
+                  formatPercent(context, fraction),
+                  have,
+                  formatFileSize(context, item.total!),
+                ))
         : fraction == null
         ? strings.downloads_unknownSize(have)
         : strings.downloads_progress(
@@ -464,7 +539,7 @@ class _Detail extends StatelessWidget {
                         alpha: 0.25,
                       ),
                     ),
-                    ProgressBar(fraction: fraction),
+                    ProgressBar(fraction: fraction, showTrack: false),
                   ],
                 ),
               ),

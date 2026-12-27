@@ -102,7 +102,7 @@
   "search_promptBody": "Type a title, a person or a year.",
   "search_recent": "Recent searches",
   "sort_popularity": "Popularity",
-  "sort_rating": "TMDB rating",
+  "sort_rating": "IMDb score",
   "sort_releaseDate": "Release date",
   "sort_titleAz": "Title A–Z",
   "state_emptyTitle": "Nothing here yet",
@@ -154,6 +154,7 @@
   "cast_castingTo": "Casting to {device}",
   "detail_browse": "Browse {label}",
   "detail_resumeAt": "Resume {time}",
+  "episode_seasonEpisodeTag": "S{season} • E{episode}",
   "episode_title": "E{number} · {title}",
   "episode_minutes": "{minutes} min",
   "filter_sortBy": "Sort: {sort}",
@@ -640,6 +641,17 @@
       }
     }
   },
+  "@episode_seasonEpisodeTag": {
+    "description": "Episode UI: compact season and episode badge; displayed in series episode rows.",
+    "placeholders": {
+      "season": {
+        "type": "String"
+      },
+      "episode": {
+        "type": "String"
+      }
+    }
+  },
   "@episode_title": {
     "description": "Episode UI: title; displayed in series episode rows.",
     "placeholders": {
@@ -1062,6 +1074,12 @@
   "settings_streaming_userAgent_label": "User agent",
   "settings_streaming_headers_label": "Custom HTTP headers",
   "settings_streaming_tls_label": "TLS options",
+  "settings_downloads_retention_label": "Download retention",
+  "settings_downloads_retention_choice_3_days": "3 days",
+  "settings_downloads_retention_choice_7_days": "7 days",
+  "settings_downloads_retention_choice_14_days": "14 days",
+  "settings_downloads_retention_choice_30_days": "30 days",
+  "settings_downloads_retention_choice_Indefinite": "Indefinite",
   "settings_downloads_bandwidthLimit_label": "Bandwidth limit",
   "settings_downloads_torrentDownLimit_label": "Torrent down limit",
   "settings_downloads_torrentUpLimit_label": "Torrent up limit",
@@ -1282,6 +1300,7 @@
   "providers_captcha": "CAPTCHA",
   "providers_refreshCaptcha": "Refresh CAPTCHA",
   "providers_signingIn": "Signing in…",
+  "providers_loggingInPleaseWait": "Logging you in, please wait...",
   "providers_newCode": "New code",
   "providers_copyLink": "Copy link",
   "providers_linkCopied": "Link copied",
@@ -1989,6 +2008,7 @@
   "settings_desc_streaming_userAgent": "The name this app gives to servers when it asks for video.",
   "settings_desc_streaming_headers": "Extra information sent with every video request, for advanced setups.",
   "settings_desc_streaming_tls": "Security options for encrypted connections.",
+  "settings_desc_downloads_retention": "Automatically deletes completed downloads older than this period. Choose Indefinite to keep them forever.",
   "settings_desc_downloads_bandwidthLimit": "The fastest speed downloads may use, so the network stays free.",
   "settings_desc_downloads_torrentDownLimit": "The fastest speed torrents may download at.",
   "settings_desc_downloads_torrentUpLimit": "The fastest speed torrents may upload at.",
@@ -2056,6 +2076,27 @@
   "downloads_empty": "Nothing is stored yet. Streams you play are kept here.",
   "downloads_progress": "{percent} \u00b7 {have} of {total}",
   "downloads_unknownSize": "{have} stored",
+  "downloads_downloadingDetail": "Downloading {percent} \u00b7 {have} of {total}",
+  "@downloads_downloadingDetail": {
+    "placeholders": {
+      "percent": {"type": "String"},
+      "have": {"type": "String"},
+      "total": {"type": "String"}
+    }
+  },
+  "downloads_downloadingSpeed": "Downloading {percent} \u00b7 {have} of {total} \u00b7 {speed}",
+  "@downloads_downloadingSpeed": {
+    "placeholders": {
+      "percent": {"type": "String"},
+      "have": {"type": "String"},
+      "total": {"type": "String"},
+      "speed": {"type": "String"}
+    }
+  },
+  "downloads_failed": "Download failed",
+  "downloads_noSpace": "Not enough free disk space to download this file.",
+  "downloads_lowDiskWarning": "Storage space is low. Consider deleting some downloads to free up space.",
+  "downloads_fileMissing": "This downloaded file is no longer on disk and was removed from Downloads.",
   "@downloads_progress": {
     "placeholders": {
       "percent": {"type": "String"},
@@ -2073,7 +2114,8 @@
   "routes_database": "Our database",
   "routes_pictures": "Pictures",
   "routes_direct": "Direct",
-  "routes_proxy": "Through backup proxy",
+  "routes_proxy": "Backup proxy (Cloudflare)",
+  "routes_directProxy": "Backup proxy (Direct)",
   "routes_untested": "Not tested",
   "routes_working": "Working",
   "routes_blocked": "Blocked",
@@ -2091,5 +2133,112 @@
   "routes_hoursAgo": "{value} h ago",
   "@routes_hoursAgo": {"placeholders": {"value": {"type": "int"}}},
   "settings_credits": "Credits",
-  "settings_tmdbCredit": "This product uses the TMDB API but is not endorsed or certified by TMDB."
+  "settings_tmdbCredit": "This product uses the TMDB API but is not endorsed or certified by TMDB.",
+  "providers_healthHealthy": "Healthy",
+  "providers_healthViaProxy": "Via Proxy",
+  "providers_healthRateLimited": "Rate-Limited (429)",
+  "providers_healthSignInNeeded": "Sign-in Needed",
+  "providers_healthUnreachable": "Unreachable",
+  "providers_routeDirect": "Direct",
+  "providers_routeProxy": "Proxy",
+  "providers_latencyMs": "{ms} ms",
+  "@providers_latencyMs": {
+    "placeholders": {
+      "ms": {
+        "type": "String"
+      }
+    }
+  },
+  "providers_cacheHits": "Cache hits: {count}",
+  "@providers_cacheHits": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "providers_captchaLoadFailed": "Could not load CAPTCHA. Try again.",
+  "providers_captchaMissingFields": "Enter your username, password, and CAPTCHA.",
+  "providers_captchaSignInFailed": "Sign-in failed. Refresh the CAPTCHA and try again.",
+  "providers_usingBuiltInKey": "Using built-in key",
+  "@providers_usingBuiltInKey": {
+    "description": "Provider status shown when an API-key provider uses its built-in public key without a custom override saved."
+  },
+  "diagnostics_providers": "Providers",
+  "filter_shorts": "Shorts",
+  "filter_upcoming": "Upcoming",
+  "filter_realityTalkDocs": "Reality / Talk / Docs",
+  "detail_collection": "Collection",
+  "detail_tags": "Tags",
+  "search_badgeShort": "Short",
+  "search_badgeSpecial": "Special",
+  "search_badgeCompilation": "Compilation",
+  "search_people": "People",
+  "settings_parental_title": "Parental controls",
+  "settings_safety_hideAdult_label": "Hide adult titles",
+  "settings_desc_safety_hideAdult": "Keep adult-rated movies and shows hidden in search and browse.",
+  "settings_safety_hideSoftcore_label": "Hide mature titles",
+  "settings_desc_safety_hideSoftcore": "Keep softcore and suggestive titles hidden in search and browse.",
+  "settings_safety_pinHash_label": "Parental PIN lock",
+  "settings_desc_safety_pinHash": "Require a 4-digit PIN before turning off family safety filters.",
+  "settings_parental_setPin": "Set 4-digit PIN",
+  "settings_parental_changePin": "Change or remove PIN",
+  "settings_parental_removePin": "Remove PIN",
+  "settings_parental_pinEnterTitle": "Enter parental PIN",
+  "settings_parental_pinNewTitle": "Choose a 4-digit PIN",
+  "settings_parental_pinConfirmTitle": "Confirm 4-digit PIN",
+  "settings_parental_pinWrong": "Incorrect PIN. Try again.",
+  "settings_parental_pinMismatch": "PINs did not match. Try again.",
+  "settings_parental_pinActive": "PIN enabled",
+  "settings_parental_pinOff": "Off",
+  "player_subtitleSyncDelay": "Subtitle timing",
+  "player_audioSyncDelay": "Audio lip-sync",
+  "player_syncOffsetSeconds": "{value} s",
+  "@player_syncOffsetSeconds": {
+    "placeholders": {
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "player_decodeStallWarning": "Hardware decoding is struggling with this 4K60 stream. Try a lower-resolution source.",
+  "play_badgePersianSub": "Persian Sub",
+  "play_badgeHardSub": "HardSub",
+  "play_badgeSoftSub": "SoftSub",
+  "play_badgeOriginal": "Original",
+  "play_badgeAudio": "Dub Audio",
+  "play_badgeFast": "Fast",
+  "menu_markWatched": "Mark as Watched",
+  "menu_markUnwatched": "Mark Unwatched",
+  "detail_markSeasonWatched": "Mark Season as Watched",
+  "player_episodes": "Episodes",
+  "player_upNextIn": "Next in {seconds}s",
+  "@player_upNextIn": {
+    "placeholders": {
+      "seconds": {
+        "type": "int"
+      }
+    }
+  },
+  "settings_subtitlePreviewSample": "The quick brown fox jumps over the lazy dog.",
+  "failure_transportHttpExpired": "This link has expired or access was denied. Try switching sources.",
+  "failure_transportHttpConnectionLost": "The connection was lost while streaming. Check your internet and try again.",
+  "filter_filters": "Filters",
+  "filter_filtersCount": "Filters ({count})",
+  "@filter_filtersCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "filter_apply": "Apply",
+  "filter_clearAll": "Clear all",
+  "filter_minImdb": "Minimum IMDb rating",
+  "filter_anyRating": "Any",
+  "filter_decade": "Decade",
+  "filter_decadeClassic": "Classic",
+  "filter_genres": "Genres",
+  "filter_content": "Content",
+  "state_switchSource": "Switch source"
 }

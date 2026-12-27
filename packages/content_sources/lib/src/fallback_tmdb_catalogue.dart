@@ -134,9 +134,7 @@ final class FallbackTmdbCatalogue extends TmdbCatalogue {
         artwork: item.artwork,
         year: item.year,
       ),
-      overview:
-          storyAfter(_text(r['description']), 'درباره فیلم:') ??
-          _text(r['description']),
+      overview: storyAfter(_text(r['description']), 'درباره فیلم:'),
       ratings: TitleRatings(imdb: imdb),
       backdrop: back != null && back.hasScheme ? back : null,
       poster: item.artwork,

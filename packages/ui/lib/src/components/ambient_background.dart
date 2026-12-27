@@ -1,9 +1,41 @@
+import 'dart:async';
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show rootBundle;
 
 import '../theme/rivulet_tokens.dart';
+
+/// Shared decoded monochrome 35mm film grain tile, loaded once per process.
+/// Falls back cleanly to grainless dual-plume until async decode finishes.
+abstract final class _VelvetGrainCache {
+  static const String _assetPath = 'packages/ui/assets/textures/film_grain_256.png';
+  static ui.Image? image;
+  static Future<ui.Image?>? _pending;
+
+  static Future<ui.Image?> load() {
+    if (image != null) return Future<ui.Image?>.value(image);
+    return _pending ??= _decode();
+  }
+
+  static Future<ui.Image?> _decode() async {
+    try {
+      final data = await rootBundle.load(_assetPath);
+      final codec = await ui.instantiateImageCodec(
+        data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+      );
+      final frame = await codec.getNextFrame();
+      codec.dispose();
+      image = frame.image;
+      return image;
+    } catch (_) {
+      // Allow a graceful grainless render in isolated environments lacking assets.
+      return null;
+    }
+  }
+}
 
 /// Counts the pages inside a shell that paint their own [AmbientBackground].
 /// While it is above zero the shell skips its own full-screen glow, which
@@ -21,10 +53,9 @@ class AmbientCoverage extends InheritedWidget {
   bool updateShouldNotify(AmbientCoverage old) => pages != old.pages;
 }
 
-/// The one page background (DESIGN_SPEC §3.3): `bgBase` plus a static warm
-/// radial glow at the top-left, rendered once into a small image and drawn as
-/// one textured quad (the gradient shader replayed every frame cost ~7 ms of
-/// raster per full-screen draw on the TV's Mali-G52).
+/// The Espresso & Antique Brass page background: deep espresso `bgBase` plus feathered
+/// dual-plume walnut-cognac/umber glows and baked fine 35mm film grain, rendered once
+/// into an offscreen cached image and drawn as a single textured quad.
 class AmbientBackground extends StatefulWidget {
   const AmbientBackground({required this.child, this.shell = false, super.key});
 
@@ -64,7 +95,11 @@ class _AmbientBackgroundState extends State<AmbientBackground> {
   Widget build(BuildContext context) {
     final colors = RivuletTokens.of(context).colors;
     final layer = RepaintBoundary(
-      child: _GlowLayer(base: colors.bgBase, glow: colors.ambientGlow),
+      child: _GlowLayer(
+        base: colors.bgBase,
+        glow: colors.ambientGlow,
+        glowSecondary: colors.ambientGlowSecondary,
+      ),
     );
     return Stack(
       fit: StackFit.passthrough,
@@ -86,22 +121,45 @@ class _AmbientBackgroundState extends State<AmbientBackground> {
 }
 
 class _GlowLayer extends StatefulWidget {
-  const _GlowLayer({required this.base, required this.glow});
+  const _GlowLayer({
+    required this.base,
+    required this.glow,
+    required this.glowSecondary,
+  });
 
   final Color base;
   final Color glow;
+  final Color glowSecondary;
 
   @override
   State<_GlowLayer> createState() => _GlowLayerState();
 }
 
 class _GlowLayerState extends State<_GlowLayer> {
-  static const double _downscale = 8;
+  static const double _downscale = 2;
+  static const double _maxWidth = 960;
+  static const double _maxHeight = 540;
 
   ui.Image? _image;
+  ui.Image? _bakedGrain;
   Size? _size;
   Color? _base;
   Color? _glow;
+  Color? _glowSecondary;
+
+  @override
+  void initState() {
+    super.initState();
+    if (_VelvetGrainCache.image == null) {
+      unawaited(
+        _VelvetGrainCache.load().then((decoded) {
+          if (mounted && decoded != null && _bakedGrain != decoded) {
+            setState(() {});
+          }
+        }),
+      );
+    }
+  }
 
   @override
   void dispose() {
@@ -109,21 +167,45 @@ class _GlowLayerState extends State<_GlowLayer> {
     super.dispose();
   }
 
-  void _render(Size size) {
-    if (size == _size && widget.base == _base && widget.glow == _glow) return;
-    final small = Size(
-      math.max(1, (size.width / _downscale).ceilToDouble()),
-      math.max(1, (size.height / _downscale).ceilToDouble()),
+  /// Target offscreen dimensions: crisp 2× downscale capped at 960×540 and
+  /// quantized to 16 px steps so tiny resize drags do not churn image creation.
+  static Size _targetSize(Size logical) {
+    final scaleX = _maxWidth / math.max(1, logical.width);
+    final scaleY = _maxHeight / math.max(1, logical.height);
+    final scale = math.min(1 / _downscale, math.min(scaleX, scaleY));
+    int quantize(double v) => math.max(1, ((v * scale) / 16).ceil() * 16);
+    return Size(
+      quantize(logical.width).toDouble(),
+      quantize(logical.height).toDouble(),
     );
+  }
+
+  void _render(Size size) {
+    final target = _targetSize(size);
+    final grain = _VelvetGrainCache.image;
+    if (target == _size &&
+        widget.base == _base &&
+        widget.glow == _glow &&
+        widget.glowSecondary == _glowSecondary &&
+        identical(grain, _bakedGrain)) {
+      return;
+    }
     final recorder = ui.PictureRecorder();
-    _GlowPainter(widget.base, widget.glow).paint(Canvas(recorder), small);
+    _VelvetGlowPainter(
+      base: widget.base,
+      glow: widget.glow,
+      glowSecondary: widget.glowSecondary,
+      grain: grain,
+    ).paint(Canvas(recorder), target);
     final picture = recorder.endRecording();
     _image?.dispose();
-    _image = picture.toImageSync(small.width.toInt(), small.height.toInt());
+    _image = picture.toImageSync(target.width.toInt(), target.height.toInt());
     picture.dispose();
-    _size = size;
+    _size = target;
     _base = widget.base;
     _glow = widget.glow;
+    _glowSecondary = widget.glowSecondary;
+    _bakedGrain = grain;
   }
 
   @override
@@ -160,29 +242,93 @@ class _GlowImagePainter extends CustomPainter {
       !identical(old.image, image) || old.base != base;
 }
 
-class _GlowPainter extends CustomPainter {
-  const _GlowPainter(this.base, this.glow);
+class _VelvetGlowPainter extends CustomPainter {
+  const _VelvetGlowPainter({
+    required this.base,
+    required this.glow,
+    required this.glowSecondary,
+    required this.grain,
+  });
 
   final Color base;
   final Color glow;
+  final Color glowSecondary;
+  final ui.Image? grain;
+
+  static final Float64List _identityMatrix = Float64List.fromList(<double>[
+    1, 0, 0, 0, //
+    0, 1, 0, 0, //
+    0, 0, 1, 0, //
+    0, 0, 0, 1, //
+  ]);
 
   @override
   void paint(Canvas canvas, Size size) {
     final rect = Offset.zero & size;
+    // 1. Deep obsidian velvet base.
     canvas.drawRect(rect, Paint()..color = base);
-    final center = Offset(size.width * 0.12, 0);
+
+    // 2. Primary upper-left roasted walnut-cognac feathered plume.
+    final primaryCenter = Offset(size.width * 0.14, size.height * -0.04);
+    final primaryRadius = size.width * 0.96;
     canvas.drawRect(
       rect,
       Paint()
-        ..shader = RadialGradient(colors: <Color>[glow, glow.withAlpha(0)])
-            .createShader(
-              Rect.fromCircle(center: center, radius: size.width * 1.1),
-            ),
+        ..shader = RadialGradient(
+          colors: <Color>[
+            RivuletColors.ambientGlowCore.withValues(alpha: 0.62),
+            RivuletColors.ambientGlowMid.withValues(alpha: 0.30),
+            glow.withValues(alpha: 0.08),
+            glow.withValues(alpha: 0),
+          ],
+          stops: const <double>[0.0, 0.34, 0.68, 1.0],
+        ).createShader(
+          Rect.fromCircle(center: primaryCenter, radius: primaryRadius),
+        ),
     );
+
+    // 3. Secondary lower-right warm umber bounce plume.
+    final midSecondary = Color.lerp(base, glowSecondary, 0.42)!;
+    final secondaryCenter = Offset(size.width * 0.92, size.height * 0.96);
+    final secondaryRadius = size.width * 0.78;
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..shader = RadialGradient(
+          colors: <Color>[
+            glowSecondary.withValues(alpha: 0.28),
+            midSecondary.withValues(alpha: 0.12),
+            glowSecondary.withValues(alpha: 0),
+          ],
+          stops: const <double>[0.0, 0.48, 1.0],
+        ).createShader(
+          Rect.fromCircle(center: secondaryCenter, radius: secondaryRadius),
+        ),
+    );
+
+    // 4. Baked repeating 256×256 fine 35mm film grain (eliminates 8-bit banding).
+    final tile = grain;
+    if (tile != null) {
+      canvas.drawRect(
+        rect,
+        Paint()
+          ..shader = ui.ImageShader(
+            tile,
+            TileMode.repeated,
+            TileMode.repeated,
+            _identityMatrix,
+            filterQuality: FilterQuality.none,
+          ),
+      );
+    }
   }
 
   @override
-  bool shouldRepaint(_GlowPainter old) => old.base != base || old.glow != glow;
+  bool shouldRepaint(_VelvetGlowPainter old) =>
+      old.base != base ||
+      old.glow != glow ||
+      old.glowSecondary != glowSecondary ||
+      !identical(old.grain, grain);
 }
 
 /// Fades [child] (a hero/backdrop image plus its scrims) to fully transparent

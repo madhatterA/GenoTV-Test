@@ -1,8 +1,96 @@
+import 'dart:convert';
+
 import 'package:contracts/contracts.dart';
 import 'package:core/core.dart';
 import 'package:ui/ui.dart' show DownloadItem, DownloadKeep;
 
 import 'stream_cache_key.dart';
+
+/// Reads the user's configured download retention policy from [values].
+DownloadRetention downloadRetentionFor(SettingsValues values) =>
+    DownloadRetention.fromSetting(
+      values.read<String>(settingById('downloads.retention')),
+    );
+
+/// Persists completed kept download keys and their UTC completion timestamps
+/// in [SettingsStore] so cache LRU eviction protects them and retention sweeps
+/// delete only entries older than the user's configured retention period.
+class KeptDownloadsStore {
+  KeptDownloadsStore(this._store, {this._logger});
+
+  static const String storageKey = 'downloads.kept.v1';
+
+  final SettingsStore _store;
+  final AppLogger? _logger;
+  final Map<String, ({String cacheKey, DateTime completedAt})> _entries = {};
+
+  /// Loads persisted entries from [_store]. Call once after `_store.load()`.
+  void load() {
+    _entries.clear();
+    final raw = _store.read(storageKey);
+    if (raw == null || raw.isEmpty) return;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return;
+      for (final entry in decoded.entries) {
+        final value = entry.value;
+        if (entry.key is! String || value is! Map) continue;
+        final cacheKey = value['cacheKey'];
+        final completedRaw = value['completedAt'];
+        final completedAt = completedRaw is String
+            ? DateTime.tryParse(completedRaw)?.toUtc()
+            : null;
+        if (cacheKey is String && completedAt != null) {
+          _entries[entry.key as String] = (
+            cacheKey: cacheKey,
+            completedAt: completedAt,
+          );
+        }
+      }
+    } on FormatException catch (error, stack) {
+      _logger?.warn(
+        'Could not parse kept downloads store; resetting',
+        error: error,
+        stack: stack,
+      );
+    }
+  }
+
+  /// Source keys of completed kept downloads protected from cache eviction.
+  Set<String> get keys => Set<String>.unmodifiable(_entries.keys);
+
+  /// UTC completion timestamp of [sourceKey], or null if not marked completed.
+  DateTime? completedAtOf(String sourceKey) => _entries[sourceKey]?.completedAt;
+
+  Future<void> markCompleted(
+    String sourceKey,
+    String cacheKey, {
+    DateTime? at,
+  }) async {
+    _entries[sourceKey] = (
+      cacheKey: cacheKey,
+      completedAt: (at ?? DateTime.now().toUtc()).toUtc(),
+    );
+    await _persist();
+  }
+
+  Future<void> remove(String sourceKey) async {
+    if (_entries.remove(sourceKey) != null) {
+      await _persist();
+    }
+  }
+
+  Future<void> _persist() async {
+    final encoded = <String, Map<String, String>>{
+      for (final entry in _entries.entries)
+        entry.key: {
+          'cacheKey': entry.value.cacheKey,
+          'completedAt': entry.value.completedAt.toIso8601String(),
+        },
+    };
+    await _store.write(storageKey, jsonEncode(encoded));
+  }
+}
 
 /// The Downloads page's rows: every remembered stream that still has bytes on disk, newest first.
 Future<List<DownloadItem>> loadDownloads({
@@ -41,6 +129,8 @@ Future<List<DownloadItem>> loadDownloads({
               : DownloadKeep.downloading,
           have: bytes.have,
           total: bytes.total,
+          bytesPerSecond: kept?.bytesPerSecond ?? 0,
+          error: kept?.error,
         ),
       );
     } on Object catch (error, stack) {
@@ -49,6 +139,85 @@ Future<List<DownloadItem>> loadDownloads({
     }
   }
   return items;
+}
+
+/// Detects downloaded files deleted externally (Finder, Explorer, file manager)
+/// and clears their stale database/kept-download entries. Active kept downloads
+/// and currently playing streams are left untouched. Returns removed row count.
+Future<int> reconcileDownloads({
+  required StreamLibraryRepository library,
+  required StreamSource streamSource,
+  KeptDownloadsStore? keptStore,
+  AppLogger? logger,
+}) async {
+  var removed = 0;
+  final keeping = streamSource.keeping;
+  for (final row in await library.all()) {
+    if (keeping.containsKey(row.sourceKey)) continue;
+    try {
+      final bytes = await streamSource.cachedBytes(row.sourceKey);
+      if (bytes.have > 0) continue;
+      if (await streamSource.deleteCached(row.sourceKey) == null) continue;
+      await library.delete(row.cacheKey);
+      await keptStore?.remove(row.sourceKey);
+      removed++;
+      logger?.info(
+        'Reconciled missing download file: ${row.cacheKey} (${row.sourceKey})',
+      );
+    } on Object catch (error, stack) {
+      logger?.warn(
+        'Could not reconcile download ${row.cacheKey}',
+        error: error,
+        stack: stack,
+      );
+    }
+  }
+  return removed;
+}
+
+/// Deletes completed kept downloads older than [retention]. Skips deletion
+/// completely when [retention] is [DownloadRetention.indefinite]. Returns the
+/// number of expired downloads removed.
+Future<int> sweepExpiredDownloads({
+  required StreamLibraryRepository library,
+  required StreamSource streamSource,
+  required KeptDownloadsStore keptStore,
+  required DownloadRetention retention,
+  DateTime? now,
+  AppLogger? logger,
+}) async {
+  if (retention.duration == null) return 0;
+  var removed = 0;
+  final keeping = streamSource.keeping;
+  for (final row in await library.all()) {
+    if (keeping.containsKey(row.sourceKey)) continue;
+    try {
+      DateTime? savedAt = keptStore.completedAtOf(row.sourceKey);
+      if (savedAt == null) {
+        final bytes = await streamSource.cachedBytes(row.sourceKey);
+        if (bytes.total != null &&
+            bytes.total! > 0 &&
+            bytes.have >= bytes.total!) {
+          savedAt = row.updatedAt;
+        }
+      }
+      if (savedAt == null || !retention.isExpired(savedAt, now: now)) continue;
+      if (await streamSource.deleteCached(row.sourceKey) == null) continue;
+      await library.delete(row.cacheKey);
+      await keptStore.remove(row.sourceKey);
+      removed++;
+      logger?.info(
+        'Auto-deleted expired download (${retention.settingValue}): ${row.cacheKey}',
+      );
+    } on Object catch (error, stack) {
+      logger?.warn(
+        'Could not sweep expired download ${row.cacheKey}',
+        error: error,
+        stack: stack,
+      );
+    }
+  }
+  return removed;
 }
 
 final _episodeSuffix = RegExp(r':s\d+e\d+$');
@@ -68,9 +237,11 @@ Future<String?> deleteDownload({
   required StreamLibraryRepository library,
   required StreamSource streamSource,
   required String playingMessage,
+  KeptDownloadsStore? keptStore,
 }) async {
   if (await streamSource.deleteCached(item.sourceKey) == null) return playingMessage;
   await library.delete(item.cacheKey);
+  await keptStore?.remove(item.sourceKey);
   return null;
 }
 
@@ -79,6 +250,7 @@ Future<String?> deleteAllDownloads({
   required StreamLibraryRepository library,
   required StreamSource streamSource,
   required String playingMessage,
+  KeptDownloadsStore? keptStore,
 }) async {
   var kept = 0;
   for (final row in await library.all()) {
@@ -86,6 +258,7 @@ Future<String?> deleteAllDownloads({
       kept++;
     } else {
       await library.delete(row.cacheKey);
+      await keptStore?.remove(row.sourceKey);
     }
   }
   return kept == 0 ? null : playingMessage;

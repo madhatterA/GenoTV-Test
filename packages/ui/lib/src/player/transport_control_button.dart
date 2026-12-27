@@ -25,6 +25,7 @@ class TransportControlButton extends StatefulWidget {
     this.onLongPress,
     this.diameter = defaultDiameter,
     this.iconSize = 25,
+    this.iconOffset = Offset.zero,
     this.focusNode,
     this.autofocus = false,
     this.touchTargetEnabled = true,
@@ -43,6 +44,9 @@ class TransportControlButton extends StatefulWidget {
   final VoidCallback? onLongPress;
   final double diameter;
   final double iconSize;
+
+  /// Optional optical nudge for asymmetric glyphs (e.g. a play triangle).
+  final Offset iconOffset;
   final FocusNode? focusNode;
   final bool autofocus;
   final bool touchTargetEnabled;
@@ -167,11 +171,20 @@ class _TransportControlButtonState extends State<TransportControlButton> {
                     : null,
               ),
               alignment: Alignment.center,
-              child: Icon(
-                widget.icon,
-                size: widget.iconSize,
-                color: _focused ? Colors.black : Colors.white,
-              ),
+              child: widget.iconOffset == Offset.zero
+                  ? Icon(
+                      widget.icon,
+                      size: widget.iconSize,
+                      color: _focused ? Colors.black : Colors.white,
+                    )
+                  : Transform.translate(
+                      offset: widget.iconOffset,
+                      child: Icon(
+                        widget.icon,
+                        size: widget.iconSize,
+                        color: _focused ? Colors.black : Colors.white,
+                      ),
+                    ),
             ),
           ),
         ),

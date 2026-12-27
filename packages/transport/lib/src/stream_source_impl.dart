@@ -133,6 +133,7 @@ class StreamSourceImpl implements StreamSource {
     this._state,
     this.resumeDir,
     this.protectedKeys,
+    this.onKeepCompleted,
     this.startupScanLimit = 64,
     TorrentSessionAdapterFactory? torrentSessionFactory,
     RangeServerFactory? rangeServerFactory,
@@ -173,6 +174,9 @@ class StreamSourceImpl implements StreamSource {
   /// Optional callback returning kept/downloaded source keys to spare from
   /// cache eviction and startup reconciliation.
   final Set<String> Function()? protectedKeys;
+
+  /// Called when a kept download finishes writing the entire file to disk.
+  final void Function(String sourceKey, DateTime completedAt)? onKeepCompleted;
 
   /// Upper bound on directory entries inspected per startup reconciliation scan.
   final int startupScanLimit;
@@ -271,6 +275,36 @@ class StreamSourceImpl implements StreamSource {
 
   bool _disposed = false;
 
+  /// True while any transport stream handle is currently open.
+  bool get hasActiveStreams => _opens.isNotEmpty;
+
+  /// Verifies that any started loopback transport servers (`RangeServer`,
+  /// `HlsProxy`) still accept connections and transparently rebinds them if OS
+  /// suspension closed their listening sockets.
+  Future<void> ensureServersListening({String reason = 'resume_rebind'}) async {
+    if (_disposed) return;
+    final server = _server;
+    if (server != null) {
+      await server.ensureListening(reason: reason);
+    }
+    final hlsFuture = _hlsProxy;
+    if (hlsFuture != null) {
+      try {
+        final proxy = await hlsFuture;
+        if (!_disposed) await proxy.ensureListening(reason: reason);
+      } on Object catch (error, stack) {
+        _logger.warn(
+          'HLS proxy rebind check failed',
+          error: error,
+          stack: stack,
+        );
+      }
+    }
+  }
+
+  static String _httpSizedKey(String baseKey, int? totalBytes) =>
+      totalBytes != null && totalBytes > 0 ? '$baseKey|size:$totalBytes' : baseKey;
+
   @override
   Future<StreamHandle> open(
     SourceSpec spec, {
@@ -314,7 +348,7 @@ class StreamSourceImpl implements StreamSource {
   Future<RangeProbeResult> _probeOrWait(
     SourceSpec spec,
     TransportOptions options, {
-    int headBytes = OriginLane.firstPiece,
+    int headBytes = RangeSupportProbe.defaultHeadBytes,
   }) async {
     const attempts = 5;
     final started = Stopwatch()..start();
@@ -355,6 +389,7 @@ class StreamSourceImpl implements StreamSource {
           final totalRam = _measure(() => _budgetObject().fs.totalRamBytes());
           final resident = residentBytes?.call();
           final avail = _availableMemory(totalRam, resident);
+          final ceiling = ledger.ceilingFor(96 * 1024 * 1024);
           final sample = PlaybackCapacity(
             sampledAt: ledger.now,
             volume: 'media',
@@ -363,11 +398,20 @@ class StreamSourceImpl implements StreamSource {
             totalRam: totalRam,
             rss: resident,
             portableFallback: true,
-            pressure: ledger.underPressure,
+            ceiling: ceiling,
+            pressure: ledger.activePressureCap,
           );
+          final budget = math.min(
+            sample.ramAllowance(ledger.promisedRam),
+            ceiling,
+          );
+          // Always leave headroom for EngineCacheProfile (>= 1 MiB, normally
+          // 1/4 of budget) so HLS proxy reservation cannot starve mpv's queue.
+          final engineShare = math.max(2 * 1024 * 1024, budget ~/ 4);
+          final targetRam = math.max(0, budget - engineShare);
           ram = lease.reserve(
             sample,
-            ram: sample.ramAllowance(ledger.promisedRam) * 3 ~/ 4,
+            ram: targetRam,
             minimumRam: HlsProxy.minimumRam,
           ).ram;
           if (ram < HlsProxy.minimumRam) {
@@ -377,6 +421,7 @@ class StreamSourceImpl implements StreamSource {
           }
         }
         final proxy = await (_hlsProxy ??= _startHlsProxy());
+        await proxy.ensureListening(reason: 'pre_open_rebind');
         final uri = proxy.register(spec, options, ram: ram, release: lease?.close);
         return _SharedOpen(
           HlsProxyHandle(proxy, uri),
@@ -431,10 +476,34 @@ class StreamSourceImpl implements StreamSource {
     // First, so expiry applies before this item's own entry is looked up.
     final budget = await _cacheBudget(options);
     final timing = OpenTiming(_logger);
-    final key = deriveSourceKey(spec);
+    final baseKey = deriveSourceKey(spec);
+    var effectiveKey = baseKey;
     DownloadRecord? previous;
     try {
-      previous = await _state?.get(key);
+      if (spec.cacheKey != null &&
+          spec.expectedBytes != null &&
+          spec.expectedBytes! > 0) {
+        final sizedKey = _httpSizedKey(baseKey, spec.expectedBytes);
+        final sized = await _state?.get(sizedKey);
+        if (sized != null) {
+          previous = sized;
+          effectiveKey = sizedKey;
+        } else {
+          final baseRecord = await _state?.get(baseKey);
+          if (baseRecord != null &&
+              baseRecord.totalBytes == spec.expectedBytes) {
+            previous = baseRecord;
+          } else if (baseRecord != null && baseRecord.totalBytes != null) {
+            // Different mirror size than baseKey's stored partial: keep
+            // baseKey intact and index this mirror under its size-scoped key.
+            effectiveKey = sizedKey;
+          } else {
+            previous = baseRecord;
+          }
+        }
+      } else {
+        previous = await _state?.get(baseKey);
+      }
     } catch (error, stack) {
       throw TransportFailure.engineUnavailable(
         cause: 'transport state repository failed: $error',
@@ -446,7 +515,7 @@ class StreamSourceImpl implements StreamSource {
         previousPath.startsWith('${cacheDir.path}/') &&
         await _cachedHttpIsHtml(previousPath)) {
       _logger.warn('Discarding a cached HTML response for an HTTP stream');
-      await _discardPartial(spec, previousPath);
+      await _discardPartialByKey(effectiveKey, previousPath);
       previous = null;
     }
     // A complete copy on disk is served without asking the origin. A partial one with a stored size starts at
@@ -465,6 +534,8 @@ class StreamSourceImpl implements StreamSource {
         !complete &&
         previous != null &&
         (previous.totalBytes ?? 0) > 0 &&
+        (spec.expectedBytes == null ||
+            previous.totalBytes == spec.expectedBytes) &&
         storedPath != null &&
         storedPath.startsWith('${cacheDir.path}/') &&
         await File(storedPath).exists();
@@ -486,7 +557,33 @@ class StreamSourceImpl implements StreamSource {
       probe = await _probeOrWait(spec, options);
       timing.mark('probe end');
     }
-    if (previous?.validator != null &&
+    if (previous != null &&
+        previous.totalBytes != null &&
+        probe.totalBytes != null &&
+        previous.totalBytes != probe.totalBytes) {
+      if (spec.cacheKey != null) {
+        // Alternate mirror/encode with a different size under a shared base
+        // cache key: preserve the existing valid partial and open a distinct
+        // size-scoped pack/record for this origin size.
+        final sizedKey = _httpSizedKey(baseKey, probe.totalBytes);
+        effectiveKey = sizedKey;
+        previous = await _state?.get(sizedKey);
+      } else if (previous.validator != null &&
+          probe.validator != null &&
+          previous.validator != probe.validator) {
+        _logger.warn(
+          'cached validator and size differ from upstream '
+          '(${previous.totalBytes} -> ${probe.totalBytes}): discarding the partial',
+        );
+        final stale = previous.filePath;
+        if (stale != null) {
+          await _discardPartialByKey(effectiveKey, stale);
+        } else {
+          await _state?.delete(effectiveKey);
+        }
+        previous = null;
+      }
+    } else if (previous?.validator != null &&
         probe.validator != null &&
         previous!.validator != probe.validator) {
       // CDNs often hand a different validator per edge node: the same size is the same file.
@@ -501,13 +598,14 @@ class StreamSourceImpl implements StreamSource {
         );
         final stale = previous.filePath;
         if (stale != null) {
-          await _discardPartial(spec, stale);
+          await _discardPartialByKey(effectiveKey, stale);
         } else {
-          await _state?.delete(key);
+          await _state?.delete(effectiveKey);
         }
         previous = null;
       }
     }
+    final key = effectiveKey;
     final stored = previous?.filePath;
     final plan = reservation == null
         ? await _plan(
@@ -568,7 +666,7 @@ class StreamSourceImpl implements StreamSource {
                 unawaited(_diskFull('aria2 error code $aria2DiskFullCode')),
           );
     if (!inRam && await File('$path.evicted').exists()) {
-      await _discardPartial(spec, path);
+      await _discardPartialByKey(key, path);
     }
     if (!inRam) _openFiles[spec] = path;
     final total = probe.totalBytes;
@@ -654,7 +752,7 @@ class StreamSourceImpl implements StreamSource {
                     stack: stack,
                   );
             source.fail(failure, clearAvailable: true);
-            await _discardPartialState(spec, path);
+            await _discardPartialStateByKey(key, path);
           }
           _logger.error(
             'Storage: moving the HTTP stream to memory failed',
@@ -670,6 +768,17 @@ class StreamSourceImpl implements StreamSource {
     void handleDiskFullSignal() {
       _freezeDiskCommitments();
       _openFiles.remove(spec);
+      if (sourceIsKeptFull(spec)) {
+        final fullSource = source;
+        if (!closing && !setupFailed) {
+          fullSource.fail(
+            TransportFailure.diskInsufficient(
+              cause: 'disk full during kept download on ${cacheDir.path}',
+            ),
+          );
+        }
+        return;
+      }
       if (inRam || migratedToRam || migrationAttempted || closing || setupFailed) {
         return;
       }
@@ -727,7 +836,8 @@ class StreamSourceImpl implements StreamSource {
     }
     try {
       if (!inRam && !diskFullPending) {
-        await _save(
+        await _saveForKey(
+          key,
           spec,
           path: path,
           total: probe.totalBytes,
@@ -783,26 +893,41 @@ class StreamSourceImpl implements StreamSource {
               final size = source.totalBytes;
               if (size != null && size > 0) {
                 await budget.writePack(
-                  PackInfo.closed(key: key, stop: stop, total: size),
+                  PackInfo.closed(
+                    key: key,
+                    stop: stop,
+                    total: size,
+                    validator: probe.validator,
+                  ),
                 );
               }
             },
     );
     source.startMonitoring();
-    // The stored size is checked here, off the open path. A different size is saved below so the next open
-    // sees it and drops the partial.
+    // The stored size is checked here, off the open path. For unkeyed URLs a
+    // different size is saved so the next open refreshes it; keyed mirrors
+    // preserve their existing size-scoped partial without dropping it.
     RangeProbeResult? checked;
     if (trusted) {
       final stored = probe.totalBytes;
       unawaited(() async {
         try {
           final fresh = await _probeOrWait(spec, options, headBytes: 1);
-          checked = fresh;
           if (fresh.totalBytes != stored) {
-            _logger.warn(
-              'stored size $stored differs from the origin (${fresh.totalBytes}): '
-              'the partial is dropped on the next open',
-            );
+            if (spec.cacheKey != null && fresh.totalBytes != null) {
+              _logger.info(
+                'mirror origin size (${fresh.totalBytes}) differs from stored ($stored); '
+                'preserving existing partial and scoping future opens by size',
+              );
+            } else {
+              checked = fresh;
+              _logger.warn(
+                'stored size $stored differs from the origin (${fresh.totalBytes}): '
+                'the partial is dropped on the next open',
+              );
+            }
+          } else {
+            checked = fresh;
           }
         } on Object catch (error, stack) {
           _logger.warn('background probe failed', error: error, stack: stack);
@@ -812,7 +937,8 @@ class StreamSourceImpl implements StreamSource {
     final RangeServer server;
     final Uri playbackUri;
     try {
-      server = _server ??= await RangeServer.start(logger: _logger);
+      server = _server ??= await _rangeServerFactory(_logger);
+      await server.ensureListening(reason: 'pre_open_rebind');
       if (!inRam && !diskFullPending) {
         _attachStorage(plan, limit);
         storageAttached = true;
@@ -867,7 +993,8 @@ class StreamSourceImpl implements StreamSource {
             reservation?.close();
           }
           if (!inRam && !migratedToRam && !migrationAttempted && !diskFullPending) {
-            await _save(
+            await _saveForKey(
+              key,
               spec,
               path: path,
               total: checked?.totalBytes ?? source.totalBytes,
@@ -1382,7 +1509,8 @@ class StreamSourceImpl implements StreamSource {
       } else {
         server = _server;
       }
-      final registeredUri = server!.register(source, filename: selected.path);
+      await server!.ensureListening(reason: 'pre_open_rebind');
+      final registeredUri = server.register(source, filename: selected.path);
       playbackUri = registeredUri;
       if (!inMemory) _attachStorage(plan, plan.limit);
       Future<void> handleTorrentPressure(MemoryPressureLevel level) async {
@@ -1596,10 +1724,23 @@ class StreamSourceImpl implements StreamSource {
     required String path,
     required int? total,
     required String? validator,
+  }) => _saveForKey(
+    deriveSourceKey(spec),
+    spec,
+    path: path,
+    total: total,
+    validator: validator,
+  );
+
+  Future<void> _saveForKey(
+    String key,
+    SourceSpec spec, {
+    required String path,
+    required int? total,
+    required String? validator,
   }) async {
     final state = _state;
     if (state == null) return;
-    final key = deriveSourceKey(spec);
     try {
       await state.upsert(
         DownloadRecord(
@@ -1639,8 +1780,9 @@ class StreamSourceImpl implements StreamSource {
   Future<int?> deleteCached(String sourceKey) async {
     if (_disposed) throw StateError('stream source is disposed');
     await stopKeeping(sourceKey);
-    if (_opens.keys.any((spec) => deriveSourceKey(spec) == sourceKey))
+    if (_opens.keys.any((spec) => deriveSourceKey(spec) == sourceKey)) {
       return null;
+    }
     return _budgetObject().removeKey(sourceKey);
   }
 
@@ -1664,18 +1806,86 @@ class StreamSourceImpl implements StreamSource {
     }
     final handle = (await opening).acquire();
     final total = handle.totalBytes;
-    if (total == null || total <= 0 || total > _budgetObject().limit) {
+    if (total == null || total <= 0) {
       await handle.dispose();
       return false;
     }
-    final keeper = _keepers[key] = _Keeper(handle, total);
-    keeper.listen(() => unawaited(stopKeeping(key)));
+    if (exactCacheLimit) {
+      if (total > _budgetObject().limit) {
+        await handle.dispose();
+        return false;
+      }
+    } else {
+      final stored = await cachedBytes(key);
+      final liveHave = handle is _RefHandle ? handle.availableBytes : 0;
+      final have = math.max(stored.have, liveHave);
+      final remaining = math.max(0, total - have);
+      final free = freeCacheBytes();
+      if (free != null &&
+          !hasSpaceForDownload(freeBytes: free, remainingBytes: remaining)) {
+        _logger.warn(
+          'Kept download refused: free=$free bytes, '
+          'remaining=$remaining bytes, reserve=$keepDownloadReserveBytes bytes',
+        );
+        await handle.dispose();
+        throw TransportFailure.diskInsufficient(
+          cause:
+              'free $free bytes, needed ${remaining + keepDownloadReserveBytes} bytes '
+              'on ${cacheDir.path}',
+        );
+      }
+      if (handle is _RefHandle && handle.isInRam) {
+        await handle.dispose();
+        return false;
+      }
+    }
+    _keptFullSpecs.add(spec);
+    if (handle is _RefHandle) {
+      handle.setKeepFull(true);
+    }
+    final keeper = _keepers[key] = _Keeper(
+      handle,
+      total,
+      freeBytes: exactCacheLimit ? null : freeCacheBytes,
+      onDiskInsufficient: (failure) {
+        _logger.warn(
+          'Kept download halted due to insufficient disk space: ${failure.cause}',
+        );
+        if (handle is _RefHandle) {
+          handle.fail(failure);
+        }
+      },
+    );
+    keeper.listen(
+      onCompleted: () {
+        _keptFullSpecs.remove(spec);
+        onKeepCompleted?.call(key, DateTime.now().toUtc());
+      },
+      complete: () => unawaited(stopKeeping(key)),
+    );
     return true;
+  }
+
+  /// Tracks specs currently promoted to full-file kept downloads so disk-full
+  /// handling fails visibly instead of migrating a kept download to RAM.
+  final Set<SourceSpec> _keptFullSpecs = <SourceSpec>{};
+  bool sourceIsKeptFull(SourceSpec spec) => _keptFullSpecs.contains(spec);
+
+  /// Best-effort free bytes on the cache volume, or null if the native probe is unavailable.
+  int? freeCacheBytes() {
+    try {
+      return _measure(() => _budgetObject().fs.freeBytes(cacheDir.path));
+    } on TransportFailure {
+      return null;
+    } on Object {
+      return null;
+    }
   }
 
   @override
   Future<void> stopKeeping(String sourceKey) async {
     final keeper = _keepers.remove(sourceKey);
+    _keptFullSpecs.removeWhere((spec) => deriveSourceKey(spec) == sourceKey);
     if (keeper != null) await keeper.dispose();
   }
 
@@ -1683,8 +1893,12 @@ class StreamSourceImpl implements StreamSource {
   Future<({int have, int? total})> cachedBytes(String sourceKey) async {
     final record = await _state?.get(sourceKey);
     final path = record?.filePath;
-    if (record == null || path == null || !await File(path).exists()) {
+    if (record == null || path == null) {
       return (have: 0, total: record?.totalBytes);
+    }
+    final file = File(path);
+    if (!await file.exists() || await file.length() == 0) {
+      return (have: 0, total: record.totalBytes);
     }
     final total = record.totalBytes;
     if (record.kind != SourceKind.httpUrl) {
@@ -1768,22 +1982,22 @@ class StreamSourceImpl implements StreamSource {
     }
   }
 
-  Future<void> _discardPartial(SourceSpec spec, String path) async {
+  Future<void> _discardPartialByKey(String key, String path) async {
     for (final name in [path, '$path.aria2', '$path.evicted']) {
       final file = File(name);
       if (await file.exists()) await file.delete();
     }
-    await _state?.delete(deriveSourceKey(spec));
+    await _state?.delete(key);
   }
 
-  Future<void> _discardPartialState(SourceSpec spec, String path) async {
+  Future<void> _discardPartialStateByKey(String key, String path) async {
     final control = File('$path.aria2');
     try {
       if (await control.exists()) await control.delete();
     } on PathNotFoundException {
       // Already absent.
     }
-    await _state?.delete(deriveSourceKey(spec));
+    await _state?.delete(key);
   }
 
   CacheBudget _budgetObject() {
@@ -2326,21 +2540,71 @@ final class _NativeTorrentSourceAdapter
 
 /// One kept download: holds a reference to the open stream until the whole file is on disk.
 class _Keeper {
-  _Keeper(this._handle, this._total);
+  _Keeper(this._handle, this._total, {this.freeBytes, this.onDiskInsufficient});
   final StreamHandle _handle;
   final int _total;
+  final int? Function()? freeBytes;
+  final void Function(TransportFailure failure)? onDiskInsufficient;
   StreamSubscription<SourceStatus>? _sub;
   int _have = 0;
   bool _paused = false;
+  double _bytesPerSecond = 0;
+  TransportFailure? _error;
+  bool _completed = false;
+  DateTime _lastSpaceCheck = DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
 
-  KeepStatus get status =>
-      KeepStatus(have: _have, total: _total, paused: _paused);
+  KeepStatus get status => KeepStatus(
+    have: _have,
+    total: _total,
+    paused: _paused,
+    bytesPerSecond: _paused ? 0 : _bytesPerSecond,
+    error: _error,
+  );
 
-  void listen(void Function() complete) {
+  void listen({
+    required void Function() onCompleted,
+    required void Function() complete,
+  }) {
     _sub = _handle.status.listen((s) {
+      if (_completed) return;
       _have = rangesLength(s.available);
-      _paused = s.state == SourceState.stalled || s.state == SourceState.failed;
-      if (_have >= _total) complete();
+      _bytesPerSecond = s.bytesPerSecond;
+      final failure = s.failure;
+      if (s.state == SourceState.failed) {
+        _error = failure;
+        _paused = true;
+      } else if (s.state == SourceState.stalled) {
+        _paused = true;
+      } else {
+        _paused = false;
+        _error = null;
+      }
+      if (_have >= _total) {
+        _completed = true;
+        onCompleted();
+        complete();
+        return;
+      }
+      final probe = freeBytes;
+      if (probe != null && !_paused) {
+        final now = DateTime.now().toUtc();
+        if (now.difference(_lastSpaceCheck) >= const Duration(seconds: 5)) {
+          _lastSpaceCheck = now;
+          final free = probe();
+          final remaining = math.max(0, _total - _have);
+          if (free != null &&
+              !hasSpaceForDownload(freeBytes: free, remainingBytes: remaining)) {
+            final diskFailure = TransportFailure.diskInsufficient(
+              cause:
+                  'free $free bytes, needed ${remaining + keepDownloadReserveBytes} bytes',
+            );
+            _paused = true;
+            _bytesPerSecond = 0;
+            _error = diskFailure;
+            onDiskInsufficient?.call(diskFailure);
+          }
+        }
+      }
     });
   }
 
@@ -2420,6 +2684,26 @@ class _RefHandle implements StreamHandle, TransportStatsProvider, OriginFailureS
   int? get totalBytes {
     _check();
     return _inner.totalBytes;
+  }
+
+  bool get isInRam {
+    final inner = _inner;
+    return inner is _RemoteHandle && inner.isInRam;
+  }
+
+  int get availableBytes {
+    final inner = _inner;
+    return inner is _RemoteHandle ? inner.availableBytes : 0;
+  }
+
+  void setKeepFull(bool value) {
+    final inner = _inner;
+    if (inner is _RemoteHandle) inner.setKeepFull(value);
+  }
+
+  void fail(TransportFailure failure) {
+    final inner = _inner;
+    if (inner is _RemoteHandle) inner.fail(failure);
   }
 
   @override
@@ -2540,6 +2824,21 @@ class _RemoteHandle implements StreamHandle, TransportStatsProvider {
     return _source.totalBytes;
   }
 
+  bool get isInRam => _source is HttpSparseSource && _source.inRam;
+
+  int get availableBytes => rangesLength(_source.available);
+
+  void setKeepFull(bool value) {
+    if (_source is HttpSparseSource) _source.setKeepFull(value);
+  }
+
+  void fail(TransportFailure failure) {
+    if (_source is HttpSparseSource) {
+      _source.setKeepFull(false);
+      _source.fail(failure);
+    }
+  }
+
   @override
   Stream<SourceStatus> get status {
     _check();
@@ -2586,8 +2885,9 @@ class _RemoteHandle implements StreamHandle, TransportStatsProvider {
                 : SourceState.ready),
       available: _source.available,
       totalBytes: _source.totalBytes,
-      bytesPerSecond: 0,
-      peersOrConnections: 0,
+      bytesPerSecond: _source is HttpSparseSource ? _source.bytesPerSecond : 0,
+      peersOrConnections:
+          _source is HttpSparseSource ? _source.peersOrConnections : 0,
       failure: typedFailure ?? stall,
     );
   }
@@ -2597,7 +2897,7 @@ class _RemoteHandle implements StreamHandle, TransportStatsProvider {
   bool _sameStatus(SourceStatus a, SourceStatus b) {
     if (a.state != b.state ||
         a.totalBytes != b.totalBytes ||
-        a.bytesPerSecond != b.bytesPerSecond ||
+        a.bytesPerSecond.round() != b.bytesPerSecond.round() ||
         a.peersOrConnections != b.peersOrConnections ||
         a.failure?.code != b.failure?.code) {
       return false;

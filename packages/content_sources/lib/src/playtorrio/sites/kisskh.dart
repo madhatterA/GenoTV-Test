@@ -67,10 +67,8 @@ class KissKhScraper extends StreamScraper {
 
         if (searchRes.statusCode != 200) return;
         final searchBody = searchRes.body;
-        Future<Object?> decodeSearchBody(String payload) =>
-            Isolate.run(() => jsonDecode(payload));
         final results = searchBody.length > 50 * 1024
-            ? await decodeSearchBody(searchBody)
+            ? await _decodeJsonInIsolate(searchBody)
             : jsonDecode(searchBody);
         if (results is! List || results.isEmpty) return;
 
@@ -105,10 +103,8 @@ class KissKhScraper extends StreamScraper {
 
         if (detailRes.statusCode != 200) return;
         final detailBody = detailRes.body;
-        Future<Object?> decodeDetailBody(String payload) =>
-            Isolate.run(() => jsonDecode(payload));
         final detail = detailBody.length > 50 * 1024
-            ? await decodeDetailBody(detailBody)
+            ? await _decodeJsonInIsolate(detailBody)
             : jsonDecode(detailBody);
         if (detail is! Map || detail['episodes'] is! List) return;
 
@@ -166,3 +162,6 @@ class KissKhScraper extends StreamScraper {
     }
   }
 }
+
+Future<Object?> _decodeJsonInIsolate(String payload) =>
+    Isolate.run(() => jsonDecode(payload));

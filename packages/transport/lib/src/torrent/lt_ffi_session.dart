@@ -87,6 +87,18 @@ final class LtFfiSession {
     }
   }
 
+  /// Loads previously persisted DHT routing-table bytes from [file], returning
+  /// `null` if missing, empty, or unreadable so cold bootstrap falls back safely.
+  static Future<Uint8List?> loadState(File file) async {
+    try {
+      if (!await file.exists()) return null;
+      final bytes = await file.readAsBytes();
+      return bytes.isEmpty ? null : bytes;
+    } on Object {
+      return null;
+    }
+  }
+
   /// DHT routing-table bytes to restore on the next launch (the session must
   /// have run with DHT on to have anything worth keeping).
   Uint8List saveState() {
@@ -104,6 +116,17 @@ final class LtFfiSession {
     } finally {
       _allocator.free(p);
     }
+  }
+
+  /// Atomically persists [saveState] bytes to [file] without holding native
+  /// locks during filesystem I/O.
+  Future<void> saveStateToFile(File file) async {
+    if (_disposed) return;
+    final bytes = saveState();
+    await file.parent.create(recursive: true);
+    final tmp = File('${file.path}.tmp');
+    await tmp.writeAsBytes(bytes, flush: true);
+    await tmp.rename(file.path);
   }
 
   Stream<LtAlertEvent> get alerts => _alerts.stream;

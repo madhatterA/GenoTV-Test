@@ -599,6 +599,7 @@ void main() {
       UiStreamList streams = const UiStreamListNone(),
       VoidCallback? onBack,
       VoidCallback? onLogin,
+      ValueChanged<String>? onProviderLogin,
       VoidCallback? onRetry,
       VoidCallback? onRefresh,
       BackDispatcher? backDispatcher,
@@ -615,6 +616,7 @@ void main() {
         onStreamSelected: (_) {},
         onBack: onBack ?? () {},
         onLogin: onLogin,
+        onProviderLogin: onProviderLogin,
         onRetry: onRetry,
         onRefresh: onRefresh,
       );
@@ -978,6 +980,691 @@ void main() {
           ),
           isTrue,
         );
+      },
+    );
+
+    testWidgets(
+      'D-pad focus stays locked on selected stream row when late streams or slower provider finishes',
+      (tester) async {
+        await setLogicalSize(tester, const Size(1920, 1080));
+        final initialProviders = <UiProviderOption>[
+          const UiProviderOption(
+            id: 'fast',
+            name: 'Fast',
+            state: UiProviderState.ready,
+          ),
+          const UiProviderOption(
+            id: 'slow',
+            name: 'Slow',
+            state: UiProviderState.loading,
+          ),
+        ];
+        final initialStreams = <SourceSpec>[
+          SourceSpec(
+            kind: SourceKind.httpUrl,
+            uri: Uri.parse('https://fast.example/1080p.mkv'),
+            quality: '1080p',
+            label: 'Fast 1080p',
+          ),
+          SourceSpec(
+            kind: SourceKind.httpUrl,
+            uri: Uri.parse('https://fast.example/720p.mkv'),
+            quality: '720p',
+            label: 'Fast 720p',
+          ),
+        ];
+
+        await tester.pumpWidget(
+          tvHost(
+            providers: initialProviders,
+            selectedProviderId: 'fast',
+            streams: UiStreamListReady(initialStreams, loadingMore: true),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Move focus down onto stream-row-1 (Fast 720p).
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pumpAndSettle();
+        final focusedBefore = FocusManager.instance.primaryFocus;
+        expect(focusedBefore, isNotNull);
+        expect(
+          isFocusInside(
+            tester,
+            find.byKey(const ValueKey<String>('stream-row-1')),
+          ),
+          isTrue,
+        );
+
+        // Append a late stream AND mark the slower provider ready.
+        final updatedProviders = <UiProviderOption>[
+          const UiProviderOption(
+            id: 'fast',
+            name: 'Fast',
+            state: UiProviderState.ready,
+          ),
+          const UiProviderOption(
+            id: 'slow',
+            name: 'Slow',
+            state: UiProviderState.ready,
+          ),
+        ];
+        final updatedStreams = <SourceSpec>[
+          ...initialStreams,
+          SourceSpec(
+            kind: SourceKind.httpUrl,
+            uri: Uri.parse('https://fast.example/480p.mkv'),
+            quality: '480p',
+            label: 'Fast 480p',
+          ),
+        ];
+        await tester.pumpWidget(
+          tvHost(
+            providers: updatedProviders,
+            selectedProviderId: 'fast',
+            streams: UiStreamListReady(updatedStreams, loadingMore: false),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(FocusManager.instance.primaryFocus, same(focusedBefore));
+        expect(
+          isFocusInside(
+            tester,
+            find.byKey(const ValueKey<String>('stream-row-1')),
+          ),
+          isTrue,
+        );
+      },
+    );
+
+    test('parseStreamDisplay emits 5.1, 7.1, Atmos, Persian Sub, and Fast without false positives', () {
+      final atmos = parseStreamDisplay(
+        SourceSpec(
+          kind: SourceKind.httpUrl,
+          uri: Uri.parse(
+            'https://example.invalid/Movie.2025.2160p.Atmos.7.1.Farsi.Sub.mkv',
+          ),
+        ),
+        providerName: 'Test',
+        fast: true,
+      );
+      expect(
+        atmos.badges,
+        containsAll(<String>['4K', 'Atmos', '7.1', 'Persian Sub', 'Fast']),
+      );
+      expect(atmos.badges, isNot(contains('5.1')));
+
+      final fiveOne = parseStreamDisplay(
+        SourceSpec(
+          kind: SourceKind.httpUrl,
+          uri: Uri.parse(
+            'https://example.invalid/Show.S01E01.1080p.DDP5.1.Persian_Sub.mkv',
+          ),
+          label: 'Speed: Fast',
+        ),
+        providerName: 'Test',
+      );
+      expect(
+        fiveOne.badges,
+        containsAll(<String>['1080p', '5.1', 'Persian Sub', 'Fast']),
+      );
+
+      final groupGuard = parseStreamDisplay(
+        SourceSpec(
+          kind: SourceKind.httpUrl,
+          uri: Uri.parse(
+            'https://example.invalid/Movie.2025.1080p-Atmos.mkv',
+          ),
+        ),
+        providerName: 'Test',
+      );
+      expect(groupGuard.badges, isNot(contains('Atmos')));
+      expect(groupGuard.badges, isNot(contains('Fast')));
+      expect(groupGuard.badges, isNot(contains('Persian Sub')));
+      expect(groupGuard.badges, isNot(contains('5.1')));
+    });
+
+    testWidgets(
+      'not-logged-in provider shows status immediately, is dimmed vs connected, and Login passes providerId',
+      (tester) async {
+        await setLogicalSize(tester, const Size(1280, 720));
+        final loginIds = <String>[];
+        await tester.pumpWidget(
+          tvHost(
+            providers: const <UiProviderOption>[
+              UiProviderOption(
+                id: 'ccloud',
+                name: 'CCloud',
+                state: UiProviderState.ready,
+              ),
+              UiProviderOption(
+                id: 'film2media',
+                name: 'Film2Media',
+                state: UiProviderState.idle,
+                needsLogin: true,
+              ),
+              UiProviderOption(
+                id: 'zarfilm',
+                name: 'ZarFilm',
+                state: UiProviderState.failed,
+                message: 'Timed out',
+              ),
+            ],
+            streams: const UiStreamListNone(),
+            onProviderLogin: loginIds.add,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final ccloudRow = find.byKey(
+          const ValueKey<String>('provider-row-ccloud'),
+        );
+        final f2mRow = find.byKey(
+          const ValueKey<String>('provider-row-film2media'),
+        );
+        final zarRow = find.byKey(
+          const ValueKey<String>('provider-row-zarfilm'),
+        );
+
+        // Immediately shows "Not signed in" before any click.
+        expect(
+          find.descendant(of: f2mRow, matching: find.text('Not signed in')),
+          findsOneWidget,
+        );
+
+        // Visual hierarchy: connected provider full opacity; signed-out and failed dimmed.
+        double opacityOf(Finder row) => tester
+            .widget<Opacity>(
+              find.descendant(
+                of: row,
+                matching: find.byKey(
+                  const ValueKey<String>('app-row-content-opacity'),
+                ),
+              ),
+            )
+            .opacity;
+        expect(opacityOf(ccloudRow), 1.0);
+        expect(opacityOf(f2mRow), lessThan(1.0));
+        expect(opacityOf(zarRow), lessThan(1.0));
+
+        // Login button passes the exact providerId.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('provider-login-film2media')),
+        );
+        await tester.pump();
+        expect(loginIds, <String>['film2media']);
+      },
+    );
+
+    testWidgets(
+      'switching selection across idle, loading, ready, and failed keeps provider row order and idle/loading/ready heights invariant',
+      (tester) async {
+        await setLogicalSize(tester, const Size(1280, 800));
+        final ids = <String>['ccloud', 'thirtynama', 'digimoviez'];
+        final states = <String, UiProviderState>{
+          for (final id in ids) id: UiProviderState.idle,
+        };
+        String? selectedId;
+        UiStreamList streams = const UiStreamListNone();
+        late StateSetter setHost;
+
+        Widget buildHost() => StatefulBuilder(
+          builder: (context, setState) {
+            setHost = setState;
+            return tvHost(
+              providers: <UiProviderOption>[
+                for (final id in ids)
+                  UiProviderOption(
+                    id: id,
+                    name: id,
+                    state: states[id]!,
+                    message: states[id] == UiProviderState.failed
+                        ? 'Timed out'
+                        : null,
+                  ),
+              ],
+              selectedProviderId: selectedId,
+              streams: streams,
+            );
+          },
+        );
+
+        await tester.pumpWidget(buildHost());
+        await tester.pumpAndSettle();
+
+        List<String> rowOrder() {
+          final items = <(double, String)>[
+            for (final id in ids)
+              (
+                tester
+                    .getTopLeft(find.byKey(ValueKey<String>('provider-row-$id')))
+                    .dy,
+                id,
+              ),
+          ]..sort((a, b) => a.$1.compareTo(b.$1));
+          return <String>[for (final item in items) item.$2];
+        }
+
+        final initialRects = <String, Rect>{
+          for (final id in ids)
+            id: tester.getRect(find.byKey(ValueKey<String>('provider-row-$id'))),
+        };
+        expect(rowOrder(), ids);
+
+        // Switch ccloud -> loading -> ready
+        setHost(() {
+          selectedId = 'ccloud';
+          states['ccloud'] = UiProviderState.loading;
+          streams = const UiStreamListLoading();
+        });
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(rowOrder(), ids);
+        for (final id in ids) {
+          expect(
+            tester.getRect(find.byKey(ValueKey<String>('provider-row-$id'))),
+            initialRects[id],
+          );
+        }
+
+        setHost(() {
+          states['ccloud'] = UiProviderState.ready;
+          streams = UiStreamListReady(_streams);
+        });
+        await tester.pumpAndSettle();
+        expect(rowOrder(), ids);
+        for (final id in ids) {
+          expect(
+            tester.getRect(find.byKey(ValueKey<String>('provider-row-$id'))),
+            initialRects[id],
+          );
+        }
+
+        // Switch to thirtynama -> loading -> failed, then back to ccloud
+        setHost(() {
+          selectedId = 'thirtynama';
+          states['thirtynama'] = UiProviderState.loading;
+          streams = const UiStreamListLoading();
+        });
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(rowOrder(), ids);
+
+        setHost(() {
+          states['thirtynama'] = UiProviderState.failed;
+          streams = const UiStreamListFailed('Timed out');
+        });
+        await tester.pumpAndSettle();
+        expect(rowOrder(), ids);
+
+        setHost(() {
+          selectedId = 'digimoviez';
+          states['digimoviez'] = UiProviderState.ready;
+          streams = UiStreamListReady(_streams);
+        });
+        await tester.pumpAndSettle();
+        expect(rowOrder(), ids);
+        expect(
+          tester.getSize(
+            find.byKey(const ValueKey<String>('provider-row-digimoviez')),
+          ),
+          initialRects['digimoviez']!.size,
+        );
+      },
+    );
+  });
+
+  group('responsive layout, 2-row badges, and RTL back button', () {
+    testWidgets(
+      'many stream badges wrap to 2 readable rows without changing row height',
+      (tester) async {
+        await setLogicalSize(tester, const Size(800, 600));
+        final manyBadges = SourceSpec(
+          kind: SourceKind.httpUrl,
+          uri: Uri.parse(
+            'https://cdn.example/Film.2160p.HDR10%2B.DoVi.10bit.x265.Atmos.7.1.Farsi.Dubbed-CtrlHD.mkv',
+          ),
+          expectedBytes: 24500000000,
+        );
+        final fewBadges = SourceSpec(
+          kind: SourceKind.httpUrl,
+          uri: Uri.parse('https://cdn.example/Film.1080p.x264-CtrlHD.mkv'),
+          expectedBytes: 2400000000,
+        );
+        await tester.pumpWidget(
+          await _wrapped(
+            tester,
+            _app(
+              selectedProviderId: 'thirtynama',
+              streams: UiStreamListReady([manyBadges, fewBadges]),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        final rowMany = find.byKey(const ValueKey<String>('stream-row-0'));
+        final rowFew = find.byKey(const ValueKey<String>('stream-row-1'));
+        expect(tester.getSize(rowMany).height, tester.getSize(rowFew).height);
+
+        // No FittedBox shrinking on stream badges.
+        expect(
+          find.descendant(of: rowMany, matching: find.byType(FittedBox)),
+          findsNothing,
+        );
+
+        // Confirm badges remain at a readable font size and wrap into 2 rows.
+        final firstBadgeText = tester.widget<Text>(
+          find.descendant(of: rowMany, matching: find.text('4K')),
+        );
+        expect(firstBadgeText.style!.fontSize, greaterThanOrEqualTo(11));
+
+        final badgeCentersY = <double>{
+          for (final label in [
+            '4K',
+            'HDR10+',
+            'DV',
+            '10-bit',
+            'H.265',
+            'Atmos',
+            '7.1',
+            'Dubbed',
+          ])
+            (tester
+                        .getCenter(
+                          find.descendant(
+                            of: rowMany,
+                            matching: find.text(label),
+                          ),
+                        )
+                        .dy *
+                    2)
+                .round() /
+            2,
+        };
+        expect(badgeCentersY.length, 2);
+      },
+    );
+
+    testWidgets(
+      'shrinking window narrows providers pane relative to streams pane',
+      (tester) async {
+        Future<(double providers, double streams)> measure(Size size) async {
+          await setLogicalSize(tester, size);
+          await tester.pumpWidget(
+            await _wrapped(
+              tester,
+              _app(
+                selectedProviderId: 'thirtynama',
+                streams: UiStreamListReady(_streams),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          return (
+            tester
+                .getSize(
+                  find.byKey(const ValueKey<String>('play-source-providers-pane')),
+                )
+                .width,
+            tester
+                .getSize(
+                  find.byKey(const ValueKey<String>('play-source-streams-pane')),
+                )
+                .width,
+          );
+        }
+
+        final (pWide, sWide) = await measure(const Size(1280, 800));
+        final (pMed, sMed) = await measure(const Size(800, 600));
+
+        expect(pMed, lessThan(pWide));
+        expect(pMed, greaterThanOrEqualTo(220.0));
+        expect(sMed, greaterThan(pMed));
+        expect(pWide / (pWide + sWide), lessThan(0.5));
+        expect(sMed / (pMed + sMed), greaterThan(0.5));
+      },
+    );
+
+    testWidgets(
+      'narrow 420x800 collapses side-by-side panes and back returns to providers',
+      (tester) async {
+        var backCalls = 0;
+        await setLogicalSize(tester, const Size(1280, 800));
+        await tester.pumpWidget(
+          await _wrapped(
+            tester,
+            _app(
+              selectedProviderId: 'thirtynama',
+              streams: UiStreamListReady(_streams),
+              onBack: () => backCalls++,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('play-source-providers')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('play-source-streams')),
+          findsOneWidget,
+        );
+
+        // Shrink dynamically to phone width: selected provider's streams stay shown,
+        // side-by-side providers pane disappears.
+        await setLogicalSize(tester, const Size(420, 800));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(
+          find.byKey(const ValueKey<String>('play-source-providers')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('play-source-streams')),
+          findsOneWidget,
+        );
+        final topBack = find.byKey(const ValueKey<String>('top-back'));
+        expect(topBack, findsOneWidget);
+
+        // Tapping Back in narrow streams view returns to providers without leaving page.
+        await tester.tap(topBack);
+        await tester.pumpAndSettle();
+        expect(backCalls, 0);
+        expect(
+          find.byKey(const ValueKey<String>('play-source-providers')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('play-source-streams')),
+          findsNothing,
+        );
+
+        // Expanding back above breakpoint restores side-by-side layout.
+        await setLogicalSize(tester, const Size(1280, 800));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('play-source-providers')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('play-source-streams')),
+          findsOneWidget,
+        );
+
+        // Tapping Back in wide split view leaves the page via onBack.
+        await tester.tap(find.byKey(const ValueKey<String>('top-back')));
+        await tester.pumpAndSettle();
+        expect(backCalls, 1);
+      },
+    );
+
+    for (final (label, size) in const [
+      ('desktop split', Size(1280, 800)),
+      ('narrow phone videos', Size(420, 800)),
+    ]) {
+      testWidgets(
+        'RTL / Farsi places back button on the right ($label)',
+        (tester) async {
+          await setLogicalSize(tester, size);
+          await tester.pumpWidget(
+            await _wrapped(
+              tester,
+              MaterialApp(
+                locale: const Locale('fa'),
+                localizationsDelegates: const [AppStrings.delegate],
+                debugShowCheckedModeBanner: false,
+                theme: ThemeData.dark().copyWith(
+                  extensions: <ThemeExtension<dynamic>>[
+                    RivuletTokens.dark(tv: false),
+                  ],
+                ),
+                home: Directionality(
+                  textDirection: TextDirection.rtl,
+                  child: PlaySourceScreen(
+                    title: 'اپیزود ۱',
+                    subtitle: 'فصل ۱',
+                    providers: _providers,
+                    selectedProviderId: 'thirtynama',
+                    streams: UiStreamListReady(_streams),
+                    onProviderSelected: (_) {},
+                    onStreamSelected: (_) {},
+                    onBack: () {},
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          final backRect = tester.getRect(
+            find.byKey(const ValueKey<String>('top-back')),
+          );
+          expect(backRect.center.dx, greaterThan(size.width / 2));
+        },
+      );
+    }
+
+    for (final size in const [Size(720, 600), Size(800, 600)]) {
+      testWidgets(
+        'narrow desktop ${size.width.toInt()}x${size.height.toInt()} keeps provider names on a single line',
+        (tester) async {
+          await setLogicalSize(tester, size);
+          const providers = <UiProviderOption>[
+            UiProviderOption(
+              id: 'thirtynama',
+              name: '30nama',
+              state: UiProviderState.ready,
+            ),
+            UiProviderOption(
+              id: 'film2media',
+              name: 'Film2Media',
+              state: UiProviderState.failed,
+              needsLogin: true,
+              unreachable: true,
+            ),
+            UiProviderOption(
+              id: 'digimoviez',
+              name: 'DigiMoviez',
+              state: UiProviderState.failed,
+              unreachable: true,
+            ),
+          ];
+          await tester.pumpWidget(
+            await _wrapped(
+              tester,
+              MaterialApp(
+                localizationsDelegates: const [AppStrings.delegate],
+                debugShowCheckedModeBanner: false,
+                theme: ThemeData.dark().copyWith(
+                  extensions: <ThemeExtension<dynamic>>[
+                    RivuletTokens.dark(tv: false),
+                  ],
+                ),
+                home: PlaySourceScreen(
+                  title: 'Inception',
+                  subtitle: '2010 · Movie',
+                  providers: providers,
+                  selectedProviderId: 'thirtynama',
+                  streams: UiStreamListReady(_streams),
+                  onProviderSelected: (_) {},
+                  onStreamSelected: (_) {},
+                  onBack: () {},
+                  onLogin: () {},
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          final paneFinder = find.byKey(
+            const ValueKey<String>('play-source-providers-pane'),
+          );
+          final paneWidth = tester.getSize(paneFinder).width;
+          expect(paneWidth, greaterThanOrEqualTo(220.0));
+          for (final name in const ['30nama', 'Film2Media', 'DigiMoviez']) {
+            final textFinder = find.descendant(
+              of: paneFinder,
+              matching: find.text(name),
+            );
+            expect(textFinder, findsOneWidget);
+            final textWidget = tester.widget<Text>(textFinder);
+            expect(textWidget.maxLines, 1);
+            expect(textWidget.overflow, TextOverflow.ellipsis);
+            final rect = tester.getRect(textFinder);
+            expect(
+              rect.height,
+              lessThan(32.0),
+              reason: '$name must render on a single line, got ${rect.height}',
+            );
+          }
+        },
+      );
+    }
+
+    testWidgets(
+      'selected provider row has a distinct highlighted background fill and border',
+      (tester) async {
+        await setLogicalSize(tester, const Size(1280, 800));
+        await tester.pumpWidget(
+          await _wrapped(
+            tester,
+            _app(
+              selectedProviderId: 'thirtynama',
+              streams: UiStreamListReady(_streams),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final selectedRow = find.byKey(
+          const ValueKey<String>('provider-row-thirtynama'),
+        );
+        final unselectedRow = find.byKey(
+          const ValueKey<String>('provider-row-digimoviez'),
+        );
+        final selectedHighlight = find.descendant(
+          of: selectedRow,
+          matching: find.byKey(
+            const ValueKey<String>('app-row-selected-highlight'),
+          ),
+        );
+        final unselectedHighlight = find.descendant(
+          of: unselectedRow,
+          matching: find.byKey(
+            const ValueKey<String>('app-row-selected-highlight'),
+          ),
+        );
+        expect(selectedHighlight, findsOneWidget);
+        expect(unselectedHighlight, findsNothing);
+
+        final box = tester.widget<DecoratedBox>(selectedHighlight);
+        final decoration = box.decoration as BoxDecoration;
+        expect(decoration.color, isNotNull);
+        expect(decoration.color!.a, greaterThan(0));
+        expect(decoration.border, isNotNull);
       },
     );
   });

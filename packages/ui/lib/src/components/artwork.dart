@@ -71,12 +71,24 @@ class ArtworkView extends StatefulWidget {
     required this.aspect,
     required this.fallbackKind,
     this.alignment = Alignment.center,
+    this.decodeWidthPx,
+    this.decodeHeightPx,
+    this.placeholder,
     this.onPainted,
     super.key,
   });
 
   /// Called when the picture's first frame is painted.
   final VoidCallback? onPainted;
+
+  /// Optional custom placeholder rendered behind the image while loading (e.g.
+  /// progressive dominant gradient / cached low-res backdrop in `S40`).
+  final Widget? placeholder;
+
+  /// Explicit DPR-scaled decode bounds; when omitted, computed from layout
+  /// constraints and `MediaQuery.devicePixelRatioOf(context)`.
+  final int? decodeWidthPx;
+  final int? decodeHeightPx;
 
   /// Identity of the current request. Changing this (with an unchanged
   /// [provider] instance, e.g. the same URL re-supplied) is still treated as
@@ -98,16 +110,30 @@ class ArtworkView extends StatefulWidget {
   /// Decode width in pixels for a picture shown [logicalWidth] wide: rounded
   /// up to a multiple of 50 (DESIGN_SPEC P7).
   static int decodeWidth(double logicalWidth, double devicePixelRatio) =>
-      (logicalWidth * devicePixelRatio / 50).ceil() * 50;
+      RoutedNetworkImage.decodeDimension(logicalWidth, devicePixelRatio) ?? 50;
+
+  /// Decode height in pixels for a picture shown [logicalHeight] tall: rounded
+  /// up to a multiple of 50 (`S37`).
+  static int decodeHeight(double logicalHeight, double devicePixelRatio) =>
+      RoutedNetworkImage.decodeDimension(logicalHeight, devicePixelRatio) ?? 50;
 
   /// [provider] decoding at the display size; the image-cache key a caller
   /// that pre-fetches the picture has to use too.
   static ImageProvider sized(
     ImageProvider provider,
     double logicalWidth,
-    double devicePixelRatio,
-  ) =>
-      ResizeImage(provider, width: decodeWidth(logicalWidth, devicePixelRatio));
+    double devicePixelRatio, {
+    double? logicalHeight,
+  }) {
+    if (provider is ResizeImage) return provider;
+    return ResizeImage.resizeIfNeeded(
+      decodeWidth(logicalWidth, devicePixelRatio),
+      logicalHeight == null
+          ? null
+          : decodeHeight(logicalHeight, devicePixelRatio),
+      provider,
+    );
+  }
 
   @override
   State<ArtworkView> createState() => _ArtworkViewState();
@@ -127,8 +153,11 @@ class _ArtworkViewState extends State<ArtworkView> {
   };
 
   Widget _placeholder(RivuletColors colors, {required bool failed}) =>
-      ColoredBox(
-        color: colors.tintFill,
+      DecoratedBox(
+        decoration: BoxDecoration(
+          color: colors.tintFill,
+          border: failed ? null : Border.all(color: colors.artworkOutline),
+        ),
         child: failed
             ? Center(
                 child: Icon(
@@ -169,16 +198,27 @@ class _ArtworkViewState extends State<ArtworkView> {
             builder: (context, constraints) => Stack(
               fit: StackFit.expand,
               children: <Widget>[
-                _placeholder(colors, failed: provider == null),
+                if (widget.placeholder != null && provider != null)
+                  widget.placeholder!
+                else
+                  _placeholder(colors, failed: provider == null),
                 if (provider != null)
                   Image(
-                    image: ArtworkView.sized(
-                      provider,
-                      constraints.hasBoundedWidth
-                          ? constraints.maxWidth
-                          : MediaQuery.sizeOf(context).width,
-                      dpr,
-                    ),
+                    image:
+                        (widget.decodeWidthPx != null ||
+                            widget.decodeHeightPx != null)
+                        ? ResizeImage.resizeIfNeeded(
+                            widget.decodeWidthPx,
+                            widget.decodeHeightPx,
+                            provider,
+                          )
+                        : ArtworkView.sized(
+                            provider,
+                            constraints.hasBoundedWidth
+                                ? constraints.maxWidth
+                                : MediaQuery.sizeOf(context).width,
+                            dpr,
+                          ),
                     fit: BoxFit.cover,
                     alignment: widget.alignment,
                     gaplessPlayback: true,

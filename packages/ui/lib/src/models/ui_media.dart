@@ -13,7 +13,12 @@ final class UiMediaCard {
     required this.title,
     this.subtitle,
     this.artworkUrl,
+    this.backdropUrl,
     this.badgeLabel,
+    this.contentClass,
+    this.tags = const <String>[],
+    this.collectionId,
+    this.collectionName,
     this.watchedFraction,
   });
 
@@ -21,7 +26,12 @@ final class UiMediaCard {
   final String title;
   final String? subtitle;
   final String? artworkUrl;
+  final String? backdropUrl;
   final String? badgeLabel;
+  final String? contentClass;
+  final List<String> tags;
+  final int? collectionId;
+  final String? collectionName;
 
   /// 0.0-1.0 continue-watching progress, or null when not started/tracked.
   final double? watchedFraction;
@@ -31,14 +41,24 @@ final class UiMediaCard {
     String? title,
     String? subtitle,
     String? artworkUrl,
+    String? backdropUrl,
     String? badgeLabel,
+    String? contentClass,
+    List<String>? tags,
+    int? collectionId,
+    String? collectionName,
     double? watchedFraction,
   }) => UiMediaCard(
     id: id ?? this.id,
     title: title ?? this.title,
     subtitle: subtitle ?? this.subtitle,
     artworkUrl: artworkUrl ?? this.artworkUrl,
+    backdropUrl: backdropUrl ?? this.backdropUrl,
     badgeLabel: badgeLabel ?? this.badgeLabel,
+    contentClass: contentClass ?? this.contentClass,
+    tags: tags ?? this.tags,
+    collectionId: collectionId ?? this.collectionId,
+    collectionName: collectionName ?? this.collectionName,
     watchedFraction: watchedFraction ?? this.watchedFraction,
   );
 
@@ -49,12 +69,28 @@ final class UiMediaCard {
       other.title == title &&
       other.subtitle == subtitle &&
       other.artworkUrl == artworkUrl &&
+      other.backdropUrl == backdropUrl &&
       other.badgeLabel == badgeLabel &&
+      other.contentClass == contentClass &&
+      listEquals(other.tags, tags) &&
+      other.collectionId == collectionId &&
+      other.collectionName == collectionName &&
       other.watchedFraction == watchedFraction;
 
   @override
-  int get hashCode =>
-      Object.hash(id, title, subtitle, artworkUrl, badgeLabel, watchedFraction);
+  int get hashCode => Object.hash(
+    id,
+    title,
+    subtitle,
+    artworkUrl,
+    backdropUrl,
+    badgeLabel,
+    contentClass,
+    Object.hashAll(tags),
+    collectionId,
+    collectionName,
+    watchedFraction,
+  );
 }
 
 @immutable

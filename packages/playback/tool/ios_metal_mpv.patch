@@ -32,7 +32,8 @@
 +#endif
 --- a/video/out/vulkan/context_ios.m
 +++ b/video/out/vulkan/context_ios.m
-@@ -0,0 +1,217 @@
+@@ -0,0 +1,220 @@
++#include <TargetConditionals.h>
 +#include <QuartzCore/CAMetalLayer.h>
 +#include <pthread.h>
 +#define VK_USE_PLATFORM_METAL_EXT 1
@@ -216,9 +217,11 @@
 +    };
 +    if (vkCreateMetalSurfaceEXT(p->vk.vkinst->instance,&info,NULL,&p->vk.surface)!=VK_SUCCESS) goto fail;
 +    if (!ra_vk_ctx_init(ctx,&p->vk,(struct ra_vk_ctx_params){.swap_buffers=ios_swap},VK_PRESENT_MODE_FIFO_KHR)) goto fail;
++#if !TARGET_OS_TV
 +    pl_swapchain_colorspace_hint(p->vk.swapchain,&(struct pl_color_space){
 +        .primaries=PL_COLOR_PRIM_DISPLAY_P3,.transfer=PL_COLOR_TRC_LINEAR,
 +    });
++#endif
 +    if (!ios_resize_locked(ctx)) goto fail;
 +    __atomic_store_n(&p->status,1,__ATOMIC_RELAXED);
 +    pthread_mutex_unlock(&p->render_lock);
@@ -252,7 +255,7 @@
 +};
 --- a/video/out/hwdec/hwdec_videotoolbox_vk.m
 +++ b/video/out/hwdec/hwdec_videotoolbox_vk.m
-@@ -0,0 +1,156 @@
+@@ -0,0 +1,161 @@
 +#include <CoreVideo/CoreVideo.h>
 +#include <Metal/Metal.h>
 +#include <libavutil/hwcontext.h>
@@ -355,8 +358,13 @@
 +    OSType fmt = CVPixelBufferGetPixelFormatType(p->buffer);
 +    bool tenbit = fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange ||
 +                  fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange;
++    bool fullrange = fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange ||
++                     fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange;
 +    if (!tenbit && fmt != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange &&
 +        fmt != kCVPixelFormatType_420YpCbCr8BiPlanarFullRange) goto fail;
++    if (m->src_params.color.levels == MP_CSP_LEVELS_AUTO) {
++        m->dst_params.color.levels = fullrange ? MP_CSP_LEVELS_PC : MP_CSP_LEVELS_TV;
++    }
 +    for (int i=0; i<2; i++) {
 +        size_t w = CVPixelBufferGetWidthOfPlane(p->buffer, i);
 +        size_t h = CVPixelBufferGetHeightOfPlane(p->buffer, i);
@@ -395,7 +403,8 @@
 +        m->tex[i] = &p->ratex[i];
 +    }
 +    if (!p->logged) {
-+        MP_INFO(m, "VideoToolbox zero-copy IOSurface -> CVMetalTexture -> Vulkan: planes=2 pixelFormat=%u\n", fmt);
++        MP_INFO(m, "VideoToolbox zero-copy IOSurface -> CVMetalTexture -> Vulkan: planes=2 pixelFormat=%u space=%d levels=%d dovi=%d\n",
++            fmt, m->dst_params.color.space, m->dst_params.color.levels, m->src->dovi != NULL);
 +        p->logged=true;
 +    }
 +    return 0;

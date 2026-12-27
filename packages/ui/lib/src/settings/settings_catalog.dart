@@ -189,6 +189,7 @@ String settingLabel(SettingDef def, AppStrings strings) => switch (def.id) {
   'streaming.userAgent' => strings.settings_streaming_userAgent_label,
   'streaming.headers' => strings.settings_streaming_headers_label,
   'streaming.tls' => strings.settings_streaming_tls_label,
+  'downloads.retention' => strings.settings_downloads_retention_label,
   'downloads.bandwidthLimit' => strings.settings_downloads_bandwidthLimit_label,
   'downloads.torrentDownLimit' =>
     strings.settings_downloads_torrentDownLimit_label,
@@ -224,6 +225,9 @@ String settingLabel(SettingDef def, AppStrings strings) => switch (def.id) {
   'playback.defaultSubtitleSize' =>
     strings.settings_playback_defaultSubtitleSize_label,
   'app.language' => strings.settings_app_language_label,
+  'safety.hideAdult' => strings.settings_safety_hideAdult_label,
+  'safety.hideSoftcore' => strings.settings_safety_hideSoftcore_label,
+  'safety.pinHash' => strings.settings_safety_pinHash_label,
   _ => throw ArgumentError.value(def.id, 'def.id'),
 };
 
@@ -478,6 +482,16 @@ String choiceLabel(SettingDef def, String value, AppStrings strings) {
     ('streaming.tls', "Verify") => strings.settings_streaming_tls_choice_Verify,
     ('streaming.tls', "Don't verify") =>
       strings.settings_streaming_tls_choice_Don_t_verify,
+    ('downloads.retention', '3 days') =>
+      strings.settings_downloads_retention_choice_3_days,
+    ('downloads.retention', '7 days') =>
+      strings.settings_downloads_retention_choice_7_days,
+    ('downloads.retention', '14 days') =>
+      strings.settings_downloads_retention_choice_14_days,
+    ('downloads.retention', '30 days') =>
+      strings.settings_downloads_retention_choice_30_days,
+    ('downloads.retention', 'Indefinite') =>
+      strings.settings_downloads_retention_choice_Indefinite,
     ('downloads.seeding', "ratio") =>
       strings.settings_downloads_seeding_choice_ratio,
     ('downloads.seeding', "duration") =>
@@ -615,6 +629,7 @@ String settingDescription(SettingDef def, AppStrings strings) => switch (def.id)
   'streaming.userAgent' => strings.settings_desc_streaming_userAgent,
   'streaming.headers' => strings.settings_desc_streaming_headers,
   'streaming.tls' => strings.settings_desc_streaming_tls,
+  'downloads.retention' => strings.settings_desc_downloads_retention,
   'downloads.bandwidthLimit' => strings.settings_desc_downloads_bandwidthLimit,
   'downloads.torrentDownLimit' => strings.settings_desc_downloads_torrentDownLimit,
   'downloads.torrentUpLimit' => strings.settings_desc_downloads_torrentUpLimit,
@@ -638,5 +653,8 @@ String settingDescription(SettingDef def, AppStrings strings) => switch (def.id)
   'playback.preferredSubtitleLanguage' => strings.settings_desc_playback_preferredSubtitleLanguage,
   'playback.defaultSubtitleSize' => strings.settings_desc_playback_defaultSubtitleSize,
   'app.language' => strings.settings_desc_app_language,
+  'safety.hideAdult' => strings.settings_desc_safety_hideAdult,
+  'safety.hideSoftcore' => strings.settings_desc_safety_hideSoftcore,
+  'safety.pinHash' => strings.settings_desc_safety_pinHash,
   _ => throw ArgumentError.value(def.id, 'def.id'),
 };

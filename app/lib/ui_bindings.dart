@@ -61,6 +61,7 @@ final class PlaybackRouteView extends StatefulWidget {
     this.mediaSession,
     this.pickSubtitles,
     this.onlineSubtitles,
+    this.loadProviderSubtitles,
     this.onStarted,
     this.onChangeSource,
     super.key,
@@ -74,6 +75,10 @@ final class PlaybackRouteView extends StatefulWidget {
 
   /// Online subtitle search/download; null hides the Download list.
   final OnlineSubtitles? onlineSubtitles;
+
+  /// Optional login-gated downloader for direct provider-bundled subtitles.
+  final Future<List<({String name, Uri uri})>> Function(SourceSpec spec)?
+  loadProviderSubtitles;
 
   /// The "Add subtitle file…" picker (injected so tests need no file dialog).
   final Future<List<({String name, Uri uri})>> Function()? pickSubtitles;
@@ -267,7 +272,16 @@ final class _PlaybackRouteViewState extends State<PlaybackRouteView> {
   Future<String?> _keepDownloading() async {
     final strings = AppStrings.of(context);
     final navigator = Navigator.of(context);
-    final kept = await _session.streamSource.keepDownloading(_session.source);
+    final bool kept;
+    try {
+      kept = await _session.streamSource.keepDownloading(_session.source);
+    } on TransportFailure catch (failure) {
+      if (failure.code ==
+          const TransportFailure.diskInsufficient(cause: '').code) {
+        return strings.downloads_noSpace;
+      }
+      rethrow;
+    }
     if (!kept) return strings.downloads_tooBig;
     if (!mounted) return null;
     showAppToast(context, PhosphorIconsRegular.downloadSimple, strings.downloads_keeping);
@@ -428,23 +442,92 @@ final class _PlaybackRouteViewState extends State<PlaybackRouteView> {
     return segments.isEmpty ? '' : Uri.decodeComponent(segments.last);
   }
 
-  /// Re-applies the subtitle the viewer chose for this title before; a failure
-  /// is logged and never blocks playback.
-  Future<void> _applyRememberedSubtitle() async {
-    final online = widget.onlineSubtitles;
+  /// Downloads and attaches any direct subtitles bundled by the stream's
+  /// provider (e.g. DLRooz synced Persian/English `.srt` tracks). Never
+  /// blocks playback if a track fails to download.
+  Future<bool> _applyProviderSubtitles() async {
+    final loader = widget.loadProviderSubtitles;
     final controller = _session.controller;
-    if (online == null || controller == null) return;
+    if (loader == null ||
+        controller == null ||
+        widget.source.providerSubtitles.isEmpty) {
+      return false;
+    }
     try {
-      final files = await online.remembered(widget.media);
-      if (files.isEmpty || !mounted) return;
-      await addAndSelectSubtitles(controller, files, AppStrings.of(context));
+      final files = await loader(widget.source);
+      if (files.isEmpty || !mounted) return false;
+      final known = {
+        for (final t in controller.currentState.tracks.subtitle) t.id,
+      };
+      for (final file in files) {
+        try {
+          await controller.addExternalSubtitle(file.uri, title: file.name);
+        } on Object catch (error, stack) {
+          widget.logger.warn(
+            'provider subtitle add failed: ${file.name}',
+            error: error,
+            stack: stack,
+          );
+        }
+      }
+      final added = controller.currentState.tracks.subtitle
+          .where((t) => !known.contains(t.id))
+          .toList();
+      if (added.isEmpty) return false;
+      // Prefer Persian when bundled alongside English; otherwise pick first.
+      final preferred = added.firstWhere(
+        (t) =>
+            (t.title ?? '').toLowerCase().contains('persian') ||
+            (t.language ?? '').toLowerCase() == 'fa',
+        orElse: () => added.first,
+      );
+      final current = controller.currentState.selected;
+      await controller.selectTrack(
+        TrackSelection(
+          video: current.video,
+          audio: current.audio,
+          subtitle: TrackChoice.specific(preferred.id),
+        ),
+      );
+      return true;
     } on Object catch (error, stack) {
-      widget.logger.error(
-        'remembered subtitle failed',
+      widget.logger.warn(
+        'provider subtitles failed',
         error: error,
         stack: stack,
       );
+      return false;
     }
+  }
+
+  Future<void> _applySubtitlesOnStart() async {
+    final online = widget.onlineSubtitles;
+    if (online != null) {
+      try {
+        final remembered = await online.remembered(widget.media);
+        if (remembered.isNotEmpty && mounted) {
+          final controller = _session.controller;
+          if (controller != null) {
+            // Still attach provider tracks so both appear in the track menu.
+            await _applyProviderSubtitles();
+            if (!mounted) return;
+            await addAndSelectSubtitles(
+              controller,
+              remembered,
+              AppStrings.of(context),
+            );
+            return;
+          }
+        }
+      } on Object catch (error, stack) {
+        widget.logger.error(
+          'remembered subtitle failed',
+          error: error,
+          stack: stack,
+        );
+      }
+    }
+    await _applyProviderSubtitles();
   }
 
   Future<void> _start() async {
@@ -456,7 +539,7 @@ final class _PlaybackRouteViewState extends State<PlaybackRouteView> {
       _started = true;
       // The engine opens paused; picking a stream means "play it".
       await _session.controller!.play();
-      unawaited(_applyRememberedSubtitle());
+      unawaited(_applySubtitlesOnStart());
       await _publishMediaSession();
       if (mounted) setState(() {});
     } catch (error, stack) {
@@ -489,6 +572,7 @@ final class ComposedPlayerRoute extends StatelessWidget {
     this.createCast,
     this.mediaSession,
     this.onlineSubtitles,
+    this.loadProviderSubtitles,
     this.onStarted,
     this.onChangeSource,
     super.key,
@@ -497,6 +581,8 @@ final class ComposedPlayerRoute extends StatelessWidget {
   final VoidCallback? onChangeSource;
   final VoidCallback? onStarted;
   final OnlineSubtitles? onlineSubtitles;
+  final Future<List<({String name, Uri uri})>> Function(SourceSpec spec)?
+  loadProviderSubtitles;
   final CastBridge Function(PlaybackSession session)? createCast;
   final MediaSessionService? mediaSession;
   final double defaultSubtitleScale;
@@ -520,6 +606,7 @@ final class ComposedPlayerRoute extends StatelessWidget {
     createCast: createCast,
     mediaSession: mediaSession,
     onlineSubtitles: onlineSubtitles,
+    loadProviderSubtitles: loadProviderSubtitles,
     onStarted: onStarted,
     onChangeSource: onChangeSource,
   );
@@ -581,6 +668,8 @@ final class SettingsDestination extends StatefulWidget {
     this.providersPage,
     this.titleApiPage,
     this.networkRoutesPage,
+    this.parentalControlsPage,
+    this.updateController,
     super.key,
   });
 
@@ -588,6 +677,8 @@ final class SettingsDestination extends StatefulWidget {
   final WidgetBuilder? providersPage;
   final WidgetBuilder? titleApiPage;
   final WidgetBuilder? networkRoutesPage;
+  final WidgetBuilder? parentalControlsPage;
+  final AppUpdateController? updateController;
   final String? logDirectory;
   final Future<List<String>> Function()? readLogTail;
   final Future<String> Function(String deviceInfo)? onExportLogs;
@@ -764,6 +855,8 @@ final class _SettingsDestinationState extends State<SettingsDestination> {
             providersPage: widget.providersPage,
             titleApiPage: widget.titleApiPage,
             networkRoutesPage: widget.networkRoutesPage,
+            parentalControlsPage: widget.parentalControlsPage,
+            updateController: widget.updateController,
             available: availableSettingCapabilities(
               report,
               os: report.diagnostics['os'] ?? Platform.operatingSystem,

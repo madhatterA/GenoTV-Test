@@ -14,6 +14,7 @@ dependencies:
     path: ../core
   contracts:
     path: ../contracts
+  http: ^1.2.2
   crypto: ^3.0.6
   flutter_animate: ^4.5.2
   animations: ^3.0.0
@@ -35,6 +36,7 @@ flutter:
   generate: true
   assets:
     - assets/attribution/tmdb.png
+    - assets/textures/film_grain_256.png
   fonts:
     - family: Vazirmatn
       fonts:

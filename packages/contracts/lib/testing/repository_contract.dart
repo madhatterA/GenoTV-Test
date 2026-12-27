@@ -31,6 +31,70 @@ void runProgressRepositoryContractTests(ProgressRepository Function() create) {
       },
     );
 
+    test(
+      'getMany returns empty map for empty input, omits missing IDs, and returns matching records',
+      () async {
+        final repo = create();
+        expect(await repo.getMany(const <String>[]), isEmpty);
+        expect(await repo.getMany(const <String>['missing-1', 'missing-2']), isEmpty);
+
+        final ep1 = PlaybackProgress(
+          mediaId: 'ep-1',
+          position: const Duration(minutes: 5),
+          duration: const Duration(minutes: 40),
+          updatedAt: DateTime.utc(2024, 3, 1),
+          completed: false,
+        );
+        final ep2 = PlaybackProgress(
+          mediaId: 'ep-2',
+          position: const Duration(minutes: 40),
+          duration: const Duration(minutes: 40),
+          updatedAt: DateTime.utc(2024, 3, 2),
+          completed: true,
+        );
+        await repo.upsert(ep1);
+        await repo.upsert(ep2);
+
+        final batch = await repo.getMany(<String>[
+          'ep-1',
+          'ep-missing',
+          'ep-2',
+          'ep-1',
+        ]);
+        expect(batch, <String, PlaybackProgress>{'ep-1': ep1, 'ep-2': ep2});
+      },
+    );
+
+    test(
+      'getMany handles more than 500 IDs safely across SQLite bind limits',
+      () async {
+        final repo = create();
+        final first = PlaybackProgress(
+          mediaId: 'bulk-0',
+          position: const Duration(minutes: 1),
+          duration: const Duration(minutes: 10),
+          updatedAt: DateTime.utc(2024, 4, 1),
+          completed: false,
+        );
+        final last = PlaybackProgress(
+          mediaId: 'bulk-649',
+          position: const Duration(minutes: 9),
+          duration: const Duration(minutes: 10),
+          updatedAt: DateTime.utc(2024, 4, 2),
+          completed: true,
+        );
+        await repo.upsert(first);
+        await repo.upsert(last);
+
+        final ids = List<String>.generate(650, (i) => 'bulk-$i');
+        final batch = await repo.getMany(ids);
+        expect(batch, <String, PlaybackProgress>{
+          'bulk-0': first,
+          'bulk-649': last,
+        });
+      },
+    );
+
     test('watch emits the current value to a late subscriber and then on every change', () async {
       final repo = create();
       final first = PlaybackProgress(

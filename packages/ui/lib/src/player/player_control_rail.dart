@@ -395,7 +395,7 @@ class PlayerControlRailState extends State<PlayerControlRail> {
           : BoxDecoration(
               color: UiAccessibility.opaqueOf(context)
                   ? (plateOpacity == 0
-                        ? const Color(0x00000000)
+                        ? Colors.transparent
                         : colors.glassFillSolid)
                   : colors.railPlateFill.withValues(
                       alpha: colors.railPlateFill.a * plateOpacity,
@@ -416,15 +416,21 @@ class PlayerControlRailState extends State<PlayerControlRail> {
                       ),
                     ],
             ),
-      child: AnimatedOpacity(
-        opacity: plateOpacity,
-        duration: const Duration(milliseconds: 180),
-        child: _AmbientTitleOverride(
-          titleOpacity: titleOpacity,
-          showChrome: !widget.ambient,
-          child: content,
-        ),
-      ),
+      child: widget.formFactor == FormFactor.tv && !widget.ambient
+          ? _AmbientTitleOverride(
+              titleOpacity: titleOpacity,
+              showChrome: true,
+              child: content,
+            )
+          : AnimatedOpacity(
+              opacity: plateOpacity,
+              duration: RivuletMotion.chromeFade,
+              child: _AmbientTitleOverride(
+                titleOpacity: titleOpacity,
+                showChrome: !widget.ambient,
+                child: content,
+              ),
+            ),
     );
   }
 
@@ -666,36 +672,36 @@ class _LiveProgressRail extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final live = LivePlaybackState.of(context, state);
-    return ProgressRail(
-      position: live.position,
-      previewPosition: previewPosition,
-      isExternalScrubbing: isExternalScrubbing,
-      duration: live.duration,
-      bufferedAhead: bufferedAheadFromSource(
+    final sourceStatus = SourceBufferScope.of(context);
+    return RepaintBoundary(
+      key: const ValueKey<String>('player-progress-repaint-boundary'),
+      child: ProgressRail(
         position: live.position,
+        previewPosition: previewPosition,
+        isExternalScrubbing: isExternalScrubbing,
         duration: live.duration,
-        status: SourceBufferScope.of(context),
-        engineAhead: live.bufferedAhead,
-        buffering: live.isBuffering,
+        bufferedAhead: live.isBuffering ? Duration.zero : live.bufferedAhead,
+        downloadedRanges: downloadedFractionsFromSource(sourceStatus),
+        chapters: live.chapters
+            .map(
+              (chapter) =>
+                  ProgressChapter(start: chapter.start, name: chapter.title),
+            )
+            .toList(),
+        showChapterMarkers: true,
+        markers: markers,
+        isPaused: !live.isPlaying,
+        isSkeleton: live.duration <= Duration.zero,
+        focusEmphasis: focusEmphasis,
+        thumbnail: thumbnail,
+        onScrubStart: onScrubStart,
+        onScrubUpdate: onScrubUpdate,
+        onScrubEnd: onScrubEnd,
+        playerChrome: true,
+        hoverPreview: formFactor == FormFactor.desktop,
+        elapsedUnderPlayhead: elapsedUnderPlayhead,
+        labelSize: fontSize ?? (compact ? 12 : 20),
       ),
-      chapters: live.chapters
-          .map(
-            (chapter) =>
-                ProgressChapter(start: chapter.start, name: chapter.title),
-          )
-          .toList(),
-      markers: markers,
-      isPaused: !live.isPlaying,
-      isSkeleton: live.duration <= Duration.zero,
-      focusEmphasis: focusEmphasis,
-      thumbnail: thumbnail,
-      onScrubStart: onScrubStart,
-      onScrubUpdate: onScrubUpdate,
-      onScrubEnd: onScrubEnd,
-      playerChrome: true,
-      hoverPreview: formFactor == FormFactor.desktop,
-      elapsedUnderPlayhead: elapsedUnderPlayhead,
-      labelSize: fontSize ?? (compact ? 12 : 20),
     );
   }
 }

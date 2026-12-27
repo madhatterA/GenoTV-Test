@@ -1,4 +1,5 @@
 import 'package:contracts/contracts.dart';
+import 'package:contracts/fakes.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -143,5 +144,39 @@ void main() {
           title: 'Two',
           kind: MediaKind.movie,
         )), throwsA(isA<UnsupportedError>()));
+  });
+
+  group('ProgressRepository.getMany', () {
+    test('returns empty map on empty input and matches only present IDs', () async {
+      final repo = FakeProgressRepository();
+      expect(await repo.getMany(const <String>[]), isEmpty);
+
+      final ep1 = PlaybackProgress(
+        mediaId: 'tmdb:tv:1:s1e1',
+        position: const Duration(minutes: 12),
+        duration: const Duration(minutes: 45),
+        updatedAt: DateTime.utc(2026, 1, 1),
+        completed: false,
+      );
+      final ep2 = PlaybackProgress(
+        mediaId: 'tmdb:tv:1:s1e2',
+        position: const Duration(minutes: 45),
+        duration: const Duration(minutes: 45),
+        updatedAt: DateTime.utc(2026, 1, 2),
+        completed: true,
+      );
+      await repo.upsert(ep1);
+      await repo.upsert(ep2);
+
+      final result = await repo.getMany(<String>[
+        'tmdb:tv:1:s1e1',
+        'tmdb:tv:1:s1e3',
+        'tmdb:tv:1:s1e2',
+      ]);
+      expect(result, <String, PlaybackProgress>{
+        'tmdb:tv:1:s1e1': ep1,
+        'tmdb:tv:1:s1e2': ep2,
+      });
+    });
   });
 }

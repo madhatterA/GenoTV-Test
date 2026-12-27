@@ -95,6 +95,25 @@ void main() {
     expect(pool.isReused(first), isTrue);
   });
 
+  test('discardIdle disposes a retained controller and reports whether one existed', () async {
+    final values = SettingsValues(MemorySettingsStore());
+    await values.write(settingById('audio.deviceKeepAlive'), true);
+    final pool = AudioDeviceKeepAlive(
+      settings: values,
+      create: (_) => _RetentionController(),
+      hdrPolicy: () => HdrPolicy.auto,
+      logger: MemoryLogger(),
+    );
+    addTearDown(pool.dispose);
+    expect(await pool.discardIdle(), isFalse);
+    final first = pool.acquire() as _RetentionController;
+    await pool.release(first);
+    expect(first.disposed, isFalse);
+    expect(await pool.discardIdle(), isTrue);
+    expect(first.disposed, isTrue);
+    expect(await pool.discardIdle(), isFalse);
+  });
+
   test('a controller released before its media opened is disposed, not kept', () async {
     final values = SettingsValues(MemorySettingsStore());
     await values.write(settingById('audio.deviceKeepAlive'), true);

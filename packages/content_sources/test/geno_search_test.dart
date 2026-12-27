@@ -124,7 +124,7 @@ void main() {
   });
 
   test(
-    'P15: outgoing search queries are normalized and clamped to <= 100 chars',
+    'P15/S21: outgoing search queries are normalized and clamped to <= 120 runes',
     () async {
       final seenQueries = <String>[];
       final client = TmdbClient(
@@ -143,20 +143,23 @@ void main() {
       expect(page.items, isEmpty);
       expect(seenQueries, hasLength(1));
       expect(
-        seenQueries.single.length,
+        seenQueries.single.runes.length,
         lessThanOrEqualTo(TmdbClient.maxSearchQueryLength),
       );
-      expect(seenQueries.single, List.filled(100, 'a').join());
+      expect(
+        seenQueries.single,
+        List.filled(TmdbClient.maxSearchQueryLength, 'a').join(),
+      );
 
       // Whitespace-only query returns empty without hitting the network.
       expect(await client.searchMulti('    \t\n  '), isEmpty);
       expect(seenQueries, hasLength(1));
 
-      // Surrogate pair right on the 100-char boundary is not split.
-      final withEmoji = '${'x' * 99}🎬trailing';
+      // Surrogate pair right on the 120-rune boundary is preserved cleanly without splitting.
+      final withEmoji = '${'x' * 119}🎬trailing';
       final clamped = TmdbClient.normalizeSearchQuery(withEmoji);
-      expect(clamped.length, lessThanOrEqualTo(100));
-      expect(clamped, 'x' * 99);
+      expect(clamped.runes.length, TmdbClient.maxSearchQueryLength);
+      expect(clamped, '${'x' * 119}🎬');
     },
   );
 
@@ -207,4 +210,178 @@ void main() {
     await expectLater(future, throwsA(isA<RequestCancelledException>()));
     gate.complete();
   });
+
+  test(
+    'T01 & S10 & S13: search keeps all content_class entries, hydrates backdrop_path directly, and parses people nm.../profile_path',
+    () async {
+      final client = TmdbClient(
+        http: ProviderHttp(null, BackupRouter()),
+        fetchJson: (uri) async {
+          expect(uri.path, '/api/search');
+          return {
+            'media': [
+              {
+                'tmdb_id': 101,
+                'imdb_id': 'tt1000101',
+                'media_type': 'movie',
+                'title': 'Short Piece',
+                'release_year': 2023,
+                'backdrop_path': '/short_bg.jpg',
+                'content_class': 'short_film',
+              },
+              {
+                'tmdb_id': 102,
+                'imdb_id': 'tt1000102',
+                'media_type': 'movie',
+                'title': 'Best Of Compilation',
+                'release_year': 2022,
+                'backdrop_path': '/comp_bg.jpg',
+                'content_class': 'compilation_video',
+              },
+              {
+                'tmdb_id': 103,
+                'imdb_id': 'tt1000103',
+                'media_type': 'tv',
+                'title': 'Holiday Special',
+                'release_year': 2024,
+                'backdrop_path': '/spec_bg.jpg',
+                'content_class': 'tv_special_or_episode',
+              },
+              {
+                'tmdb_id': 104,
+                'imdb_id': 'tt1000104',
+                'media_type': 'tv',
+                'title': 'Late Night Talk',
+                'release_year': 2024,
+                'content_class': 'reality_talk_news',
+              },
+            ],
+            'people': [
+              {
+                'person_id': 'nm0000206',
+                'tmdb_person_id': 6384,
+                'name': 'Keanu Reeves',
+                'known_for_department': 'Acting',
+                'profile_path': '/keanu.jpg',
+              },
+            ],
+          };
+        },
+      );
+
+      final result = await client.searchAll('special');
+      expect(result.media.map((m) => m.contentClass), [
+        'short_film',
+        'compilation_video',
+        'tv_special_or_episode',
+        'reality_talk_news',
+      ]);
+      expect(result.media.first.backdropPath, '/short_bg.jpg');
+      expect(result.people.single.imdbId, 'nm0000206');
+      expect(result.people.single.profilePath, '/keanu.jpg');
+
+      final catalogue = TmdbCatalogue(client: client);
+      final item = catalogue.titleItem(result.media.first);
+      expect(
+        catalogue.backdrops[item.id].toString(),
+        'https://img.genotv.net/t/p/w1280/short_bg.jpg',
+      );
+    },
+  );
+
+  test(
+    'compactBackdrop selects w780 on phones and w1280 on desktop/TV',
+    () {
+      expect(TmdbImageSize.backdropSizeFor(compact: true), 'w780');
+      expect(TmdbImageSize.backdropSizeFor(compact: false), 'w1280');
+
+      final client = TmdbClient(
+        http: ProviderHttp(),
+        baseUrl: Uri.parse('https://meta.genotv.net'),
+      );
+      final title = const TmdbTitle(
+        id: 550,
+        isTv: false,
+        title: 'Fight Club',
+        backdropPath: '/fc_bg.jpg',
+      );
+      final phoneCat = TmdbCatalogue(
+        client: client,
+        compactBackdrop: () => true,
+      );
+      final phoneItem = phoneCat.titleItem(title);
+      expect(
+        phoneCat.backdrops[phoneItem.id].toString(),
+        'https://img.genotv.net/t/p/w780/fc_bg.jpg',
+      );
+
+      final desktopCat = TmdbCatalogue(
+        client: client,
+        compactBackdrop: () => false,
+      );
+      final desktopItem = desktopCat.titleItem(title);
+      expect(
+        desktopCat.backdrops[desktopItem.id].toString(),
+        'https://img.genotv.net/t/p/w1280/fc_bg.jpg',
+      );
+    },
+  );
+
+  test(
+    'exportPrefixSnapshot and seedPrefixSnapshot round-trip cold search matches',
+    () async {
+      final client = TmdbClient(
+        http: ProviderHttp(),
+        baseUrl: Uri.parse('https://meta.genotv.net'),
+        fetchJson: (uri) async {
+          if (uri.path.contains('/tv')) {
+            return {
+              'page': 1,
+              'total_pages': 1,
+              'results': [
+                {
+                  'id': 1396,
+                  'name': 'Breaking Bad',
+                  'first_air_date': '2008-01-20',
+                  'popularity': 95.0,
+                },
+              ],
+            };
+          }
+          return {
+            'page': 1,
+            'total_pages': 1,
+            'results': [
+              {
+                'id': 603,
+                'title': 'The Matrix',
+                'release_date': '1999-03-31',
+                'popularity': 99.0,
+              },
+            ],
+          };
+        },
+      );
+      await client.trending(isTv: false);
+      await client.trending(isTv: true);
+      final snapshot = client.exportPrefixSnapshot(maxItems: 200);
+      expect(snapshot, hasLength(2));
+      expect(snapshot.first.keys.toSet(), {'id', 'title', 'kind', 'year'});
+
+      final cold = TmdbClient(
+        http: ProviderHttp(),
+        baseUrl: Uri.parse('https://meta.genotv.net'),
+      );
+      expect(cold.cachedPrefixMatches('mat'), isEmpty);
+      expect(cold.seedPrefixSnapshot(snapshot), 2);
+      final movieHits = cold.cachedPrefixMatches('mat');
+      expect(movieHits, hasLength(1));
+      expect(movieHits.single.id, 603);
+      expect(movieHits.single.isTv, isFalse);
+      final tvHits = cold.cachedPrefixMatches('break');
+      expect(tvHits, hasLength(1));
+      expect(tvHits.single.id, 1396);
+      expect(tvHits.single.isTv, isTrue);
+    },
+  );
 }

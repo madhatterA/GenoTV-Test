@@ -195,7 +195,7 @@ void main() {
       );
       expect(
         surface.borderRadius,
-        const BorderRadius.vertical(top: Radius.circular(22)),
+        const BorderRadius.vertical(top: Radius.circular(RivuletRadius.sheet)),
       );
       await tester.timedDrag(
         find.byKey(const ValueKey('app-sheet-handle')),

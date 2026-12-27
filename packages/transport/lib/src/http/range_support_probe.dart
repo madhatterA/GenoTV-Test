@@ -40,25 +40,30 @@ bool isHtmlMediaResponse(List<int> head) {
       prefix.startsWith('<body');
 }
 
-/// The probe is the first request of the open sequence, through the origin lane: `Range: bytes=0-1048575`.
+/// The probe is the first request of the open sequence, through the origin lane: `Range: bytes=0-131071`.
 /// Its 206 carries `Content-Range: bytes 0-N/<total>` plus ETag / Last-Modified (size, validator, range
-/// support) and the first bytes of the file. A ranged GET, never a HEAD: a private presigned URL (Cloudflare
-/// R2, S3) is signed for a single method.
+/// support) and the first 128 KiB of the file so `handleAcquired` returns fast while multi-connection
+/// aria2 fetches remaining leading bytes in parallel. A ranged GET, never a HEAD: a private presigned URL
+/// (Cloudflare R2, S3) is signed for a single method.
 class RangeSupportProbe {
   RangeSupportProbe({
     this.options = const TransportOptions(),
     this.answerTimeout = const Duration(seconds: _defaultAnswerSeconds),
     this.logger,
   });
+
+  /// Synchronous startup probe read size (128 KiB).
+  static const int defaultHeadBytes = 128 * 1024;
+
   final TransportOptions options;
   final Duration answerTimeout;
   final AppLogger? logger;
 
   /// [headBytes] is how much of the file's start the request asks for (a revalidation of a stored size asks
-  /// for 1 byte; the open asks for the first piece, which is stored as data).
+  /// for 1 byte; the open asks for [defaultHeadBytes], which is stored as data).
   Future<RangeProbeResult> probe(
     SourceSpec spec, {
-    int headBytes = OriginLane.firstPiece,
+    int headBytes = defaultHeadBytes,
   }) async {
     // The user's own connection timeout is one attempt; the default is two short attempts. An origin that
     // accepts the connection and never answers (blocked CDN) would otherwise leave the opening screen on

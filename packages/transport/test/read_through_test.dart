@@ -26,14 +26,14 @@ void main() {
   late HttpServer origin;
   late HttpClient client;
   late FakeTransportStateRepository state;
-  // Every request except the open's first (the probe, bytes 0-1048575) is held forever.
+  // Every request except the open's first (the probe, bytes 0-131071) is held forever.
   var hangEverything = false;
   // Pause per 64 KiB chunk of every answer except the probe's.
   var slowChunk = Duration.zero;
   final hung = <HttpRequest>[];
   var farRequests = 0;
-  // The probe's first bytes are data: 1 MiB, then the rest of the file comes from the origin lane.
-  const headBytes = _mib;
+  // The probe's first bytes are data: 128 KiB, then the rest of the file comes from the origin lane.
+  const headBytes = RangeSupportProbe.defaultHeadBytes;
 
   SourceSpec spec() => SourceSpec(
     kind: SourceKind.httpUrl,
@@ -498,6 +498,118 @@ void main() {
         backend.windowMoves.any((m) => m.updateAhead && m.range.start == 93 * _mib),
         isTrue,
         reason: 'divergent seek read must re-anchor CacheGovernor ahead window to 93 MiB: ${backend.windowMoves}',
+      );
+    },
+  );
+
+  test(
+    'authoritative post-seek Range request supersedes in-flight speculative seekHint and cancels stale eviction',
+    () async {
+      const total = 431 * _mib;
+      const hintOffset = 28 * _mib;
+      const cueOffset = 21 * _mib;
+      final dir = await Directory.systemTemp.createTemp('governor-supersede-');
+      addTearDown(() => dir.delete(recursive: true));
+      final budget = CacheBudget(
+        dir: dir,
+        fs: FsNative(),
+        logger: MemoryLogger(),
+        state: null,
+        openNames: () => {},
+        openKeys: () => {},
+      )..limit = 32 * _mib;
+
+      // 1) CacheGovernor aborts an in-flight speculative eviction/limitAhead when
+      // an authoritative seek re-anchors the head mid-evaluation.
+      final evalPaused = Completer<void>();
+      final releaseEval = Completer<void>();
+      final evictedAt = <List<ByteRange>>[];
+      final limitHeads = <int>[];
+      var usedCalls = 0;
+      final governor = CacheGovernor(
+        budget: budget,
+        totalBytes: () => total,
+        available: () => RangeSet.empty().add(
+          const ByteRange(cueOffset, cueOffset + 8 * _mib - 1),
+        ),
+        evictBatchBytes: _mib,
+        enforceAllocatedCeiling: true,
+        measuredUsed: () async {
+          if (++usedCalls == 1) {
+            evalPaused.complete();
+            await releaseEval.future;
+          }
+          return 30 * _mib;
+        },
+        evict: (ranges) async => evictedAt.add(ranges),
+        limitAhead: (head, _) async => limitHeads.add(head),
+        logger: MemoryLogger(),
+      );
+      addTearDown(governor.dispose);
+
+      // Start speculative seek evaluation for 28 MiB; wait until it suspends.
+      final specSeek = governor.seekTo(hintOffset);
+      await evalPaused.future.timeout(const Duration(seconds: 2));
+
+      // Authoritative mpv Range request arrives at 21 MiB before speculative eval finishes.
+      final authSeek = governor.seekTo(cueOffset, authoritative: true);
+      releaseEval.complete();
+      await Future.wait([specSeek, authSeek]);
+
+      expect(
+        limitHeads,
+        isNot(contains(hintOffset)),
+        reason: 'superseded speculative head must never call limitAhead: $limitHeads',
+      );
+      expect(limitHeads.last, cueOffset);
+      expect(
+        evictedAt.expand((r) => r).any((r) => r.start <= cueOffset && r.endInclusive >= cueOffset),
+        isFalse,
+        reason: 'active authoritative cue offset must never be evicted: $evictedAt',
+      );
+
+      // 2) HttpSparseSource bumps _seekGeneration when authoritative waitFor arrives
+      // before an in-flight speculative seekHint calls changeWindow(hintOffset).
+      final file = File('${cache.path}/supersede.partial');
+      await file.writeAsBytes(Uint8List(1024));
+      final backend = _SteppingThroughBackend();
+      final source = HttpSparseSource(
+        file: file,
+        totalBytes: total,
+        backend: backend,
+        jobId: 'job-supersede',
+        readThroughDelay: const Duration(seconds: 10),
+        criticalPressure: () => true,
+      );
+      addTearDown(source.dispose);
+      source.enableCacheLimit(
+        budget: budget,
+        fs: FsNative(),
+        logger: MemoryLogger(),
+      );
+
+      // Kick off speculative seekHint(28 MiB) without awaiting it, then immediately
+      // issue authoritative waitFor(21 MiB).
+      final hintFuture = source.seekHint(hintOffset);
+      final waitFuture = source.waitFor(
+        const ByteRange(cueOffset, cueOffset + 65535),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      backend.completeRange(const ByteRange(cueOffset, cueOffset + 65535));
+      source.updateAvailability(backend.available);
+      await Future.wait([hintFuture, waitFuture]).timeout(
+        const Duration(seconds: 2),
+      );
+
+      expect(
+        backend.windowMoves.any((m) => !m.updateAhead && m.range.start == hintOffset),
+        isFalse,
+        reason: 'superseded speculative seekHint must not issue changeWindow(hintOffset): ${backend.windowMoves}',
+      );
+      expect(
+        backend.windowMoves.any((m) => !m.updateAhead && m.range.start == cueOffset),
+        isTrue,
+        reason: 'authoritative cue offset must steer window: ${backend.windowMoves}',
       );
     },
   );

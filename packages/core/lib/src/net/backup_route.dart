@@ -15,6 +15,7 @@ Uri get backupProxy => _proxyOverride ?? builtInBackupProxy;
 set backupProxyOverride(Uri? value) => _proxyOverride = value;
 
 const Duration directHeaderDeadline = Duration(seconds: 3);
+const Duration idempotentPostDirectDeadline = Duration(seconds: 4);
 const Duration _routeTimeout = Duration(seconds: 30);
 
 /// Wait for response headers of an idempotent request (GET/HEAD); a dead
@@ -83,6 +84,7 @@ class BackupRouter {
   BackupRouter({
     Uri? proxy,
     this.deadline = directHeaderDeadline,
+    Duration? idempotentPostDeadline,
     this.routeTimeout = _routeTimeout,
     this.idempotentTimeout = idempotentHeaderTimeout,
     Uri? Function(Uri target)? proxyUriOf,
@@ -91,6 +93,11 @@ class BackupRouter {
     this.retryFailedAfter = const Duration(minutes: 10),
     DateTime Function()? now,
   }) : _proxy = proxy,
+       idempotentPostDeadline =
+           idempotentPostDeadline ??
+           (deadline == directHeaderDeadline
+               ? idempotentPostDirectDeadline
+               : deadline),
        _proxyUriOf = proxyUriOf,
        table = table ?? RouteTable(),
        _now = now ?? DateTime.now {
@@ -109,6 +116,10 @@ class BackupRouter {
   final Uri? _proxy;
   Uri get proxy => _proxy ?? backupProxy;
   final Duration deadline;
+
+  /// Direct-route connect/header deadline for explicitly opted-in read-only
+  /// `POST` requests (`idempotent: true`) before failing over to proxy.
+  final Duration idempotentPostDeadline;
 
   /// Header wait for non-idempotent requests (POST).
   final Duration routeTimeout;
@@ -131,6 +142,7 @@ class BackupRouter {
     bool followRedirects = true,
     int maxRedirects = 5,
     RequestCancelToken? cancel,
+    bool idempotent = false,
   }) async {
     var current = uri;
     var currentMethod = method;
@@ -147,6 +159,7 @@ class BackupRouter {
         currentHeaders,
         currentBody,
         cancel: cancel,
+        idempotent: idempotent,
       );
       final location = response.headers.value(HttpHeaders.locationHeader);
       if (!followRedirects ||
@@ -188,6 +201,7 @@ class BackupRouter {
     Map<String, String> headers,
     List<int>? body, {
     RequestCancelToken? cancel,
+    bool idempotent = false,
   }) async {
     if (cancel?.isCancelled == true) {
       throw const RequestCancelledException();
@@ -196,9 +210,8 @@ class BackupRouter {
     final viaDirectProxy = _proxyUriOf == null
         ? proxyUriFor(uri, proxy: directBackupProxy)
         : null;
-    final limit = method == 'GET' || method == 'HEAD'
-        ? idempotentTimeout
-        : routeTimeout;
+    final canFailover = method == 'GET' || method == 'HEAD' || idempotent;
+    final limit = canFailover ? idempotentTimeout : routeTimeout;
     if (isMediaRequest(uri, headers) || viaProxy == null) {
       return (
         response: await _open(
@@ -218,7 +231,10 @@ class BackupRouter {
     final retry =
         order.first == 'direct' &&
         table.stateOf(key, 'direct').result != RouteResult.working;
-    if (method == 'GET' || method == 'HEAD') {
+    if (canFailover) {
+      final directLimit = method == 'GET' || method == 'HEAD'
+          ? deadline
+          : idempotentPostDeadline;
       Object? last;
       for (var i = 0; i < order.length; i++) {
         if (cancel?.isCancelled == true) {
@@ -230,6 +246,8 @@ class BackupRouter {
             : route == 'directProxy'
             ? viaDirectProxy!
             : viaProxy;
+        final attemptCancel = RequestCancelToken();
+        final unlink = cancel?.onCancel(attemptCancel.cancel);
         try {
           final response = await _open(
             client,
@@ -237,20 +255,27 @@ class BackupRouter {
             target,
             headers,
             body,
-            route == 'direct' && i < order.length - 1 ? deadline : limit,
-            cancel: cancel,
+            route == 'direct' && i < order.length - 1 ? directLimit : limit,
+            cancel: attemptCancel,
           );
           table.confirm(key, route);
           return (response: response, sentTo: target);
         } on RequestCancelledException {
+          if (cancel?.isCancelled == true) rethrow;
           rethrow;
         } on Object catch (error) {
+          attemptCancel.cancel();
           if (cancel?.isCancelled == true) {
             throw const RequestCancelledException();
           }
           if (!_isNetwork(error)) rethrow;
           _failed(key, route);
+          if (idempotent && route == 'direct') {
+            table.demoteOnIdempotentFailure(key, route);
+          }
           last = error;
+        } finally {
+          unlink?.call();
         }
       }
       throw last!;

@@ -10,6 +10,7 @@ class UiProviderOption {
     required this.id,
     required this.name,
     required this.state,
+    this.subtitle,
     this.message,
     this.progress,
     this.needsLogin = false,
@@ -18,6 +19,9 @@ class UiProviderOption {
 
   final String id;
   final String name;
+
+  /// Optional compact secondary label (e.g. alternate/new brand name).
+  final String? subtitle;
   final UiProviderState state;
 
   /// Shown under the provider name — e.g. a failure reason or an
@@ -66,11 +70,19 @@ class UiStreamListFailed extends UiStreamList {
 enum StreamHealth { checking, works, dead }
 
 class UiStreamListReady extends UiStreamList {
-  const UiStreamListReady(this.streams, {this.health = const {}});
+  const UiStreamListReady(
+    this.streams, {
+    this.health = const {},
+    this.loadingMore = false,
+  });
 
   final List<SourceSpec> streams;
 
   /// Check result per stream, keyed by the stream's address (`spec.uri.toString()`).
   /// Empty for providers whose links are not checked.
   final Map<String, StreamHealth> health;
+
+  /// True while additional incremental batches for this provider are still
+  /// arriving in the background.
+  final bool loadingMore;
 }

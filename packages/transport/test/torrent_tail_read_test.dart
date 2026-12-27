@@ -15,6 +15,36 @@ import 'package:transport/transport.dart';
 /// must never report stalled/failed, and building a status must not trip the
 /// "failure iff failed/stalled" assertion.
 void main() {
+  test(
+    'F6d startup policy keeps leading pieces 0..2 strictly above tail until EOF is read',
+    () {
+      // Matches YTS 1080p 1.8 GB torrent shape (~1.92 MiB piece size, 1025 pieces).
+      const pieceLength = 1927168;
+      const fileLength = 1973302432;
+      final mapper = PieceMapper(
+        pieceLength: pieceLength,
+        fileOffsetInTorrent: 0,
+        fileLength: fileLength,
+      );
+      final ops = PieceScheduler.planContainerHeaders(
+        mapper: mapper,
+        available: RangeSet.empty(),
+        tailBytes: 2 * 1024 * 1024,
+      );
+      final head = ops.where((o) => o.piece <= 2).toList();
+      final tail = ops.where((o) => o.piece > 2).toList();
+      expect(head.map((o) => o.piece).toList(), [0, 1, 2]);
+      expect(head.every((o) => o.priority == 7), isTrue);
+      expect(head.map((o) => o.deadlineMs).toList(), [0, 50, 100]);
+      expect(tail, isNotEmpty);
+      expect(tail.every((o) => o.priority == 6), isTrue);
+      expect(
+        tail.every((o) => o.deadlineMs != null && o.deadlineMs! >= 1500),
+        isTrue,
+      );
+    },
+  );
+
   test('mpv-like head/tail/middle reads never report a stall', () async {
     final fixture = await startNativeFixture(<String>[
       'tool/libtorrent_magnet_fixture.py',

@@ -47,6 +47,7 @@ StreamDisplay parseStreamDisplay(
   SourceSpec spec, {
   required String providerName,
   String torrentName = 'Torrent',
+  bool fast = false,
 }) {
   final fileName = streamFileName(spec);
   final torrent =
@@ -104,20 +105,48 @@ StreamDisplay parseStreamDisplay(
       final hevc = _has(codecSource, r'x265|h[ ._-]*265|hevc');
       badges.add(hevc ? 'H.265' : 'H.264');
     }
-    if (_has(
-          structured,
-          r'(?:soft|hard)[ ._-]*subs?|subs?|subtitles?|cc|closed[ ._-]*captions?',
-        ) ||
-        _has(
-          specText,
-          r'(?:soft|hard)[ ._-]*subs?|subs?|subtitles?|cc|closed[ ._-]*captions?',
-        )) {
+    if (_has(structured, r'atmos') || _has(specText, r'atmos')) {
+      badges.add('Atmos');
+    }
+    if (_hasAudioChannels(structured, r'7[ ._]1') ||
+        _hasAudioChannels(specText, r'7[ ._]1')) {
+      badges.add('7.1');
+    } else if (_hasAudioChannels(structured, r'5[ ._]1') ||
+        _hasAudioChannels(specText, r'5[ ._]1')) {
+      badges.add('5.1');
+    }
+    final isAudioOnly =
+        spec.quality == null &&
+        (_has(spec.label ?? '', r'dub[ ._-]*audio|audio[ ._-]*only') ||
+            fileName.toLowerCase().endsWith('.mka'));
+    if (isAudioOnly) {
+      badges.add('Audio');
+    }
+    if (_has(structured, _persianSub) || _has(specText, _persianSub)) {
+      badges.add('Persian Sub');
+    }
+    final isHardSub =
+        _has(structured, _hardSub) || _has(specText, _hardSub);
+    final isSoftSub =
+        _has(structured, _softSub) || _has(specText, _softSub);
+    if (isHardSub) badges.add('HardSub');
+    if (isSoftSub) badges.add('SoftSub');
+    if (_has(structured, _genericCc) || _has(specText, _genericCc)) {
       badges.add('CC');
     }
     // Persian-dubbed releases ("Farsi.Dubbed", "DUBLE", "Dub", "دوبله"); whole
     // tokens only, so "Dubai" is not a dub.
-    if (_has(structured, _dubbed) || _has(specText, _dubbed)) {
+    if (!isAudioOnly &&
+        (_has(structured, _dubbed) || _has(specText, _dubbed))) {
       badges.add('Dubbed');
+    }
+    // Only trust explicit structured provider labels for Original so a movie
+    // titled "The Original" does not gain a bogus badge.
+    if (!isAudioOnly && _has(spec.label ?? '', r'original')) {
+      badges.add('Original');
+    }
+    if (fast || metadata['Speed']?.trim().toLowerCase() == 'fast') {
+      badges.add('Fast');
     }
   }
   final name = metadata['Site'] != null && metadata['Site']!.isNotEmpty
@@ -184,9 +213,20 @@ String? _resolution(String text) {
 }
 
 const _dubbed = r'dubbed|dubbing|duble|dub|دوبله';
+const _hardSub = r'hard[ ._-]*sub(?:bed|s|title[ds]?)?|هارد[‌ ]?ساب';
+const _softSub =
+    r'soft[ ._-]*sub(?:bed|s|title[ds]?)?|سافت[‌ ]?ساب|زیرنویس[‌ ]?چسبیده';
+const _genericCc = r'subs?|subtitles?|cc|closed[ ._-]*captions?';
+const _persianSub =
+    r'(?:persian|farsi|fa)[ ._-]*(?:(?:soft|hard)[ ._-]*)?subs?(?:titles?)?|زیرنویس[ ._-]*فارسی';
 
 bool _has(String text, String pattern) => RegExp(
   '(^|[^a-z0-9])(?:$pattern)(?=[^a-z0-9]|\$)',
+  caseSensitive: false,
+).hasMatch(text);
+
+bool _hasAudioChannels(String text, String pattern) => RegExp(
+  '(^|[^0-9])(?:$pattern)(?=[^0-9]|\$)',
   caseSensitive: false,
 ).hasMatch(text);
 

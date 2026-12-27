@@ -92,6 +92,10 @@ class PlayerPrimaryTransport extends StatelessWidget {
               : AppStrings.of(context).common_play,
           diameter: playDiameter ?? diameter,
           iconSize: playGlyph ?? (playDiameter ?? diameter) * 0.5,
+          // Optical centering for the right-pointing play triangle inside a circle.
+          iconOffset: state.isPlaying
+              ? Offset.zero
+              : Offset((playDiameter ?? diameter) * 0.035, 0),
           onPress: state.isPlaying ? controller.pause : controller.play,
         ),
         SizedBox(width: gap),

@@ -320,7 +320,7 @@ class AppStringsFa extends AppStrings {
   String get sort_popularity => 'محبوبیت';
 
   @override
-  String get sort_rating => 'امتیاز TMDB';
+  String get sort_rating => 'امتیاز IMDb';
 
   @override
   String get sort_releaseDate => 'تاریخ انتشار';
@@ -524,6 +524,11 @@ class AppStringsFa extends AppStrings {
   @override
   String detail_resumeAt(String time) {
     return 'ادامهٔ پخش از $time';
+  }
+
+  @override
+  String episode_seasonEpisodeTag(String season, String episode) {
+    return 'فصل $season • قسمت $episode';
   }
 
   @override
@@ -1001,6 +1006,24 @@ class AppStringsFa extends AppStrings {
 
   @override
   String get settings_streaming_tls_label => 'گزینه‌های TLS';
+
+  @override
+  String get settings_downloads_retention_label => 'مدت نگهداری دانلودها';
+
+  @override
+  String get settings_downloads_retention_choice_3_days => '۳ روز';
+
+  @override
+  String get settings_downloads_retention_choice_7_days => '۷ روز';
+
+  @override
+  String get settings_downloads_retention_choice_14_days => '۱۴ روز';
+
+  @override
+  String get settings_downloads_retention_choice_30_days => '۳۰ روز';
+
+  @override
+  String get settings_downloads_retention_choice_Indefinite => 'نامحدود';
 
   @override
   String get settings_downloads_bandwidthLimit_label => 'محدودیت پهنای باند';
@@ -1659,6 +1682,9 @@ class AppStringsFa extends AppStrings {
 
   @override
   String get providers_signingIn => 'در حال ورود…';
+
+  @override
+  String get providers_loggingInPleaseWait => 'در حال ورود، لطفاً صبر کنید…';
 
   @override
   String get providers_newCode => 'کد جدید';
@@ -2903,6 +2929,10 @@ class AppStringsFa extends AppStrings {
       'گزینه‌های امنیتی برای اتصال‌های رمزگذاری‌شده.';
 
   @override
+  String get settings_desc_downloads_retention =>
+      'دانلودهای تکمیل‌شده قدیمی‌تر از این مدت را به‌صورت خودکار حذف می‌کند. برای نگهداری همیشگی گزینه «نامحدود» را انتخاب کنید.';
+
+  @override
   String get settings_desc_downloads_bandwidthLimit =>
       'بیشترین سرعتی که دانلودها می‌توانند بگیرند تا شبکه آزاد بماند.';
 
@@ -3079,6 +3109,40 @@ class AppStringsFa extends AppStrings {
   }
 
   @override
+  String downloads_downloadingDetail(
+    String percent,
+    String have,
+    String total,
+  ) {
+    return 'در حال دانلود $percent · $have از $total';
+  }
+
+  @override
+  String downloads_downloadingSpeed(
+    String percent,
+    String have,
+    String total,
+    String speed,
+  ) {
+    return 'در حال دانلود $percent · $have از $total · $speed';
+  }
+
+  @override
+  String get downloads_failed => 'دانلود ناموفق بود';
+
+  @override
+  String get downloads_noSpace =>
+      'فضای خالی حافظه برای دانلود این فایل کافی نیست.';
+
+  @override
+  String get downloads_lowDiskWarning =>
+      'فضای حافظه کم است. برای آزاد کردن فضا می‌توانید برخی از دانلودها را حذف کنید.';
+
+  @override
+  String get downloads_fileMissing =>
+      'این فایل دانلودشده دیگر روی حافظه موجود نیست و از فهرست دانلودها حذف شد.';
+
+  @override
   String get routes_title => 'مسیرهای شبکه';
 
   @override
@@ -3095,7 +3159,10 @@ class AppStringsFa extends AppStrings {
   String get routes_direct => 'مستقیم';
 
   @override
-  String get routes_proxy => 'از طریق پروکسی پشتیبان';
+  String get routes_proxy => 'پروکسی پشتیبان (کلودفلر)';
+
+  @override
+  String get routes_directProxy => 'پروکسی پشتیبان (مستقیم)';
 
   @override
   String get routes_untested => 'آزمایش نشده';
@@ -3149,4 +3216,233 @@ class AppStringsFa extends AppStrings {
   @override
   String get settings_tmdbCredit =>
       'این محصول از رابط برنامه‌نویسی TMDB استفاده می‌کند، اما توسط TMDB تأیید یا گواهی نشده است.';
+
+  @override
+  String get providers_healthHealthy => 'سالم';
+
+  @override
+  String get providers_healthViaProxy => 'از طریق پروکسی';
+
+  @override
+  String get providers_healthRateLimited => 'محدودیت نرخ (429)';
+
+  @override
+  String get providers_healthSignInNeeded => 'نیاز به ورود';
+
+  @override
+  String get providers_healthUnreachable => 'غیرقابل دسترس';
+
+  @override
+  String get providers_routeDirect => 'مستقیم';
+
+  @override
+  String get providers_routeProxy => 'پروکسی';
+
+  @override
+  String providers_latencyMs(String ms) {
+    return '$ms ms';
+  }
+
+  @override
+  String providers_cacheHits(String count) {
+    return 'بازخوانی از حافظه: $count';
+  }
+
+  @override
+  String get providers_captchaLoadFailed =>
+      'بارگذاری کد امنیتی ممکن نشد. دوباره تلاش کنید.';
+
+  @override
+  String get providers_captchaMissingFields =>
+      'نام کاربری، رمز عبور و کد امنیتی را وارد کنید.';
+
+  @override
+  String get providers_captchaSignInFailed =>
+      'ورود ناموفق بود. کد امنیتی را تازه کنید و دوباره تلاش کنید.';
+
+  @override
+  String get providers_usingBuiltInKey => 'استفاده از کلید پیش‌فرض';
+
+  @override
+  String get diagnostics_providers => 'منابع';
+
+  @override
+  String get filter_shorts => 'کوتاه';
+
+  @override
+  String get filter_upcoming => 'به‌زودی';
+
+  @override
+  String get filter_realityTalkDocs => 'واقعی / گفت‌وگو / مستند';
+
+  @override
+  String get detail_collection => 'مجموعه';
+
+  @override
+  String get detail_tags => 'برچسب‌ها';
+
+  @override
+  String get search_badgeShort => 'کوتاه';
+
+  @override
+  String get search_badgeSpecial => 'ویژه';
+
+  @override
+  String get search_badgeCompilation => 'مجموعه';
+
+  @override
+  String get search_people => 'افراد';
+
+  @override
+  String get settings_parental_title => 'کنترل والدین';
+
+  @override
+  String get settings_safety_hideAdult_label => 'مخفی کردن عناوین بزرگسالان';
+
+  @override
+  String get settings_desc_safety_hideAdult =>
+      'فیلم‌ها و سریال‌های بزرگسالان را در جستجو و مرور مخفی نگه می‌دارد.';
+
+  @override
+  String get settings_safety_hideSoftcore_label =>
+      'مخفی کردن عناوین نامناسب خانوادگی';
+
+  @override
+  String get settings_desc_safety_hideSoftcore =>
+      'عناوین غیرخانوادگی را در جستجو و مرور مخفی نگه می‌دارد.';
+
+  @override
+  String get settings_safety_pinHash_label => 'قفل پین والدین';
+
+  @override
+  String get settings_desc_safety_pinHash =>
+      'پیش از غیرفعال کردن فیلترهای ایمنی خانواده پین ۴ رقمی می‌خواهد.';
+
+  @override
+  String get settings_parental_setPin => 'تنظیم پین ۴ رقمی';
+
+  @override
+  String get settings_parental_changePin => 'تغییر یا حذف پین';
+
+  @override
+  String get settings_parental_removePin => 'حذف پین';
+
+  @override
+  String get settings_parental_pinEnterTitle => 'پین والدین را وارد کنید';
+
+  @override
+  String get settings_parental_pinNewTitle => 'یک پین ۴ رقمی انتخاب کنید';
+
+  @override
+  String get settings_parental_pinConfirmTitle => 'پین ۴ رقمی را تأیید کنید';
+
+  @override
+  String get settings_parental_pinWrong => 'پین نادرست است. دوباره تلاش کنید.';
+
+  @override
+  String get settings_parental_pinMismatch =>
+      'پین‌ها یکسان نیستند. دوباره تلاش کنید.';
+
+  @override
+  String get settings_parental_pinActive => 'پین فعال است';
+
+  @override
+  String get settings_parental_pinOff => 'خاموش';
+
+  @override
+  String get player_subtitleSyncDelay => 'همگام‌سازی زیرنویس';
+
+  @override
+  String get player_audioSyncDelay => 'همگام‌سازی صدا';
+
+  @override
+  String player_syncOffsetSeconds(String value) {
+    return '$value ثانیه';
+  }
+
+  @override
+  String get player_decodeStallWarning =>
+      'کدگشایی سخت‌افزاری برای این پخش 4K60 دچار مشکل شده است. یک منبع با وضوح پایین‌تر را امتحان کنید.';
+
+  @override
+  String get play_badgePersianSub => 'زیرنویس فارسی';
+
+  @override
+  String get play_badgeHardSub => 'هاردساب';
+
+  @override
+  String get play_badgeSoftSub => 'سافت‌ساب';
+
+  @override
+  String get play_badgeOriginal => 'زبان اصلی';
+
+  @override
+  String get play_badgeAudio => 'صوت دوبله';
+
+  @override
+  String get play_badgeFast => 'سریع';
+
+  @override
+  String get menu_markWatched => 'علامت به‌عنوان دیده‌شده';
+
+  @override
+  String get menu_markUnwatched => 'علامت به‌عنوان دیده‌نشده';
+
+  @override
+  String get detail_markSeasonWatched => 'علامت فصل به‌عنوان دیده‌شده';
+
+  @override
+  String get player_episodes => 'قسمت‌ها';
+
+  @override
+  String player_upNextIn(int seconds) {
+    return 'بعدی در $seconds ثانیه';
+  }
+
+  @override
+  String get settings_subtitlePreviewSample =>
+      'یک نمونه متن زیرنویس برای بررسی فونت و اندازه است.';
+
+  @override
+  String get failure_transportHttpExpired =>
+      'این پیوند منقضی شده یا دسترسی رد شده است. منبع دیگری را امتحان کنید.';
+
+  @override
+  String get failure_transportHttpConnectionLost =>
+      'اتصال هنگام پخش قطع شد. اینترنت خود را بررسی کنید و دوباره تلاش کنید.';
+
+  @override
+  String get filter_filters => 'فیلترها';
+
+  @override
+  String filter_filtersCount(int count) {
+    return 'فیلترها ($count)';
+  }
+
+  @override
+  String get filter_apply => 'اعمال';
+
+  @override
+  String get filter_clearAll => 'پاک کردن همه';
+
+  @override
+  String get filter_minImdb => 'حداقل امتیاز IMDb';
+
+  @override
+  String get filter_anyRating => 'همه';
+
+  @override
+  String get filter_decade => 'دهه';
+
+  @override
+  String get filter_decadeClassic => 'کلاسیک';
+
+  @override
+  String get filter_genres => 'ژانرها';
+
+  @override
+  String get filter_content => 'محتوا';
+
+  @override
+  String get state_switchSource => 'تغییر منبع';
 }

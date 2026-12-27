@@ -60,7 +60,53 @@ void main() {
     await Future.wait([cache.write('a', 'one'), cache.write('a', 'two')]);
     expect(['one', 'two'], contains((await cache.read('a'))!.json));
     expect(files().length, 1);
-    expect(dir.listSync().length, 1); // no temp left behind
+    expect(
+      dir.listSync().where((e) => e.path.endsWith('.tmp')),
+      isEmpty,
+    ); // no temp left behind
+    expect(File('${dir.path}/index.json').existsSync(), isTrue);
+  });
+
+  test('preloadKeys hydrates requested keys in one batch and skips misses', () async {
+    final writer = make(1 << 20);
+    await writer.write('home:trending', {'items': [1, 2, 3]});
+    await writer.write('home:popular', {'items': [4, 5]});
+    await writer.write('other:key', {'ignored': true});
+
+    final reader = make(1 << 20);
+    final preloaded = await reader.preloadKeys([
+      'home:trending',
+      'home:popular',
+      'home:missing',
+    ]);
+    expect(preloaded.keys, unorderedEquals(['home:trending', 'home:popular']));
+    expect(preloaded['home:trending']!.json, {'items': [1, 2, 3]});
+    expect(preloaded['home:popular']!.json, {'items': [4, 5]});
+    expect(
+      DateTime.now().difference(preloaded['home:trending']!.savedAt).inSeconds,
+      lessThan(5),
+    );
+  });
+
+  test('corrupt index.json manifest recovers automatically by rebuilding', () async {
+    final writer = make(1 << 20);
+    await writer.write('home:trending', {'ok': 1});
+    await writer.write('home:popular', {'ok': 2});
+
+    final indexFile = File('${dir.path}/index.json');
+    indexFile.writeAsStringSync('{not valid json!!!');
+
+    final reader = make(1 << 20);
+    final preloaded = await reader.preloadKeys(['home:trending', 'home:popular']);
+    expect(preloaded.keys, unorderedEquals(['home:trending', 'home:popular']));
+    expect(preloaded['home:trending']!.json, {'ok': 1});
+    expect(preloaded['home:popular']!.json, {'ok': 2});
+    expect(log.records.where((r) => r.level == LogLevel.warn), isNotEmpty);
+
+    // Rebuilt manifest is valid on subsequent cold reader.
+    final reader2 = make(1 << 20);
+    final preloaded2 = await reader2.preloadKeys(['home:trending']);
+    expect(preloaded2['home:trending']!.json, {'ok': 1});
   });
 
   test('bytes counts the files; clear deletes them all and reports the size', () async {

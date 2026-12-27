@@ -836,4 +836,67 @@ void main() {
       router.dispose();
     });
   });
+
+  group('S53: Unified 350 ms skip-tap coalescing with instant preview', () {
+    testWidgets(
+      '5 rapid +10s taps within 300 ms render +50s preview immediately and fire 1 controller.seek',
+      (tester) async {
+        final fake = _FakeController()
+          ..currentState = PlaybackState.initial().copyWith(
+            position: const Duration(minutes: 1),
+            duration: const Duration(minutes: 20),
+          );
+        final seek = SeekController(controller: fake);
+        addTearDown(seek.dispose);
+
+        for (var i = 1; i <= 5; i++) {
+          final target = seek.queueSkipTap(const Duration(seconds: 10));
+          expect(target, const Duration(minutes: 1) + Duration(seconds: i * 10));
+          expect(seek.previewTarget.value, target);
+          expect(seek.pendingSkipSeconds, i * 10);
+          expect(fake.seeks, isEmpty);
+          await tester.pump(const Duration(milliseconds: 60));
+        }
+        // Total elapsed after 5 taps at 60 ms intervals: 300 ms since tap 1, 60 ms since tap 5.
+        expect(fake.seeks, isEmpty);
+        expect(
+          seek.previewTarget.value,
+          const Duration(minutes: 1, seconds: 50),
+        );
+
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(fake.seeks, [const Duration(minutes: 1, seconds: 50)]);
+        expect(seek.previewTarget.value, isNull);
+        expect(seek.pendingSkipSeconds, 0);
+      },
+    );
+
+    testWidgets('skip taps clamp cleanly to [0, duration] and chapterJump cancels pending skip', (
+      tester,
+    ) async {
+      final fake = _FakeController()
+        ..currentState = PlaybackState.initial().copyWith(
+          position: const Duration(seconds: 15),
+          duration: const Duration(minutes: 5),
+          chapters: const [
+            Chapter(start: Duration.zero, title: 'Intro'),
+            Chapter(start: Duration(minutes: 2), title: 'Main'),
+          ],
+        );
+      final seek = SeekController(controller: fake);
+      addTearDown(seek.dispose);
+
+      expect(seek.queueSkipTap(const Duration(seconds: -10)), const Duration(seconds: 5));
+      expect(seek.queueSkipTap(const Duration(seconds: -10)), Duration.zero);
+      await tester.pump(const Duration(milliseconds: 360));
+      expect(fake.seeks, [Duration.zero]);
+
+      seek.queueSkipTap(const Duration(seconds: 10));
+      expect(seek.previewTarget.value, const Duration(seconds: 10));
+      await seek.chapterJump(forward: true);
+      expect(seek.previewTarget.value, isNull);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(fake.seeks, [Duration.zero, const Duration(minutes: 2)]);
+    });
+  });
 }

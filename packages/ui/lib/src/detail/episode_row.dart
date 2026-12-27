@@ -8,6 +8,7 @@ import 'package:phosphor_flutter/phosphor_flutter.dart';
 import '../browse/poster_card.dart' show ProgressBar;
 import '../components/app_icon_button.dart';
 import '../components/artwork.dart';
+import '../components/routed_network_image.dart';
 import '../components/tinted_surface.dart';
 import '../focus/focusable_action.dart';
 import '../l10n/app_text.dart';
@@ -27,6 +28,7 @@ class EpisodeRow extends StatefulWidget {
     required this.episode,
     required this.onPlay,
     this.onShowDetails,
+    this.onToggleWatched,
     this.onFocused,
     super.key,
   });
@@ -38,9 +40,21 @@ class EpisodeRow extends StatefulWidget {
     FormFactor.tv => 220,
   };
 
+  /// Subtle dimming applied to watched episode artwork and text.
+  static const double watchedOpacity = 0.62;
+
+  /// Partial desaturation (~55% toward greyscale) for watched thumbnails.
+  static const ColorFilter _watchedFilter = ColorFilter.matrix(<double>[
+    0.566, 0.393, 0.041, 0, 0,
+    0.116, 0.843, 0.041, 0, 0,
+    0.116, 0.393, 0.491, 0, 0,
+    0, 0, 0, 1, 0,
+  ]);
+
   final SeriesEpisode episode;
   final VoidCallback onPlay;
   final VoidCallback? onShowDetails;
+  final VoidCallback? onToggleWatched;
 
   /// Called when the row (or its info button) takes focus.
   final VoidCallback? onFocused;
@@ -65,6 +79,38 @@ class _EpisodeRowState extends State<EpisodeRow> {
     final thumbHeight = thumbWidth * 9 / 16;
     final progress = episode.progress;
     final playIcon = formFactor == FormFactor.desktop && (_hovered || _focused);
+    final Widget thumbContent = episode.still == null
+        ? ColoredBox(
+            color: tokens.colors.tintFill,
+            child: Center(
+              child: AppText(
+                formatCount(context, episode.episode),
+                opticalCenter: true,
+                style: styles.title.copyWith(
+                  color: tokens.colors.textTertiary,
+                  fontFeatures: const <FontFeature>[
+                    FontFeature.tabularFigures(),
+                  ],
+                ),
+              ),
+            ),
+          )
+        : ArtworkView(
+            requestId: episode.still.toString(),
+            provider: ArtworkResolverScope.of(context)(
+              episode.still.toString(),
+            ),
+            aspect: thumbWidth / thumbHeight,
+            decodeWidthPx: RoutedNetworkImage.decodeDimension(
+              thumbWidth,
+              MediaQuery.devicePixelRatioOf(context),
+            ),
+            decodeHeightPx: RoutedNetworkImage.decodeDimension(
+              thumbHeight,
+              MediaQuery.devicePixelRatioOf(context),
+            ),
+            fallbackKind: MediaKind.episode,
+          );
     return MouseRegion(
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
@@ -91,72 +137,122 @@ class _EpisodeRowState extends State<EpisodeRow> {
                   key: const ValueKey<String>('episode-thumb'),
                   width: thumbWidth,
                   height: thumbHeight,
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(RivuletRadius.medium),
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: <Widget>[
-                        if (episode.still == null)
-                          ColoredBox(
-                            color: tokens.colors.tintFill,
-                            child: Center(
-                              child: AppText(
-                                formatCount(context, episode.episode),
-                                style: styles.title.copyWith(
-                                  color: tokens.colors.textTertiary,
+                  child: DecoratedBox(
+                    position: DecorationPosition.foreground,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(RivuletRadius.medium),
+                      border: Border.all(color: tokens.colors.artworkOutline),
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(RivuletRadius.medium),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: <Widget>[
+                          if (episode.watched)
+                            Opacity(
+                              key: ValueKey<String>(
+                                'episode-thumb-dim-${episode.season}-${episode.episode}',
+                              ),
+                              opacity: EpisodeRow.watchedOpacity,
+                              child: ColorFiltered(
+                                colorFilter: EpisodeRow._watchedFilter,
+                                child: thumbContent,
+                              ),
+                            )
+                          else
+                            thumbContent,
+                          if (episode.watched)
+                            Align(
+                              alignment: AlignmentDirectional.bottomStart,
+                              child: Padding(
+                                padding: const EdgeInsets.all(
+                                  RivuletSpacing.s8,
+                                ),
+                                child: Semantics(
+                                  label: AppStrings.of(context).common_watched,
+                                  excludeSemantics: true,
+                                  child: TintedSurface.overMedia(
+                                    key: ValueKey<String>(
+                                      'episode-watched-${episode.season}-${episode.episode}',
+                                    ),
+                                    radius: RivuletRadius.full,
+                                    padding: const EdgeInsets.all(
+                                      RivuletSpacing.s4,
+                                    ),
+                                    child: Icon(
+                                      PhosphorIconsFill.checkCircle,
+                                      size: 16,
+                                      color: tokens.colors.accent,
+                                    ),
+                                  ),
                                 ),
                               ),
-                            ),
-                          )
-                        else
-                          ArtworkView(
-                            requestId: episode.still.toString(),
-                            provider: ArtworkResolverScope.of(context)(
-                              episode.still.toString(),
-                            ),
-                            aspect: thumbWidth / thumbHeight,
-                            fallbackKind: MediaKind.episode,
-                          ),
-                        if (progress != null && progress > 0 && progress < 1)
-                          ProgressBar(fraction: progress),
-                      ],
+                            )
+                          else if (progress != null &&
+                              progress > 0 &&
+                              progress < 1)
+                            ProgressBar(fraction: progress),
+                        ],
+                      ),
                     ),
                   ),
                 ),
                 const SizedBox(width: RivuletSpacing.s12),
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      AppText(
-                        AppStrings.of(context).episode_title(
-                          formatCount(context, episode.episode),
-                          _nameOf(episode.title),
+                  child: Opacity(
+                    key: ValueKey<String>(
+                      'episode-text-${episode.season}-${episode.episode}',
+                    ),
+                    opacity: episode.watched ? EpisodeRow.watchedOpacity : 1.0,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Wrap(
+                          spacing: RivuletSpacing.s8,
+                          runSpacing: RivuletSpacing.s4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: <Widget>[
+                            _EpisodePill(
+                              key: ValueKey<String>(
+                                'episode-tag-${episode.season}-${episode.episode}',
+                              ),
+                              label: AppStrings.of(context)
+                                  .episode_seasonEpisodeTag(
+                                    formatCount(context, episode.season),
+                                    formatCount(context, episode.episode),
+                                  ),
+                            ),
+                            _EpisodePill(
+                              label: AppStrings.of(context).episode_minutes(
+                                formatCount(context, episode.duration.inMinutes),
+                              ),
+                              muted: true,
+                            ),
+                          ],
                         ),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: styles.label,
-                      ),
-                      AppText(
-                        AppStrings.of(context).episode_minutes(
-                          formatCount(context, episode.duration.inMinutes),
-                        ),
-                        style: styles.caption.copyWith(
-                          color: tokens.colors.textSecondary,
-                        ),
-                      ),
-                      if (!phone && episode.description.isNotEmpty)
-                        AppText.content(
-                          episode.description,
-                          paragraph: true,
+                        const SizedBox(height: RivuletSpacing.s4),
+                        AppText(
+                          AppStrings.of(context).episode_title(
+                            formatCount(context, episode.episode),
+                            _nameOf(episode.title),
+                          ),
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
-                          style: styles.caption.copyWith(
-                            color: tokens.colors.textSecondary,
-                          ),
+                          style: styles.label,
                         ),
-                    ],
+                        if (episode.description.isNotEmpty)
+                          AppText.content(
+                            episode.description,
+                            paragraph: true,
+                            maxLines: phone ? 1 : 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: styles.caption.copyWith(
+                              color: tokens.colors.textSecondary,
+                            ),
+                          ),
+                      ],
+                    ),
                   ),
                 ),
                 if (formFactor == FormFactor.desktop)
@@ -172,6 +268,20 @@ class _EpisodeRowState extends State<EpisodeRow> {
                         color: tokens.colors.textPrimary,
                       ),
                     ),
+                  ),
+                if (widget.onToggleWatched != null)
+                  AppIconButton(
+                    key: ValueKey<String>(
+                      'episode-toggle-watched-${episode.season}-${episode.episode}',
+                    ),
+                    icon: episode.watched
+                        ? PhosphorIconsRegular.eyeSlash
+                        : PhosphorIconsRegular.eye,
+                    size: RivuletControlSize.s,
+                    semanticLabel: episode.watched
+                        ? AppStrings.of(context).menu_markUnwatched
+                        : AppStrings.of(context).menu_markWatched,
+                    onActivate: widget.onToggleWatched,
                   ),
                 if (widget.onShowDetails != null)
                   AppIconButton(
@@ -194,5 +304,44 @@ class _EpisodeRowState extends State<EpisodeRow> {
   static String _nameOf(String title) {
     final at = title.indexOf(' · ');
     return at < 0 ? title : title.substring(at + 3);
+  }
+}
+
+class _EpisodePill extends StatelessWidget {
+  const _EpisodePill({
+    required this.label,
+    this.muted = false,
+    super.key,
+  });
+
+  final String label;
+  final bool muted;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = RivuletTokens.of(context);
+    final colors = tokens.colors;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: colors.tintFill,
+        borderRadius: BorderRadius.circular(RivuletRadius.xs),
+        border: Border.all(color: colors.hairline),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(
+          horizontal: RivuletSpacing.s8,
+          vertical: RivuletSpacing.s4,
+        ),
+        child: AppText(
+          label,
+          opticalCenter: true,
+          style: tokens.typeStyles.caption.copyWith(
+            color: muted ? colors.textSecondary : colors.textPrimary,
+            fontWeight: muted ? FontWeight.w500 : FontWeight.w600,
+            fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+          ),
+        ),
+      ),
+    );
   }
 }

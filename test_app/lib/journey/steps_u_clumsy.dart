@@ -88,14 +88,30 @@ StepList stepsU() => [
     await c.waitFor(k('detail-play-action'), timeout: 10, record: false);
     await c.d.activateTwice(k('detail-play-action'));
     const providers = 'play-source-providers';
-    await c.waitFor(k(providers), timeout: 10, record: false);
-    c.check(c.d.count(k(providers)) == 1, 'expected one source list');
+    const streams = 'play-source-streams';
+    final (seen, _) = await c.waitAny(
+      [k(providers), k(streams)],
+      timeout: 10,
+      record: false,
+    );
+    final totalOpen = c.d.count(k(providers)) + c.d.count(k(streams));
+    c.check(totalOpen == 1, 'expected one source flow, saw $totalOpen');
+    var backs = 0;
+    if (seen.value == streams) {
+      // Narrow phone with a remembered provider opens directly on streams;
+      // the first Back returns to the provider list.
+      await c.d.back();
+      backs++;
+      await c.waitFor(k(providers), timeout: 5, record: false);
+      c.check(c.d.count(k(providers)) == 1, 'expected one source list after Back from streams');
+    }
     await c.d.back();
+    backs++;
     await c.waitGone(k(providers), timeout: 3);
     await c.waitAny(_detail, timeout: 10, record: false);
-    c.check(!c.d.exists(k(providers)), 'a second source list survived Back');
+    c.check(!c.d.exists(k(providers)) && !c.d.exists(k(streams)), 'a second source list survived Back');
     await c.goHome();
-    return 'one source list, one Back';
+    return backs == 1 ? 'one source list, one Back' : 'one source flow (remembered provider), closed cleanly';
   }),
   _s('U6', 'Back while sources are still loading', 'Play, then Back straight away',
       'back on the title page, no spinner left behind', (c) async {

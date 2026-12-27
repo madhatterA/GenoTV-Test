@@ -5,6 +5,7 @@ import 'dart:math';
 
 import 'package:contracts/contracts.dart';
 import 'package:core/core.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../http/http_options.dart';
 import '../http/origin_lane.dart';
@@ -134,7 +135,14 @@ class _Load {
 }
 
 class _Registration {
-  _Registration(this.headers, this.options, this.ram, this.release);
+  _Registration(
+    this.headers,
+    this.options,
+    this.ram,
+    this.release, {
+    required this.generation,
+  });
+  final int generation;
   final int? ram;
   final void Function()? release;
   late final String root;
@@ -142,6 +150,14 @@ class _Registration {
   int playlists = 0;
   int retained = 0;
   bool closing = false;
+  bool _released = false;
+  final Set<void Function()> activeAborts = <void Function()>{};
+
+  void releaseOnce() {
+    if (_released) return;
+    _released = true;
+    release?.call();
+  }
 
   // Keep the entire published playlist graph, including discontinuity tags,
   // keys and alternate renditions. Active responses hold their own entry.
@@ -163,7 +179,19 @@ class _Registration {
   void close() {
     closing = true;
     unawaited(samples.close());
-    if (active == 0) release?.call();
+    if (active == 0) releaseOnce();
+  }
+
+  /// Hard generational teardown: aborts every active loopback response and
+  /// releases the RAM lease immediately so generation `N + 1` starts clean.
+  void forceClose() {
+    closing = true;
+    unawaited(samples.close());
+    for (final abort in activeAborts.toList(growable: false)) {
+      abort();
+    }
+    activeAborts.clear();
+    releaseOnce();
   }
 
   final Map<String, String> headers;
@@ -188,13 +216,55 @@ class _Registration {
 /// kept-alive connection too. Responses are passed through whole at demand priority; nothing is stored
 /// (mpv keeps its own cache), playlists are re-fetched on every read (live playlists refresh).
 class HlsProxy {
-  HlsProxy._(this._server, this._logger);
+  HlsProxy._(this._server, this._logger, this._serverLogger)
+    : _port = _server.port,
+      _address = _server.address;
 
-  final HttpServer _server;
+  static final Set<HlsProxy> _instances = <HlsProxy>{};
+
+  /// Highest registration generation observed across all live [HlsProxy]
+  /// instances in this isolate.
+  static int get currentMaxGeneration {
+    var highest = 0;
+    for (final instance in _instances) {
+      if (instance._nextGeneration > highest) {
+        highest = instance._nextGeneration;
+      }
+    }
+    return highest;
+  }
+
+  /// Deterministically revokes all registrations belonging to generation
+  /// `<= generation` across all live [HlsProxy] instances.
+  static int revokeAllThrough(int generation) {
+    var revoked = 0;
+    for (final instance in _instances.toList(growable: false)) {
+      revoked += instance.revokeThrough(generation);
+    }
+    return revoked;
+  }
+
+  HttpServer _server;
+  int _port;
+  InternetAddress _address;
   final AppLogger? _logger;
+  final AppLogger? _serverLogger;
+  StreamSubscription<HttpRequest>? _subscription;
+  Future<void>? _rebindInFlight;
+  bool _listening = true;
   final Map<String, _Registration> _registrations = {};
   final Set<Future<void>> _inFlight = {};
   bool _closed = false;
+  int _nextGeneration = 0;
+  int _revokedGeneration = 0;
+
+  int get port => _port;
+  InternetAddress get address => _address;
+  int get currentGeneration => _nextGeneration;
+  int get revokedGeneration => _revokedGeneration;
+  int get activeRegistrationCount => _registrations.length;
+  int get activeSocketCount =>
+      _registrations.values.fold(0, (sum, reg) => sum + reg.active);
 
   /// WebVTT files are tiny and a film has about 1,200 per language: they use up to this many origin
   /// connections (lanes `subtitles0`..), taken in turn, so the app's 6 loader workers run side by side.
@@ -212,17 +282,122 @@ class HlsProxy {
   static const maxBufferedAnswer = 32 * 1024 * 1024;
   int _subtitleTurn = 0;
 
-  static Future<HlsProxy> start({AppLogger? logger}) async {
-    HttpServer server;
+  static Future<HttpServer> _bindLoopback() async {
     try {
-      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      return await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     } on SocketException {
-      server = await HttpServer.bind(InternetAddress.loopbackIPv6, 0);
+      return HttpServer.bind(InternetAddress.loopbackIPv6, 0);
     }
-    final proxy = HlsProxy._(server, logger?.scoped('transport.hls'));
-    server.listen(proxy._handle);
+  }
+
+  static Future<HlsProxy> start({AppLogger? logger}) async {
+    final server = await _bindLoopback();
+    final proxy = HlsProxy._(
+      server,
+      logger?.scoped('transport.hls'),
+      logger?.scoped('transport.server'),
+    );
+    _instances.add(proxy);
+    proxy._attach(server);
+    proxy._serverLogger?.info(
+      'transport.server bound',
+      data: <String, Object?>{
+        'kind': 'hls',
+        'previousPort': null,
+        'port': server.port,
+        'reason': 'initial',
+      },
+    );
     return proxy;
   }
+
+  void _attach(HttpServer server) {
+    _server = server;
+    _port = server.port;
+    _address = server.address;
+    _listening = true;
+    _subscription = server.listen(
+      _handle,
+      onError: (Object error, StackTrace stack) {
+        if (!identical(_server, server) || _closed) return;
+        _listening = false;
+        _serverLogger?.warn(
+          'transport.server socket error',
+          error: error,
+          stack: stack,
+        );
+      },
+      onDone: () {
+        if (!identical(_server, server) || _closed) return;
+        _listening = false;
+      },
+    );
+  }
+
+  /// Verifies the loopback listening socket still accepts connections and
+  /// transparently rebinds a fresh socket when OS suspension closed it.
+  Future<void> ensureListening({String reason = 'pre_open_rebind'}) {
+    if (_closed) throw StateError('HlsProxy is closed');
+    return _rebindInFlight ??= _ensureListening(reason).whenComplete(
+      () => _rebindInFlight = null,
+    );
+  }
+
+  Future<void> _ensureListening(String reason) async {
+    if (_closed) return;
+    if (_listening && await _probeSocket(_address, _port)) {
+      return;
+    }
+    final previousPort = _port;
+    final oldSub = _subscription;
+    final oldServer = _server;
+    _subscription = null;
+    try {
+      await oldSub?.cancel();
+    } on Object {
+      // Old subscription may already be closed.
+    }
+    try {
+      await oldServer.close(force: true);
+    } on Object {
+      // Old socket may already be reclaimed by OS.
+    }
+    if (_closed) return;
+    final fresh = await _bindLoopback();
+    if (_closed) {
+      await fresh.close(force: true);
+      return;
+    }
+    _attach(fresh);
+    _serverLogger?.info(
+      'transport.server rebound',
+      data: <String, Object?>{
+        'kind': 'hls',
+        'previousPort': previousPort,
+        'port': fresh.port,
+        'reason': reason,
+      },
+    );
+  }
+
+  static Future<bool> _probeSocket(InternetAddress address, int port) async {
+    try {
+      final socket = await Socket.connect(
+        address,
+        port,
+        timeout: const Duration(milliseconds: 500),
+      );
+      socket.destroy();
+      return true;
+    } on Object {
+      return false;
+    }
+  }
+
+  /// Test helper simulating OS suspension closing the listening socket without
+  /// calling [close].
+  @visibleForTesting
+  Future<void> closeSocketForTesting() => _server.close(force: true);
 
   static String _random() => base64UrlEncode(
     List<int>.generate(12, (_) => Random.secure().nextInt(256)),
@@ -234,8 +409,8 @@ class HlsProxy {
         : origin.pathSegments.last;
     return Uri(
       scheme: 'http',
-      host: _server.address.address,
-      port: _server.port,
+      host: _address.address,
+      port: _port,
       pathSegments: ['hls', id, token, name],
     );
   }
@@ -266,15 +441,51 @@ class HlsProxy {
   Uri register(SourceSpec spec, TransportOptions options, {
     int? ram,
     void Function()? release,
+    int? generation,
   }) {
     if (_closed) throw StateError('HlsProxy is closed');
     if (ram != null && ram < minimumRam) throw ArgumentError.value(ram, 'ram');
+    final int regGen;
+    if (generation == null) {
+      regGen = ++_nextGeneration;
+    } else {
+      if (generation <= _revokedGeneration) {
+        throw StateError(
+          'HLS registration generation $generation was revoked '
+          '(revokedThrough=$_revokedGeneration)',
+        );
+      }
+      if (generation > _nextGeneration) _nextGeneration = generation;
+      regGen = generation;
+    }
     final id = _random();
-    final reg = _Registration(originHeaders(spec, options), options, ram, release);
+    final reg = _Registration(
+      originHeaders(spec, options),
+      options,
+      ram,
+      release,
+      generation: regGen,
+    );
     final uri = _tokenFor(id, reg, spec.uri, playlist: true);
     reg.root = uri.pathSegments[2];
     _registrations[id] = reg;
     return uri;
+  }
+
+  /// Deterministically revokes all registrations belonging to generation
+  /// `<= generation`, aborting active loopback sockets and releasing their
+  /// RAM leases immediately.
+  int revokeThrough(int generation) {
+    if (generation > _revokedGeneration) _revokedGeneration = generation;
+    if (generation > _nextGeneration) _nextGeneration = generation;
+    final doomedIds = _registrations.entries
+        .where((e) => e.value.generation <= generation)
+        .map((e) => e.key)
+        .toList(growable: false);
+    for (final id in doomedIds) {
+      _registrations.remove(id)?.forceClose();
+    }
+    return doomedIds.length;
   }
 
   void unregister(Uri uri) {
@@ -333,7 +544,7 @@ class HlsProxy {
       await _relay(request, reg, entry, segments[1]);
     } finally {
       if (entry.playlist) reg.playlists--;
-      if (--reg.active == 0 && reg.closing) reg.release?.call();
+      if (--reg.active == 0 && reg.closing) reg.releaseOnce();
     }
   }
 
@@ -451,26 +662,73 @@ class HlsProxy {
       // this one while it waits for the next file's headers (ffmpeg opens the next segment before the current one
       // is read to the end), which would deadlock the two. The response buffers here; a gone client ends the copy.
       var gone = false;
+      final clientGone = Completer<void>();
+      void abortClient() {
+        gone = true;
+        if (!clientGone.isCompleted) clientGone.complete();
+        try {
+          unawaited(
+            response.detachSocket().then(
+              (socket) => socket.destroy(),
+              onError: (Object _) {},
+            ),
+          );
+        } on Object {
+          // Headers already sent or socket already closed.
+        }
+      }
+      reg.activeAborts.add(abortClient);
       // done completes (with or without an error) before close() only when the client hung up.
-      unawaited(response.done.then((_) => gone = true, onError: (Object _) => gone = true));
+      unawaited(
+        response.done.then(
+          (_) {
+            gone = true;
+            if (!clientGone.isCompleted) clientGone.complete();
+          },
+          onError: (Object _) {
+            gone = true;
+            if (!clientGone.isCompleted) clientGone.complete();
+          },
+        ),
+      );
       final cap = reg.ram == null
           ? maxBufferedAnswer
           : (reg.ram! - _metadataLimit - _rewriteBudget) ~/ _streams;
       var pending = 0;
-      await for (final chunk in body) {
-        if (gone) throw const SocketException('client gone');
-        load.loaded += chunk.length;
-        for (var start = 0; start < chunk.length;) {
-          final end = min(chunk.length, start + cap - pending);
-          response.add(start == 0 && end == chunk.length ? chunk : chunk.sublist(start, end));
-          pending += end - start;
-          start = end;
-          if (pending == cap) {
-            await response.flush();
-            if (gone) throw const SocketException('client gone');
-            pending = 0;
+      final iterator = StreamIterator<List<int>>(body);
+      try {
+        while (true) {
+          final next = iterator.moveNext();
+          final hasNext = await Future.any<bool>([
+            next,
+            clientGone.future.then((_) {
+              unawaited(next.catchError((Object _) => false));
+              return false;
+            }),
+          ]);
+          if (gone) throw const SocketException('client gone');
+          if (!hasNext) break;
+          final chunk = iterator.current;
+          load.loaded += chunk.length;
+          for (var start = 0; start < chunk.length;) {
+            final end = min(chunk.length, start + cap - pending);
+            response.add(
+              start == 0 && end == chunk.length
+                  ? chunk
+                  : chunk.sublist(start, end),
+            );
+            pending += end - start;
+            start = end;
+            if (pending == cap) {
+              await response.flush();
+              if (gone) throw const SocketException('client gone');
+              pending = 0;
+            }
           }
         }
+      } finally {
+        reg.activeAborts.remove(abortClient);
+        unawaited(iterator.cancel().catchError((Object _) {}));
       }
       await response.close();
       // Init sections and keys say nothing about the link.
@@ -501,10 +759,14 @@ class HlsProxy {
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
+    _listening = false;
+    _instances.remove(this);
     for (final reg in _registrations.values) {
       reg.close();
     }
     _registrations.clear();
+    await _subscription?.cancel();
+    _subscription = null;
     await _server.close(force: true);
     await Future.wait(_inFlight.toList());
   }

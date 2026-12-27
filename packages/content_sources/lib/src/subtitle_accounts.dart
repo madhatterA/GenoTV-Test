@@ -57,6 +57,21 @@ class SubtitleAccounts {
     }
   }
 
+  /// Synchronous check for whether a saved session file currently exists.
+  bool hasSessionSync(String id) => _file(id).existsSync();
+
+  /// Synchronous check for whether a saved session file contains a non-empty token.
+  bool hasValidSessionSync(String id) => hasSessionTokenSync(_file(id), 'token');
+
+  /// Active (logged-in) subtitle service targets for Settings → Advanced →
+  /// Network routes.
+  Map<String, Set<String>> activeRouteTargetsSync() => {
+    if (consumerKey.isNotEmpty && hasSessionSync(openSubtitles))
+      openSubtitles: {openSubtitlesRoot.authority},
+    if (hasSessionSync(subdl)) subdl: {subdlRoot.authority},
+    if (hasSessionSync(subsource)) subsource: {subsourceRoot.authority},
+  };
+
   /// The saved key or JWT; throws authRequired when not signed in.
   Future<String> token(String id) => readSessionToken(_file(id), 'token');
 
@@ -131,7 +146,7 @@ class SubtitleAccounts {
     });
 
     return [
-      if (consumerKey.isNotEmpty)
+      if (consumerKey.isNotEmpty && await signedIn(openSubtitles))
         ...hostChecks(
           openSubtitlesRoot.replace(
             path: '${openSubtitlesRoot.path}/subtitles',

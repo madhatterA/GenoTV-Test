@@ -144,8 +144,8 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(calls.map((c) => c.$2), contains(2));
-    // Chips: 0 year, 1 country, 2 genre Action, 3 sort.
-    await tester.tap(find.byKey(const ValueKey('filter-chip-2')));
+    // Chips: filter-panel-trigger (Filters), filter-chip-0 (Action), filter-chip-1 (sort).
+    await tester.tap(find.byKey(const ValueKey('filter-chip-0')));
     await tester.pumpAndSettle();
     expect(calls.last.$1.genreIds, [28]);
     expect(calls.last.$1.base, TitleBase.search);

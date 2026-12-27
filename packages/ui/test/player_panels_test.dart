@@ -8,6 +8,7 @@ import 'package:ui/src/l10n_gen/app_strings_en.dart';
 import 'dart:async';
 
 import 'package:contracts/contracts.dart' hide PlatformCapabilities;
+import 'package:contracts/fakes.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -1078,5 +1079,106 @@ void main() {
       await tester.pump();
       expect(scrollable.position.pixels, 0);
     });
+
+    testWidgets('UpNextPanel renders season selector chips and switches season', (
+      tester,
+    ) async {
+      int? selectedSeason;
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: AppStrings.localizationsDelegates,
+          supportedLocales: AppStrings.supportedLocales,
+          theme: AppTheme.dark(tv: false),
+          home: Scaffold(
+            body: SizedBox(
+              width: 380,
+              height: 500,
+              child: UpNextPanel(
+                seasons: const <UpNextSeason>[
+                  UpNextSeason(number: 1, label: 'Season 1'),
+                  UpNextSeason(number: 2, label: 'Season 2'),
+                ],
+                selectedSeason: 1,
+                onSeasonSelected: (s) => selectedSeason = s,
+                items: const <UpNextItem>[
+                  UpNextItem(
+                    id: 's1e1',
+                    title: 'Pilot',
+                    state: UpNextState.nowPlaying,
+                  ),
+                ],
+                onSelected: (_) {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey<String>('up-next-seasons')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const ValueKey<String>('up-next-season-2')));
+      await tester.pump();
+      expect(selectedSeason, 2);
+    });
+
+    testWidgets(
+      'PlayerScreen opens Episodes drawer inside PlayerPanelHost and returns focus on Escape',
+      (tester) async {
+        await setLogicalSize(tester, const Size(1280, 720));
+        final controller = FakePlaybackController()
+          ..setDuration(const Duration(minutes: 45));
+        addTearDown(controller.dispose);
+        UpNextItem? picked;
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: AppStrings.localizationsDelegates,
+            supportedLocales: AppStrings.supportedLocales,
+            theme: AppTheme.dark(tv: false),
+            home: PlayerScreen(
+              controller: controller,
+              videoSurface: const FakeVideoSurface(),
+              setSystemUiMode: (_) async {},
+              formFactor: FormFactor.tv,
+              upNextSeasons: const <UpNextSeason>[
+                UpNextSeason(number: 1, label: 'Season 1'),
+              ],
+              selectedUpNextSeason: 1,
+              upNextItems: const <UpNextItem>[
+                UpNextItem(
+                  id: 's1e1',
+                  title: 'Pilot',
+                  state: UpNextState.nowPlaying,
+                ),
+                UpNextItem(
+                  id: 's1e2',
+                  title: 'Episode 2',
+                  state: UpNextState.upNext,
+                ),
+              ],
+              onSelectUpNextItem: (item) => picked = item,
+            ),
+          ),
+        );
+        await tester.pump();
+        final opener = find.byKey(const ValueKey<String>('rail-action-upNext'));
+        await tester.tap(opener);
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey<String>('up-next-list')), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('up-next-seasons')),
+          findsOneWidget,
+        );
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey<String>('up-next-list')), findsNothing);
+        expect(
+          tester.widget<TransportControlButton>(opener).focusNode?.hasFocus,
+          isTrue,
+        );
+        expect(picked, isNull);
+      },
+    );
   });
 }

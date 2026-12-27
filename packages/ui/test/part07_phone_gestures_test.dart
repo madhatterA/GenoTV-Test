@@ -157,7 +157,10 @@ void main() {
     await tester.pump(const Duration(seconds: 3));
   });
 
-  testWidgets('no swipes or fill button on desktop', (tester) async {
+  testWidgets(
+    'no swipes or fill button on desktop',
+    variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+    (tester) async {
     final b = _Bright();
     final c = await _open(tester, b, form: FormFactor.desktop);
     await tester.dragFrom(const Offset(900, 400), const Offset(0, -150));
@@ -178,5 +181,53 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
     expect(b.sets, isEmpty);
     expect(find.byKey(const ValueKey('level-hud-brightness')), findsNothing);
+  });
+
+  testWidgets('tablet in touch mode on Android gets volume and brightness swipes', (
+    tester,
+  ) async {
+    await setLogicalSize(tester, const Size(1024, 768));
+    final b = _Bright();
+    final c = _Fake()..setDuration(const Duration(minutes: 10));
+    addTearDown(c.dispose);
+    c.advanceTo(const Duration(minutes: 5));
+    await c.play();
+    final inputMode = ValueNotifier<InputMode>(InputMode.touch);
+    addTearDown(inputMode.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: AppStrings.localizationsDelegates,
+        supportedLocales: AppStrings.supportedLocales,
+        theme: AppTheme.dark(tv: false),
+        home: AdaptiveBehavior(
+          capabilities: const PlatformCapabilities.touch(),
+          inputModeNotifier: inputMode,
+          child: BrightnessScope(
+            current: () async => b.level,
+            set: b.sets.add,
+            restore: () => b.restores++,
+            child: PlayerPrefsScope(
+              volume: () => 0.5,
+              saveVolume: (_) {},
+              fullscreen: ValueNotifier<bool>(false),
+              setFullscreen: (_) {},
+              child: PlayerScreen(
+                controller: c,
+                videoSurface: FakeVideoSurface(),
+                setSystemUiMode: (_) async {},
+                formFactor: FormFactor.desktop,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.dragFrom(const Offset(850, 400), const Offset(0, -150));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(c.volumes.last, greaterThan(0.5));
+    await tester.dragFrom(const Offset(100, 400), const Offset(0, -150));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(b.sets, isNotEmpty);
   });
 }

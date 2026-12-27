@@ -42,7 +42,14 @@ export 'src/http/http_backend_factory.dart';
 export 'src/http/http_sparse_source.dart';
 export 'src/cache/fs_native.dart';
 export 'src/cache/playback_budget.dart';
-export 'src/cache/storage_policy.dart' show ramBudgetBytes, torrentRingBytes;
+export 'src/cache/storage_policy.dart'
+    show
+        hasSpaceForDownload,
+        isDiskLow,
+        keepDownloadReserveBytes,
+        lowDiskWarningBytes,
+        ramBudgetBytes,
+        torrentRingBytes;
 
 StreamSource createStreamSource({
   required AppLogger logger,

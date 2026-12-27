@@ -30,10 +30,14 @@ class PageBackButton extends StatelessWidget {
     // steps it right on pushed pages; the button sits in the slot it leaves,
     // vertically centred on the pill's real rect (DESIGN_SPEC §7.2).
     final pill = menuSlotOf(context);
+    // Farsi/RTL: the layout stays LTR (DESIGN_SPEC §10.3) but the back control
+    // sits at the right edge, the start side of right-to-left reading.
+    final rtlBack =
+        isFarsi(context) || Directionality.of(context) == TextDirection.rtl;
     final button = AppIconButton(
       key: const ValueKey<String>('top-back'),
       glass: true,
-      icon: isFarsi(context)
+      icon: rtlBack
           ? PhosphorIconsRegular.arrowRight
           : PhosphorIconsRegular.arrowLeft,
       semanticLabel: AppStrings.of(context).common_back,
@@ -41,9 +45,7 @@ class PageBackButton extends StatelessWidget {
     );
     final iconButton = AdaptiveBehavior.sizesOf(context).iconButton;
     final top = pill.top + (pill.height - iconButton) / 2;
-    // Farsi: the layout stays LTR (DESIGN_SPEC §10.3) but the back control
-    // sits at the right edge, the start side of right-to-left reading.
-    if (isFarsi(context)) {
+    if (rtlBack) {
       return Align(
         alignment: Alignment.topRight,
         heightFactor: 1,
@@ -104,16 +106,22 @@ class PageHeader extends StatelessWidget {
         children: [
           if (showBackButton) const PageBackButton(),
           Positioned(
-            left: pill.right + RivuletSpacing.s16,
-            right: RivuletSpacing.s16 +
-                (showBackButton && isFarsi(context)
-                    ? menuBackSlotOf(context)
-                    : 0),
+            left: 0,
+            right: 0,
             top: pill.top,
             height: pill.height
                 .clamp(AdaptiveBehavior.hitTargetOf(context), double.infinity)
                 .toDouble(),
-            child: content,
+            child: Padding(
+              padding: EdgeInsets.only(
+                left: pill.right + RivuletSpacing.s16,
+                right: pageHeaderTrailingInsetOf(
+                  context,
+                  showBackButton: showBackButton,
+                ),
+              ),
+              child: content,
+            ),
           ),
         ],
       ),

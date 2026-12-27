@@ -20,6 +20,7 @@ class MediaGrid extends StatefulWidget {
     required this.items,
     required this.memory,
     required this.onFocused,
+    this.onHovered,
     this.focusedId,
     this.firstFocusNode,
     this.autofocus = true,
@@ -31,8 +32,12 @@ class MediaGrid extends StatefulWidget {
     this.shrinkWrap = false,
     this.pageEntry = false,
     this.header,
+    this.enableHero = true,
     super.key,
   });
+
+  /// Enables unique `'grid-${item.id}'` Hero tags on non-TV animated builds.
+  final bool enableHero;
 
   /// Scrolls with the grid, above its first line (a person page's portrait
   /// and Known for row).
@@ -45,6 +50,7 @@ class MediaGrid extends StatefulWidget {
   final List<MediaItem> items;
   final FocusMemory memory;
   final ValueChanged<MediaItem> onFocused;
+  final ValueChanged<MediaItem>? onHovered;
   final String? focusedId;
   final FocusNode? firstFocusNode;
   final bool autofocus;
@@ -163,11 +169,13 @@ class _MediaGridState extends State<MediaGrid> {
     autofocus: widget.autofocus,
     onItemTap: widget.onItemTap,
     onFocused: _handleFocused,
+    onHovered: widget.onHovered,
     isLoadingMore: widget.isLoadingMore,
     trailingTile: widget.trailingTile,
     scrollController: widget.scrollController,
     shrinkWrap: widget.shrinkWrap,
     header: widget.header,
+    enableHero: widget.enableHero,
   );
 }
 
@@ -205,7 +213,7 @@ class MediaGridSkeleton extends StatelessWidget {
             : PulseEffect(
                 from: colors.tintFill,
                 to: colors.tintFillHover,
-                duration: const Duration(milliseconds: 900),
+                duration: RivuletMotion.skeletonPulse,
               ),
         enableSwitchAnimation: !still,
         child: _MediaGridView(
@@ -214,6 +222,7 @@ class MediaGridSkeleton extends StatelessWidget {
           memory: memory,
           onFocused: (_) {},
           autofocus: false,
+          enableHero: false,
         ),
       ),
     );
@@ -225,6 +234,7 @@ class _MediaGridView extends StatelessWidget {
     required this.items,
     required this.memory,
     required this.onFocused,
+    this.onHovered,
     this.focusedId,
     this.firstFocusNode,
     this.nodeFor,
@@ -235,13 +245,17 @@ class _MediaGridView extends StatelessWidget {
     this.scrollController,
     this.shrinkWrap = false,
     this.header,
+    this.enableHero = false,
     super.key,
   });
+
+  final bool enableHero;
 
   final Widget? header;
   final List<MediaItem> items;
   final FocusMemory memory;
   final ValueChanged<MediaItem> onFocused;
+  final ValueChanged<MediaItem>? onHovered;
   final String? focusedId;
   final FocusNode? firstFocusNode;
   final FocusNode? Function(String id, int index)? nodeFor;
@@ -318,6 +332,11 @@ class _MediaGridView extends StatelessWidget {
                             width: double.infinity,
                             height: cellHeight,
                             onFocused: () => onFocused(item),
+                            onHovered: onHovered == null
+                                ? null
+                                : (hovered) {
+                                    if (hovered) onHovered!(item);
+                                  },
                             onTap: () => onItemTap?.call(item),
                             onSecondaryTap: onItemTap == null
                                 ? null
@@ -327,7 +346,10 @@ class _MediaGridView extends StatelessWidget {
                                     onDetails: onItemTap,
                                     anchor: point,
                                   ),
-                            child: PosterCard(item: item),
+                            child: PosterCard(
+                              item: item,
+                              heroTag: enableHero ? 'grid-${item.id}' : null,
+                            ),
                           ),
                         ),
                       );

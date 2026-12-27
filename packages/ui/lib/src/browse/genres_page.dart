@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import '../l10n/genre_labels.dart';
@@ -19,6 +20,7 @@ import '../navigation/page_back_button.dart';
 import '../navigation/page_entry_focus.dart';
 import '../platform/adaptive_behavior.dart';
 import '../states/empty_view.dart';
+import '../states/loading_view.dart';
 import '../theme/rivulet_tokens.dart';
 import 'title_query.dart';
 
@@ -53,11 +55,67 @@ class _GenresPageState extends State<GenresPage> {
   late final FocusNode _firstTile = FocusNode(debugLabel: 'genres-first');
   PageEntry? _entry;
   TitleKind _kind = TitleKind.movie;
+  bool _autoRefreshDispatched = false;
+  bool _loading = false;
 
   @override
   void initState() {
     super.initState();
     _entry = PageEntryFocus.register(context, _firstTile);
+    _selectPopulatedKindOrAutoRefresh();
+  }
+
+  @override
+  void didUpdateWidget(covariant GenresPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final prevEmpty =
+        (oldWidget.genresByKind[_kind] ?? const <TitleFilterOption<int>>[])
+            .isEmpty;
+    final nowPopulated =
+        (widget.genresByKind[_kind] ?? const <TitleFilterOption<int>>[])
+            .isNotEmpty;
+    if (prevEmpty && nowPopulated) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (AdaptiveBehavior.formFactorOf(context) == FormFactor.tv &&
+            _firstTile.context != null &&
+            _firstTile.canRequestFocus) {
+          _firstTile.requestFocus();
+        }
+      });
+    } else if (!nowPopulated) {
+      _selectPopulatedKindOrAutoRefresh();
+    }
+  }
+
+  void _selectPopulatedKindOrAutoRefresh() {
+    final current =
+        widget.genresByKind[_kind] ?? const <TitleFilterOption<int>>[];
+    if (current.isNotEmpty) return;
+    for (final candidate in TitleKind.values) {
+      if ((widget.genresByKind[candidate] ?? const <TitleFilterOption<int>>[])
+          .isNotEmpty) {
+        _kind = candidate;
+        return;
+      }
+    }
+    if (!_autoRefreshDispatched && widget.onRefresh != null) {
+      _autoRefreshDispatched = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_retryLoad());
+      });
+    }
+  }
+
+  Future<void> _retryLoad() async {
+    final refresh = widget.onRefresh;
+    if (refresh == null || _loading) return;
+    setState(() => _loading = true);
+    try {
+      await refresh();
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
   }
 
   @override
@@ -126,8 +184,19 @@ class _GenresPageState extends State<GenresPage> {
               ),
             ),
             Expanded(
-              child: genres.isEmpty
-                  ? EmptyView(headline: AppStrings.of(context).genres_noMatch)
+              child: _loading && genres.isEmpty
+                  ? const LoadingView(fullScreen: false)
+                  : genres.isEmpty
+                  ? EmptyView(
+                      key: const ValueKey('genres-empty'),
+                      headline: AppStrings.of(context).genres_noMatch,
+                      primaryLabel: needle.isEmpty && widget.onRefresh != null
+                          ? AppStrings.of(context).common_retry
+                          : null,
+                      onPrimary: needle.isEmpty && widget.onRefresh != null
+                          ? () => unawaited(_retryLoad())
+                          : null,
+                    )
                   : _tiles(genres, sizes, gutter),
             ),
           ],

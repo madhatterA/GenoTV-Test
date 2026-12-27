@@ -361,4 +361,55 @@ void main() {
       }
     },
   );
+
+  testWidgets(
+    'exerciseSettingsSection exercises ParentalControlsPage toggles without failing on PIN action row',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final store = MemorySettingsStore();
+      final values = SettingsValues(store);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: const [AppStrings.delegate],
+          theme: AppTheme.dark(tv: false),
+          home: AdaptiveBehavior(
+            capabilities: const PlatformCapabilities(),
+            child: ParentalControlsPage(values: values),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey<String>('detail-parental-controls')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('parental-pin-action')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('setting-safety.pin')),
+        findsNothing,
+      );
+
+      final driver = ElementDriver(tick: () => tester.pump());
+      final ctx = JourneyContext(
+        driver: driver,
+        settingsStore: store,
+        frames: FrameRecorder(),
+      );
+      final summary = await tester.runAsync(
+        () => exerciseSettingsSection(ctx, 'parental-controls'),
+      );
+      expect(summary, contains('safety.hideAdult switch'));
+      expect(summary, contains('safety.hideSoftcore switch'));
+      expect(values.read<bool>(safetyHideAdultSetting), isTrue);
+      expect(values.read<bool>(safetyHideSoftcoreSetting), isTrue);
+    },
+  );
 }

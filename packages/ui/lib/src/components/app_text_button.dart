@@ -50,12 +50,13 @@ class _AppTextButtonState extends State<AppTextButton> {
           padding: const EdgeInsets.symmetric(horizontal: RivuletSpacing.s8),
           child: AppText(
             widget.label,
+            opticalCenter: true,
             style: tokens.typeStyles.label.copyWith(
-              color: tokens.colors.accent,
+              color: tokens.colors.accentHighlight,
               decoration: underline
                   ? TextDecoration.underline
                   : TextDecoration.none,
-              decorationColor: tokens.colors.accent,
+              decorationColor: tokens.colors.accentHighlight,
             ),
           ),
         ),

@@ -7,6 +7,7 @@ import 'package:core/core.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
+import 'package:http/http.dart' as http;
 
 import '../navigation/input_timing.dart';
 
@@ -26,16 +27,84 @@ class RoutedNetworkImage extends ImageProvider<RoutedNetworkImage> {
   final double scale;
   final int priority;
 
+  /// Computes a DPR-scaled pixel decode bound rounded up to a 50 px bucket so
+  /// slightly varying card slots reuse one decoded cache entry (`S37`).
+  static int? decodeDimension(double? logicalPx, double devicePixelRatio) {
+    if (logicalPx == null || !logicalPx.isFinite || logicalPx <= 0) return null;
+    if (!devicePixelRatio.isFinite || devicePixelRatio <= 0) return null;
+    return (logicalPx * devicePixelRatio / 50).ceil() * 50;
+  }
+
+  /// Wraps a [RoutedNetworkImage] with [ResizeImage.resizeIfNeeded] when
+  /// [decodeWidth] or [decodeHeight] is supplied so decoded bitmaps stay
+  /// bounded to card/hero pixel dimensions (`S37`).
+  static ImageProvider sized(
+    String url, {
+    int? decodeWidth,
+    int? decodeHeight,
+    double scale = 1,
+    int priority = 0,
+  }) => ResizeImage.resizeIfNeeded(
+    decodeWidth,
+    decodeHeight,
+    RoutedNetworkImage(url, scale: scale, priority: priority),
+  );
+
+  /// Returns a DPR-resized [ImageProvider] wrapping this image when either
+  /// dimension is specified, or `this` unchanged when both are null.
+  ImageProvider resized({int? decodeWidth, int? decodeHeight}) =>
+      ResizeImage.resizeIfNeeded(decodeWidth, decodeHeight, this);
+
   /// A poster grid must not open dozens of secure connections at once on a
   /// slow box; the rest wait for a free (kept-alive) one.
-  static const int maxConnectionsPerHost = 6;
-  static const Duration connectTimeout = Duration(seconds: 5);
+  static const int maxConnectionsPerHost = 8;
+  static const Duration connectTimeout = Duration(seconds: 3);
+
+  /// Initial HTTP `Range` chunk size (`48 KB`) to stay beneath Iran DPI
+  /// single-flow stalls on Cloudflare (`~58–82 KB`).
+  static const int rangeChunkSize = 48 * 1024;
+
+  /// Fallback sub-range size (`32 KB`) when a `48 KB` chunk times out or stalls.
+  static const int rangeFallbackChunkSize = 32 * 1024;
+
+  static final RegExp _contentRangePattern = RegExp(
+    r'^bytes\s+(\d+)-(\d+)/(\d+)$',
+    caseSensitive: false,
+  );
+
+  static ({int start, int end, int total})? _parseContentRange(String? raw) {
+    if (raw == null) return null;
+    final match = _contentRangePattern.firstMatch(raw.trim());
+    if (match == null) return null;
+    final start = int.tryParse(match.group(1)!);
+    final end = int.tryParse(match.group(2)!);
+    final total = int.tryParse(match.group(3)!);
+    if (start == null || end == null || total == null) return null;
+    if (start < 0 || end < start || total <= 0 || end >= total) return null;
+    return (start: start, end: end, total: total);
+  }
+
+  static bool _isChunkStallError(Object error) =>
+      error is TimeoutException ||
+      error is SocketException ||
+      error is TlsException ||
+      error is OSError ||
+      error is HttpException ||
+      error is http.ClientException;
 
   @visibleForTesting
   static HttpClient newClient() => HttpClient()
     ..connectionTimeout = connectTimeout
     ..maxConnectionsPerHost = maxConnectionsPerHost;
+
+  @visibleForTesting
+  static http.Client newNativeClient() => createNativeHttpClient(
+    connectTimeout: connectTimeout,
+    maxConnectionsPerHost: maxConnectionsPerHost,
+  );
+
   static final HttpClient _client = newClient();
+  static final http.Client _nativeClient = newNativeClient();
   static final BackupRouter _router = BackupRouter();
   static RouteTable _routes = RouteTable()..define(imgTarget, imageRoutes);
   static void Function(String, String)? _routeFailed;
@@ -116,13 +185,17 @@ class RoutedNetworkImage extends ImageProvider<RoutedNetworkImage> {
     );
   }
 
-  static Future<List<int>> _fetchUriAttempt(
+  static Future<_RangeOutcome> _fetchRangeAttempt(
     HttpClient client,
     Uri uri, {
+    required int start,
+    required int end,
+    required bool sendRange,
     required RequestCancelToken attemptCancel,
     required bool requireImageContentType,
     required NegativeCache negativeCache,
     required String negativeCacheKey,
+    void Function(({int start, int end, int total}) range)? onPartialHeaders,
   }) async {
     if (attemptCancel.isCancelled) {
       throw const RequestCancelledException();
@@ -148,6 +221,13 @@ class RoutedNetworkImage extends ImageProvider<RoutedNetworkImage> {
     try {
       final opened = await client.getUrl(uri);
       request = opened;
+      if (sendRange) {
+        opened.headers.set(HttpHeaders.rangeHeader, 'bytes=$start-$end');
+        opened.headers.set(HttpHeaders.connectionHeader, 'close');
+        // Independent socket per chunk so Iran DPI cannot sum cumulative bytes
+        // across a keep-alive TCP flow.
+        opened.persistentConnection = false;
+      }
       if (abandoned || attemptCancel.isCancelled) {
         opened.abort();
         throw const RequestCancelledException();
@@ -157,25 +237,48 @@ class RoutedNetworkImage extends ImageProvider<RoutedNetworkImage> {
         unawaited(response.listen(null).cancel().catchError((Object _) {}));
         throw const RequestCancelledException();
       }
-      if (response.statusCode != HttpStatus.ok) {
+      final status = response.statusCode;
+      if (sendRange && status == HttpStatus.requestedRangeNotSatisfiable) {
+        await response.drain<void>();
+        return const _RangeOutcome.unsatisfiable();
+      }
+      if (status != HttpStatus.ok &&
+          !(sendRange && status == HttpStatus.partialContent)) {
         final retryAfter = parseRetryAfter(
           response.headers.value(HttpHeaders.retryAfterHeader),
         );
         await response.drain<void>();
-        if (response.statusCode == HttpStatus.notFound) {
+        if (status == HttpStatus.notFound) {
           negativeCache.mark(negativeCacheKey);
         }
         throw HttpStatusException(
-          response.statusCode,
+          status,
           retryAfter: retryAfter,
           uri: uri,
-          message: 'HTTP ${response.statusCode}',
+          message: 'HTTP $status',
         );
       }
       if (requireImageContentType &&
           response.headers.contentType?.primaryType != 'image') {
         await response.drain<void>();
         throw const HttpException('Invalid image response');
+      }
+      ({int start, int end, int total})? rangeInfo;
+      if (status == HttpStatus.partialContent) {
+        rangeInfo = _parseContentRange(
+          response.headers.value(HttpHeaders.contentRangeHeader),
+        );
+        if (rangeInfo == null) {
+          await response.drain<void>();
+          throw const HttpException('Invalid Content-Range header');
+        }
+        if (rangeInfo.start != start) {
+          await response.drain<void>();
+          throw HttpException(
+            'Unexpected Content-Range start ${rangeInfo.start} (expected $start)',
+          );
+        }
+        onPartialHeaders?.call(rangeInfo);
       }
       // abort() only affects the request before headers arrive. Cancel the
       // response subscription too so a stalled body frees its slot.
@@ -196,17 +299,347 @@ class RoutedNetworkImage extends ImageProvider<RoutedNetworkImage> {
       if (abandoned || attemptCancel.isCancelled) {
         throw const RequestCancelledException();
       }
-      if (bytes.isEmpty) {
+      final data = bytes.takeBytes();
+      if (data.isEmpty) {
         throw const HttpException('Empty image response');
       }
-      return bytes.takeBytes();
+      if (rangeInfo != null) {
+        final expectedLen = rangeInfo.end - rangeInfo.start + 1;
+        if (data.length != expectedLen) {
+          throw HttpException(
+            'Truncated range response: got ${data.length} of $expectedLen bytes',
+          );
+        }
+        return _RangeOutcome.partial(
+          data,
+          start: rangeInfo.start,
+          end: rangeInfo.end,
+          total: rangeInfo.total,
+        );
+      }
+      return _RangeOutcome.full(data);
     } finally {
       unregister();
     }
   }
 
+  static Future<_RangeOutcome> _fetchRangeAttemptHttp(
+    http.Client client,
+    Uri uri, {
+    required int start,
+    required int end,
+    required bool sendRange,
+    required RequestCancelToken attemptCancel,
+    required bool requireImageContentType,
+    required NegativeCache negativeCache,
+    required String negativeCacheKey,
+    void Function(({int start, int end, int total}) range)? onPartialHeaders,
+  }) async {
+    if (attemptCancel.isCancelled) {
+      throw const RequestCancelledException();
+    }
+    final abort = Completer<void>();
+    StreamIterator<List<int>>? body;
+    var abandoned = false;
+    final unregister = attemptCancel.onCancel(() {
+      abandoned = true;
+      if (!abort.isCompleted) abort.complete();
+      final reading = body;
+      if (reading != null) {
+        unawaited(
+          reading.cancel().catchError((Object error) {
+            _log?.debug(
+              'Artwork body cancellation failed',
+              data: error.runtimeType.toString(),
+            );
+          }),
+        );
+      }
+    });
+    try {
+      final opened = http.AbortableRequest('GET', uri, abortTrigger: abort.future);
+      if (sendRange) {
+        opened.headers[HttpHeaders.rangeHeader] = 'bytes=$start-$end';
+        opened.headers[HttpHeaders.connectionHeader] = 'close';
+        // Independent socket per chunk so Iran DPI cannot sum cumulative bytes
+        // across a keep-alive TCP flow.
+        opened.persistentConnection = false;
+      }
+      if (abandoned || attemptCancel.isCancelled) {
+        if (!abort.isCompleted) abort.complete();
+        throw const RequestCancelledException();
+      }
+      final response = await client.send(opened);
+      if (abandoned || attemptCancel.isCancelled) {
+        unawaited(
+          response.stream.listen(null).cancel().catchError((Object _) {}),
+        );
+        throw const RequestCancelledException();
+      }
+      final status = response.statusCode;
+      if (sendRange && status == HttpStatus.requestedRangeNotSatisfiable) {
+        await response.stream.listen(null).cancel();
+        return const _RangeOutcome.unsatisfiable();
+      }
+      if (status != HttpStatus.ok &&
+          !(sendRange && status == HttpStatus.partialContent)) {
+        final retryAfter = parseRetryAfter(
+          response.headers[HttpHeaders.retryAfterHeader],
+        );
+        await response.stream.listen(null).cancel();
+        if (status == HttpStatus.notFound) {
+          negativeCache.mark(negativeCacheKey);
+        }
+        throw HttpStatusException(
+          status,
+          retryAfter: retryAfter,
+          uri: uri,
+          message: 'HTTP $status',
+        );
+      }
+      final contentType = response.headers[HttpHeaders.contentTypeHeader];
+      final primaryType = contentType == null
+          ? null
+          : ContentType.parse(contentType).primaryType;
+      if (requireImageContentType && primaryType != 'image') {
+        await response.stream.listen(null).cancel();
+        throw const HttpException('Invalid image response');
+      }
+      ({int start, int end, int total})? rangeInfo;
+      if (status == HttpStatus.partialContent) {
+        rangeInfo = _parseContentRange(
+          response.headers[HttpHeaders.contentRangeHeader],
+        );
+        if (rangeInfo == null) {
+          await response.stream.listen(null).cancel();
+          throw const HttpException('Invalid Content-Range header');
+        }
+        if (rangeInfo.start != start) {
+          await response.stream.listen(null).cancel();
+          throw HttpException(
+            'Unexpected Content-Range start ${rangeInfo.start} (expected $start)',
+          );
+        }
+        onPartialHeaders?.call(rangeInfo);
+      }
+      final chunks = StreamIterator<List<int>>(response.stream);
+      body = chunks;
+      if (abandoned || attemptCancel.isCancelled) {
+        await chunks.cancel();
+        throw const RequestCancelledException();
+      }
+      final bytes = BytesBuilder(copy: false);
+      while (await chunks.moveNext()) {
+        if (abandoned || attemptCancel.isCancelled) {
+          await chunks.cancel();
+          throw const RequestCancelledException();
+        }
+        bytes.add(chunks.current);
+      }
+      if (abandoned || attemptCancel.isCancelled) {
+        throw const RequestCancelledException();
+      }
+      final data = bytes.takeBytes();
+      if (data.isEmpty) {
+        throw const HttpException('Empty image response');
+      }
+      if (rangeInfo != null) {
+        final expectedLen = rangeInfo.end - rangeInfo.start + 1;
+        if (data.length != expectedLen) {
+          throw HttpException(
+            'Truncated range response: got ${data.length} of $expectedLen bytes',
+          );
+        }
+        return _RangeOutcome.partial(
+          data,
+          start: rangeInfo.start,
+          end: rangeInfo.end,
+          total: rangeInfo.total,
+        );
+      }
+      return _RangeOutcome.full(data);
+    } finally {
+      unregister();
+    }
+  }
+
+  static Future<List<int>> _fetchRangeChunk(
+    _RangeAttemptFn attempt,
+    Uri uri, {
+    required String host,
+    required int start,
+    required int end,
+    required ResilientHttpScheduler scheduler,
+    required BoundedRetryPolicy policy,
+    required RequestCancelToken? cancel,
+    required int priority,
+    required NegativeCache negativeCache,
+    required String negativeCacheKey,
+  }) async {
+    final chunkLen = end - start + 1;
+    final canSplit = chunkLen > rangeFallbackChunkSize;
+    Future<List<int>> runSlice(
+      int s,
+      int e, {
+      bool Function(Object error)? isRetryable,
+    }) async {
+      final outcome = await scheduler.run<_RangeOutcome>(
+        host: host,
+        coalesceKey: '$uri#range=$s-$e',
+        priority: priority,
+        cancel: cancel,
+        policy: policy,
+        isRetryable: isRetryable,
+        task: (attemptCancel) => attempt(
+          uri,
+          start: s,
+          end: e,
+          sendRange: true,
+          attemptCancel: attemptCancel,
+          requireImageContentType: true,
+          negativeCache: negativeCache,
+          negativeCacheKey: negativeCacheKey,
+        ),
+      );
+      if (outcome.fullBytes != null) {
+        final full = outcome.fullBytes!;
+        if (full.length > e) return full.sublist(s, e + 1);
+        throw const HttpException('Short non-ranged response for chunk');
+      }
+      if (outcome.unsatisfiable || outcome.partialBytes == null) {
+        throw HttpException('Range $s-$e not satisfiable');
+      }
+      return outcome.partialBytes!;
+    }
+
+    try {
+      return await runSlice(
+        start,
+        end,
+        isRetryable: canSplit
+            ? (error) => _isChunkStallError(error)
+                  ? false
+                  : BoundedRetryPolicy.isTransientError(error)
+            : null,
+      );
+    } on RequestCancelledException {
+      rethrow;
+    } on Object catch (error) {
+      if (!canSplit || !_isChunkStallError(error)) rethrow;
+      if (cancel?.isCancelled == true) throw const RequestCancelledException();
+      final subRanges = <(int, int)>[];
+      for (
+        var offset = start;
+        offset <= end;
+        offset += rangeFallbackChunkSize
+      ) {
+        final subEnd = (offset + rangeFallbackChunkSize - 1).clamp(offset, end);
+        subRanges.add((offset, subEnd));
+      }
+      final parts = await Future.wait([
+        for (final (s, e) in subRanges) runSlice(s, e),
+      ]);
+      final builder = BytesBuilder(copy: false);
+      for (final part in parts) {
+        builder.add(part);
+      }
+      final assembled = builder.takeBytes();
+      if (assembled.length != chunkLen) {
+        throw HttpException(
+          'Incomplete split chunk: got ${assembled.length} of $chunkLen bytes',
+        );
+      }
+      return assembled;
+    }
+  }
+
+  /// Fetches a TMDB artwork path using a platform-native [http.Client]
+  /// (`cupertino_http` / `cronet_http` / [IOClient]), preserving 48 KB HTTP
+  /// `Range` chunking and 32 KB stall fallback.
+  static Future<List<int>> fetchTmdbWithClient(
+    http.Client client,
+    String path, {
+    RouteTable? table,
+    ResilientHttpScheduler? scheduler,
+    BoundedRetryPolicy? policy,
+    RequestCancelToken? cancel,
+    int priority = 0,
+    NegativeCache? negativeCache,
+  }) => _fetchTmdbWithAttempt(
+    (
+      uri, {
+      required start,
+      required end,
+      required sendRange,
+      required attemptCancel,
+      required requireImageContentType,
+      required negativeCache,
+      required negativeCacheKey,
+      onPartialHeaders,
+    }) => _fetchRangeAttemptHttp(
+      client,
+      uri,
+      start: start,
+      end: end,
+      sendRange: sendRange,
+      attemptCancel: attemptCancel,
+      requireImageContentType: requireImageContentType,
+      negativeCache: negativeCache,
+      negativeCacheKey: negativeCacheKey,
+      onPartialHeaders: onPartialHeaders,
+    ),
+    path,
+    table: table,
+    scheduler: scheduler,
+    policy: policy,
+    cancel: cancel,
+    priority: priority,
+    negativeCache: negativeCache,
+  );
+
   static Future<List<int>> fetchTmdb(
     HttpClient client,
+    String path, {
+    RouteTable? table,
+    ResilientHttpScheduler? scheduler,
+    BoundedRetryPolicy? policy,
+    RequestCancelToken? cancel,
+    int priority = 0,
+    NegativeCache? negativeCache,
+  }) => _fetchTmdbWithAttempt(
+    (
+      uri, {
+      required start,
+      required end,
+      required sendRange,
+      required attemptCancel,
+      required requireImageContentType,
+      required negativeCache,
+      required negativeCacheKey,
+      onPartialHeaders,
+    }) => _fetchRangeAttempt(
+      client,
+      uri,
+      start: start,
+      end: end,
+      sendRange: sendRange,
+      attemptCancel: attemptCancel,
+      requireImageContentType: requireImageContentType,
+      negativeCache: negativeCache,
+      negativeCacheKey: negativeCacheKey,
+      onPartialHeaders: onPartialHeaders,
+    ),
+    path,
+    table: table,
+    scheduler: scheduler,
+    policy: policy,
+    cancel: cancel,
+    priority: priority,
+    negativeCache: negativeCache,
+  );
+
+  static Future<List<int>> _fetchTmdbWithAttempt(
+    _RangeAttemptFn attempt,
     String path, {
     RouteTable? table,
     ResilientHttpScheduler? scheduler,
@@ -239,23 +672,158 @@ class RoutedNetworkImage extends ImageProvider<RoutedNetworkImage> {
           throw const RequestCancelledException();
         }
         final uri = imageRouteUri(route, path);
+        final host = uri.authority.isEmpty ? route : uri.authority;
         final watch = Stopwatch()..start();
         try {
-          final bytes = await activeScheduler.run<List<int>>(
-            host: uri.authority.isEmpty ? route : uri.authority,
-            coalesceKey: uri.toString(),
-            priority: priority,
-            cancel: cancel,
-            policy: effectivePolicy,
-            task: (attemptCancel) => _fetchUriAttempt(
-              client,
-              uri,
-              attemptCancel: attemptCancel,
-              requireImageContentType: true,
-              negativeCache: negCache,
-              negativeCacheKey: path,
-            ),
-          );
+          ({int start, int end, int total})? lastPartialHeader;
+          _RangeOutcome first;
+          try {
+            first = await activeScheduler.run<_RangeOutcome>(
+              host: host,
+              coalesceKey: '$uri#head',
+              priority: priority,
+              cancel: cancel,
+              policy: effectivePolicy,
+              isRetryable: (error) =>
+                  lastPartialHeader != null && _isChunkStallError(error)
+                  ? false
+                  : BoundedRetryPolicy.isTransientError(error),
+              task: (attemptCancel) async {
+                final outcome = await attempt(
+                  uri,
+                  start: 0,
+                  end: rangeChunkSize - 1,
+                  sendRange: true,
+                  attemptCancel: attemptCancel,
+                  requireImageContentType: true,
+                  negativeCache: negCache,
+                  negativeCacheKey: path,
+                  onPartialHeaders: (info) => lastPartialHeader = info,
+                );
+                if (outcome.unsatisfiable) {
+                  return attempt(
+                    uri,
+                    start: 0,
+                    end: 0,
+                    sendRange: false,
+                    attemptCancel: attemptCancel,
+                    requireImageContentType: true,
+                    negativeCache: negCache,
+                    negativeCacheKey: path,
+                  );
+                }
+                return outcome;
+              },
+            );
+          } on RequestCancelledException {
+            rethrow;
+          } on Object catch (error) {
+            final header = lastPartialHeader;
+            if (header == null ||
+                header.end + 1 <= rangeFallbackChunkSize ||
+                !_isChunkStallError(error)) {
+              rethrow;
+            }
+            // Even the initial 48 KB chunk stalled after sending 206 headers;
+            // fall back to 32 KB sub-chunks for the whole image.
+            final total = header.total;
+            final ranges = <(int, int)>[];
+            for (
+              var offset = 0;
+              offset < total;
+              offset += rangeFallbackChunkSize
+            ) {
+              final end = (offset + rangeFallbackChunkSize - 1).clamp(
+                offset,
+                total - 1,
+              );
+              ranges.add((offset, end));
+            }
+            final parts = await Future.wait([
+              for (final (s, e) in ranges)
+                _fetchRangeChunk(
+                  attempt,
+                  uri,
+                  host: host,
+                  start: s,
+                  end: e,
+                  scheduler: activeScheduler,
+                  policy: effectivePolicy,
+                  cancel: cancel,
+                  priority: priority,
+                  negativeCache: negCache,
+                  negativeCacheKey: path,
+                ),
+            ]);
+            final builder = BytesBuilder(copy: false);
+            for (final part in parts) {
+              builder.add(part);
+            }
+            final assembled = builder.takeBytes();
+            if (assembled.length != total) {
+              throw HttpException(
+                'Incomplete ranged image response: got ${assembled.length} of $total bytes',
+              );
+            }
+            if (route == halfOpenProbeRoute) probeSettled = true;
+            routes.confirm(imgTarget, route, ms: watch.elapsedMilliseconds);
+            return assembled;
+          }
+
+          final List<int> bytes;
+          if (first.fullBytes != null) {
+            bytes = first.fullBytes!;
+          } else if (first.partialBytes != null &&
+              first.end != null &&
+              first.total != null) {
+            final total = first.total!;
+            if (first.end! + 1 >= total) {
+              bytes = first.partialBytes!;
+            } else {
+              final remaining = <(int, int)>[];
+              for (
+                var offset = first.end! + 1;
+                offset < total;
+                offset += rangeChunkSize
+              ) {
+                final end = (offset + rangeChunkSize - 1).clamp(
+                  offset,
+                  total - 1,
+                );
+                remaining.add((offset, end));
+              }
+              final tail = await Future.wait([
+                for (final (s, e) in remaining)
+                  _fetchRangeChunk(
+                    attempt,
+                    uri,
+                    host: host,
+                    start: s,
+                    end: e,
+                    scheduler: activeScheduler,
+                    policy: effectivePolicy,
+                    cancel: cancel,
+                    priority: priority,
+                    negativeCache: negCache,
+                    negativeCacheKey: path,
+                  ),
+              ]);
+              final builder = BytesBuilder(copy: false)
+                ..add(first.partialBytes!);
+              for (final part in tail) {
+                builder.add(part);
+              }
+              final assembled = builder.takeBytes();
+              if (assembled.length != total) {
+                throw HttpException(
+                  'Incomplete ranged image response: got ${assembled.length} of $total bytes',
+                );
+              }
+              bytes = assembled;
+            }
+          } else {
+            throw const HttpException('Empty image response');
+          }
           if (route == halfOpenProbeRoute) probeSettled = true;
           routes.confirm(imgTarget, route, ms: watch.elapsedMilliseconds);
           return bytes;
@@ -416,7 +984,19 @@ class RoutedNetworkImage extends ImageProvider<RoutedNetworkImage> {
     try {
       if (!await file.exists()) return null;
       final bytes = await file.readAsBytes();
-      await file.setLastModified(DateTime.now());
+      unawaited(
+        file
+            .setLastModified(DateTime.now())
+            .then<void>(
+              (_) {},
+              onError: (Object error) {
+                _log?.debug(
+                  'Artwork disk mtime touch failed: $url',
+                  data: error.runtimeType.toString(),
+                );
+              },
+            ),
+      );
       return bytes.isEmpty ? null : bytes;
     } on Object catch (error, stack) {
       _log?.warn('Artwork disk read failed: $url', error: error, stack: stack);
@@ -581,8 +1161,8 @@ class RoutedNetworkImage extends ImageProvider<RoutedNetworkImage> {
     final List<int> bytes;
     try {
       bytes = picture != null
-          ? await fetchTmdb(
-              _client,
+          ? await fetchTmdbWithClient(
+              _nativeClient,
               picture,
               cancel: cancel,
               priority: priority,
@@ -614,6 +1194,48 @@ class RoutedNetworkImage extends ImageProvider<RoutedNetworkImage> {
 
   @override
   String toString() => 'RoutedNetworkImage("$url", scale: $scale)';
+}
+
+typedef _RangeAttemptFn =
+    Future<_RangeOutcome> Function(
+      Uri uri, {
+      required int start,
+      required int end,
+      required bool sendRange,
+      required RequestCancelToken attemptCancel,
+      required bool requireImageContentType,
+      required NegativeCache negativeCache,
+      required String negativeCacheKey,
+      void Function(({int start, int end, int total}) range)? onPartialHeaders,
+    });
+
+final class _RangeOutcome {
+  const _RangeOutcome._({
+    this.fullBytes,
+    this.partialBytes,
+    this.start,
+    this.end,
+    this.total,
+    this.unsatisfiable = false,
+  });
+
+  const _RangeOutcome.full(List<int> bytes) : this._(fullBytes: bytes);
+
+  const _RangeOutcome.partial(
+    List<int> bytes, {
+    required int start,
+    required int end,
+    required int total,
+  }) : this._(partialBytes: bytes, start: start, end: end, total: total);
+
+  const _RangeOutcome.unsatisfiable() : this._(unsatisfiable: true);
+
+  final List<int>? fullBytes;
+  final List<int>? partialBytes;
+  final int? start;
+  final int? end;
+  final int? total;
+  final bool unsatisfiable;
 }
 
 final class _CancellableImageStreamCompleter

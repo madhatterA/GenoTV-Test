@@ -12,6 +12,7 @@ class SeriesEpisode {
     required this.description,
     this.still,
     this.progress,
+    this.watched = false,
   });
 
   final int season;
@@ -23,6 +24,24 @@ class SeriesEpisode {
 
   /// Watched fraction (0-1) of a partly watched episode; null otherwise.
   final double? progress;
+
+  /// True when the episode has been marked/completed as watched.
+  final bool watched;
+
+  SeriesEpisode copyWith({
+    double? progress,
+    bool clearProgress = false,
+    bool? watched,
+  }) => SeriesEpisode(
+    season: season,
+    episode: episode,
+    title: title,
+    duration: duration,
+    description: description,
+    still: still,
+    progress: clearProgress ? null : (progress ?? this.progress),
+    watched: watched ?? this.watched,
+  );
 }
 
 class SeriesSeason {
@@ -39,6 +58,10 @@ class SeriesSeason {
 
   /// False while the season's episodes have not been fetched yet (SPEED_PLAN P6).
   final bool loaded;
+
+  /// True when this season has at least one episode and all are watched.
+  bool get allWatched =>
+      episodes.isNotEmpty && episodes.every((e) => e.watched);
 }
 
 class SeriesViewModel extends ChangeNotifier {
@@ -121,6 +144,65 @@ class SeriesViewModel extends ChangeNotifier {
   void focusEpisode(SeriesEpisode episode) {
     if (_focusedEpisode == episode) return;
     _focusedEpisode = episode;
+    notifyListeners();
+  }
+
+  /// Marks every episode in [seasonNumber] as [watched] (clearing any partial
+  /// progress) and notifies listeners immediately.
+  void setSeasonWatched(int seasonNumber, bool watched) {
+    final index = _seasons.indexWhere((s) => s.number == seasonNumber);
+    if (index < 0) return;
+    final old = _seasons[index];
+    if (old.episodes.isEmpty) return;
+    final updated = <SeriesEpisode>[
+      for (final ep in old.episodes)
+        ep.copyWith(watched: watched, clearProgress: true),
+    ];
+    _seasons = List<SeriesSeason>.of(_seasons)
+      ..[index] = SeriesSeason(
+        number: old.number,
+        title: old.title,
+        episodes: updated,
+        loaded: old.loaded,
+      );
+    final focused = _focusedEpisode;
+    if (focused != null && focused.season == seasonNumber) {
+      _focusedEpisode = updated
+          .cast<SeriesEpisode?>()
+          .firstWhere(
+            (e) => e?.episode == focused.episode,
+            orElse: () => null,
+          );
+    }
+    notifyListeners();
+  }
+
+  /// Marks one episode in [seasonNumber] as [watched] (clearing any partial
+  /// progress) and notifies listeners immediately.
+  void setEpisodeWatched(int seasonNumber, int episodeNumber, bool watched) {
+    final index = _seasons.indexWhere((s) => s.number == seasonNumber);
+    if (index < 0) return;
+    final old = _seasons[index];
+    final epIndex = old.episodes.indexWhere((e) => e.episode == episodeNumber);
+    if (epIndex < 0) return;
+    final updated = List<SeriesEpisode>.of(old.episodes)
+      ..[epIndex] = old.episodes[epIndex].copyWith(
+        watched: watched,
+        clearProgress: true,
+      );
+    _seasons = List<SeriesSeason>.of(_seasons)
+      ..[index] = SeriesSeason(
+        number: old.number,
+        title: old.title,
+        episodes: updated,
+        loaded: old.loaded,
+      );
+    final focused = _focusedEpisode;
+    if (focused != null &&
+        focused.season == seasonNumber &&
+        focused.episode == episodeNumber) {
+      _focusedEpisode = updated[epIndex];
+    }
     notifyListeners();
   }
 

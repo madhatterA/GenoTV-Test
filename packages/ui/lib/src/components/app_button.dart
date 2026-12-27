@@ -3,12 +3,17 @@ import 'package:flutter/material.dart';
 import '../focus/focusable_action.dart';
 import '../l10n/app_text.dart';
 import '../platform/adaptive_behavior.dart';
+import '../platform/form_factor.dart';
 import '../theme/rivulet_tokens.dart';
+import 'glass_surface.dart';
 import 'tinted_surface.dart';
 
-/// The pill button (DESIGN_SPEC §9.1, §9.2): [AppButton.primary] is an
-/// `accent` fill with an `onAccent` label, [AppButton.secondary] a
-/// [TintedSurface] (`overMedia` when placed on artwork).
+/// Option 1 Apple TV+/Infuse squircle button (`10 px` radius):
+/// - [AppButton.primary]: flat matte Warm Ivory (`primaryFill`) with deep
+///   espresso-obsidian (`onPrimary`) ink — zero gradient, zero outer glow.
+/// - [AppButton.secondary]: subtle frosted glass (`GlassSurface.button`) when
+///   [overMedia] and blur is allowed, or [TintedSurface] with a 1 px top
+///   catchlight (and solid fallback on TV / high-contrast).
 class AppButton extends StatelessWidget {
   const AppButton.primary({
     required this.label,
@@ -60,44 +65,76 @@ class AppButton extends StatelessWidget {
     final tokens = RivuletTokens.of(context);
     final colors = tokens.colors;
     final ff = AdaptiveBehavior.formFactorOf(context);
+    final blur = AdaptiveBehavior.of(context).blurAllowed;
     final height = size.height(ff);
-    final foreground = _primary ? colors.onAccent : colors.textPrimary;
-    final radius = BorderRadius.circular(RivuletRadius.full);
+    final foreground = _primary ? colors.onPrimary : colors.textPrimary;
+    final radius = BorderRadius.circular(RivuletRadius.control);
     final content = Padding(
       padding: EdgeInsets.symmetric(horizontal: size.horizontalPadding(ff)),
-      child: Row(
-        mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: <Widget>[
-          if (icon != null) ...<Widget>[
-            Icon(icon, size: size.glyph(ff), color: foreground),
-            SizedBox(width: size.iconGap(ff)),
-          ],
-          Flexible(
-            child: AppText(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: tokens.typeStyles.label.copyWith(
-                color: foreground,
-                fontWeight: FontWeight.w600,
+      child: Padding(
+        // Optical balance for leading-icon buttons: shifts the icon+label pair
+        // slightly toward start so the visual mass sits dead-center.
+        padding: EdgeInsetsDirectional.only(
+          end: icon != null && !expand ? RivuletSpacing.s4 : 0,
+        ),
+        child: Row(
+          mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: <Widget>[
+            if (icon != null) ...<Widget>[
+              Icon(icon, size: size.glyph(ff), color: foreground),
+              SizedBox(width: size.iconGap(ff)),
+            ],
+            Flexible(
+              child: AppText(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                opticalCenter: true,
+                style: tokens.typeStyles.label.copyWith(
+                  color: foreground,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
     final Widget shaped = _primary
         ? DecoratedBox(
             decoration: BoxDecoration(
-              color: colors.accent,
+              color: colors.primaryFill,
               borderRadius: radius,
+              // Subtle physical lift only — zero colored outer drop-glow.
+              boxShadow: ff == FormFactor.tv
+                  ? null
+                  : <BoxShadow>[
+                      BoxShadow(
+                        color: colors.scrim.withValues(alpha: 0.28),
+                        blurRadius: RivuletSpacing.s12,
+                        offset: const Offset(0, 2),
+                      ),
+                    ],
             ),
             child: content,
           )
         : overMedia
-        ? TintedSurface.overMedia(radius: RivuletRadius.full, child: content)
-        : TintedSurface(radius: RivuletRadius.full, child: content);
+        ? (blur
+              ? GlassSurface.button(
+                  radius: RivuletRadius.control,
+                  child: content,
+                )
+              : TintedSurface.overMedia(
+                  radius: RivuletRadius.control,
+                  topHighlight: true,
+                  child: content,
+                ))
+        : TintedSurface(
+            radius: RivuletRadius.control,
+            topHighlight: true,
+            child: content,
+          );
     return FocusableAction(
       onActivate: onActivate,
       enabled: onActivate != null,

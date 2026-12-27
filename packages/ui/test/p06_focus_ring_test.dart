@@ -95,7 +95,7 @@ void main() {
     final painter =
         tester.widget<CustomPaint>(_ring).foregroundPainter!
             as FocusRingPainter;
-    expect(painter.color, RivuletColors.dark().accent);
+    expect(painter.color, RivuletColors.dark().focusRing);
     expect(FocusRingPainter.thickness, 2);
     expect(FocusRingPainter.offset, 3);
     expect(_scaleOf(tester, find.byType(AppButton)), 1.0);
@@ -118,6 +118,19 @@ void main() {
     card.requestFocus();
     await tester.pumpAndSettle();
     expect(_ring, findsOneWidget);
+    expect(
+      find.byKey(const ValueKey<String>('focus-ring-boundary-ring-card')),
+      findsOneWidget,
+    );
+    expect(
+      find.ancestor(
+        of: _ring,
+        matching: find.byKey(
+          const ValueKey<String>('focus-ring-boundary-ring-card'),
+        ),
+      ),
+      findsOneWidget,
+    );
     expect(_scaleOf(tester, find.byKey(_cardKey)), closeTo(1.06, 0.0001));
     final shadows = tester
         .widgetList<DecoratedBox>(

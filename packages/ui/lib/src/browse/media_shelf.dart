@@ -34,6 +34,7 @@ class MediaShelf extends StatefulWidget {
     required this.items,
     required this.memory,
     required this.onFocused,
+    this.onHovered,
     this.isContinueRow = false,
     this.surfaceId,
     this.progress = const <String, PlaybackProgress>{},
@@ -46,8 +47,13 @@ class MediaShelf extends StatefulWidget {
     this.autofocus = true,
     this.firstFocusNode,
     this.keyPrefix,
+    this.enableHero = true,
     super.key,
   });
+
+  /// Enables unique surface-scoped Hero tags (`'$_surfaceId:${item.id}'`) on
+  /// non-TV surfaces with animations enabled.
+  final bool enableHero;
 
   /// Names each card's contract key `<keyPrefix>-item-<i>`; none without it.
   final String? keyPrefix;
@@ -56,6 +62,7 @@ class MediaShelf extends StatefulWidget {
   final List<MediaItem> items;
   final FocusMemory memory;
   final ValueChanged<MediaItem> onFocused;
+  final ValueChanged<MediaItem>? onHovered;
 
   /// Whether this row grabs keyboard focus on mount. A page with several
   /// shelves stacked (e.g. search's grouped results — Rivulet's `searchGrid`
@@ -274,14 +281,28 @@ class _MediaShelfState extends State<MediaShelf> {
                 ? () => _fixFocus(item.id, metrics.pitch)
                 : null,
             onFocused: () => _handleFocus(item),
+            onHovered: widget.onHovered == null
+                ? null
+                : (hovered) {
+                    if (hovered) widget.onHovered!(item);
+                  },
             onTap: () => widget.onItemTap?.call(item),
             child: widget.isContinueRow
-                ? ContinueCard(item: item, progress: widget.progress[item.id])
+                ? ContinueCard(
+                    item: item,
+                    progress: widget.progress[item.id],
+                    heroTag: widget.enableHero
+                        ? '$_surfaceId:${item.id}'
+                        : null,
+                  )
                 : PosterCard(
                     item: item,
                     progress: widget.progress[item.id],
                     watched: widget.watched.contains(item.id),
                     unwatchedCount: widget.unwatchedCounts[item.id],
+                    heroTag: widget.enableHero
+                        ? '$_surfaceId:${item.id}'
+                        : null,
                   ),
           ),
         ),

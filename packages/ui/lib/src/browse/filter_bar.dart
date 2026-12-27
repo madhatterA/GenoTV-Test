@@ -1,6 +1,5 @@
 import '../l10n/genre_labels.dart';
 import '../l10n_gen/app_strings.dart';
-import '../l10n/formatters.dart';
 
 import 'dart:math' as math;
 
@@ -14,28 +13,39 @@ import '../platform/adaptive_behavior.dart';
 import '../platform/form_factor.dart';
 import '../theme/rivulet_tokens.dart';
 import 'choice_dialog.dart';
+import 'filter_panel.dart';
 import 'title_query.dart';
-import 'year_picker.dart';
 
-/// The filter and sort bar of the paged grids (DESIGN_SPEC §8.2): a row of
-/// [AppChip]s that scrolls sideways — year, country, one chip per genre, then
-/// a `Clear` chip while any filter is active, and the sort chip with its
-/// `sortAscending` icon at the end. Chips are keyed
-/// `filter-chip-<i>` in that order.
+/// The compact filter and sort bar of the paged grids (DESIGN_SPEC §8.2): a
+/// single left-aligned, horizontally scrolling row of [AppChip]s starting with
+/// the `Filters` trigger (with active count badge), followed by up to
+/// [maxBarGenres] quick-pick genre chips, a `Clear` chip while any filter is
+/// active, and the compact sort chip. Full filters (years, countries, all
+/// genres, minimum IMDb rating, content filters, and sort) live in
+/// [FilterPanel]. Quick-pick/clear/sort chips are keyed `filter-chip-<i>` in
+/// order; the Filters trigger is keyed `filter-panel-trigger`.
 class FilterBar extends StatefulWidget {
   const FilterBar({
     required this.query,
     required this.onChanged,
     this.genres = const [],
     this.countries = const [],
+    this.showContentFilters = false,
     this.primary = false,
     this.autofocus = false,
     super.key,
   });
+  static const int maxBarGenres = 5;
+
   final TitleQuery query;
   final ValueChanged<TitleQuery> onChanged;
   final List<TitleFilterOption<int>> genres;
   final List<TitleFilterOption<String>> countries;
+
+  /// Controls whether optional non-feature Discover filters (`Shorts`,
+  /// `Upcoming`, `Reality / Talk / Docs`) are shown inside [FilterPanel].
+  /// Content filters are never rendered directly in the top bar.
+  final bool showContentFilters;
 
   /// Registers the first chip as the page's primary focus element (TV,
   /// DESIGN_SPEC §8.2: the bar is the first focus row).
@@ -81,37 +91,29 @@ class _FilterBarState extends State<FilterBar> {
     TitleSort.title => s.sort_titleAz,
   };
 
-  Future<void> _pickYear(BuildContext context) async {
-    final r = await showYearPicker(
+  Future<void> _openFilterPanel(BuildContext context) async {
+    final updated = await showFilterPanel(
       context,
-      from: query.yearFrom,
-      to: query.yearTo,
+      query: query,
+      genres: genres,
+      countries: countries,
+      showContentFilters:
+          widget.showContentFilters ||
+          query.enableContentFilters ||
+          query.contentClass != null ||
+          query.isReleased != null,
     );
-    if (r == null) return;
-    onChanged(
-      r.from == null
-          ? query.copyWith(clearYears: true)
-          : query.copyWith(yearFrom: r.from, yearTo: r.to),
-    );
+    if (updated != null) onChanged(updated);
   }
 
-  Future<void> _pickCountry(BuildContext context) async {
-    final picked = await showChoiceDialog<String>(
-      context,
-      title: AppStrings.of(context).filter_country,
-      current: query.countryCode ?? '',
-      options: [
-        (value: '', label: AppStrings.of(context).filter_allCountries),
-        for (final o in countries) (value: o.value, label: o.label),
-      ],
-    );
-    if (picked == null) return;
-    onChanged(
-      picked == ''
-          ? query.copyWith(clearCountry: true)
-          : query.copyWith(countryCode: picked),
-    );
-  }
+  int _activeFilterCount(TitleQuery q) =>
+      q.genreIds.length +
+      q.countryCodes.length +
+      (q.yearFrom != null ? 1 : 0) +
+      (q.contentClass != null ? 1 : 0) +
+      (q.isReleased != null ? 1 : 0) +
+      (q.tag != null ? 1 : 0) +
+      (q.minImdb != null ? 1 : 0);
 
   Future<void> _pickSort(BuildContext context) async {
     final picked = await showChoiceDialog<TitleSort>(
@@ -130,38 +132,10 @@ class _FilterBarState extends State<FilterBar> {
   Widget build(BuildContext context) {
     final q = query;
     final formFactor = AdaptiveBehavior.formFactorOf(context);
+    final strings = AppStrings.of(context);
+    final topGenres = genres.take(FilterBar.maxBarGenres);
     final chips = <AppChip Function(Key key)>[
-      (key) => AppChip(
-        key: key,
-        focusNode: _first,
-        autofocus: widget.autofocus,
-        label: q.yearFrom == null
-            ? AppStrings.of(context).common_anyYear
-            : q.yearFrom == q.yearTo
-            ? formatYear(context, q.yearFrom!)
-            : AppStrings.of(context).filter_yearRange(
-                formatYear(context, q.yearFrom!),
-                formatYear(context, q.yearTo ?? q.yearFrom!),
-              ),
-        selected: q.yearFrom != null,
-        onActivate: () => _pickYear(context),
-      ),
-      if (countries.isNotEmpty)
-        (key) => AppChip(
-          key: key,
-          label: q.countryCode == null
-              ? AppStrings.of(context).filter_allCountries
-              : countries
-                    .firstWhere(
-                      (o) => o.value == q.countryCode,
-                      orElse: () =>
-                          TitleFilterOption(q.countryCode!, q.countryCode!),
-                    )
-                    .label,
-          selected: q.countryCode != null,
-          onActivate: () => _pickCountry(context),
-        ),
-      for (final o in genres)
+      for (final o in topGenres)
         (key) => AppChip(
           key: key,
           label: genreLabel(context, o.label, id: o.value),
@@ -174,23 +148,37 @@ class _FilterBarState extends State<FilterBar> {
             ),
           ),
         ),
-      if (q.genreIds.isNotEmpty || q.countryCode != null || q.yearFrom != null)
+      if (q.genreIds.isNotEmpty ||
+          q.countryCodes.isNotEmpty ||
+          q.yearFrom != null ||
+          q.contentClass != null ||
+          q.isReleased != null ||
+          q.tag != null ||
+          q.minImdb != null)
         (key) => AppChip(
           key: key,
           icon: PhosphorIconsRegular.x,
-          label: AppStrings.of(context).common_clear,
+          label: strings.common_clear,
           onActivate: () => onChanged(
-            q.copyWith(genreIds: [], clearCountry: true, clearYears: true),
+            q.copyWith(
+              genreIds: [],
+              clearCountry: true,
+              clearYears: true,
+              clearContentClass: true,
+              clearIsReleased: true,
+              clearTag: true,
+              clearMinImdb: true,
+            ),
           ),
         ),
       (key) => AppChip(
         key: key,
         icon: PhosphorIconsRegular.sortAscending,
-        label: AppStrings.of(context)
-            .filter_sortBy(_sortLabel(AppStrings.of(context), q.sort)),
+        label: strings.filter_sortBy(_sortLabel(strings, q.sort)),
         onActivate: () => _pickSort(context),
       ),
     ];
+    final activeCount = _activeFilterCount(q);
     // The ring and hover growth of a chip sit outside its box.
     const room = RivuletSpacing.s4;
     final chipHeight = formFactor == FormFactor.tv ? 44.0 : 36.0;
@@ -199,23 +187,45 @@ class _FilterBarState extends State<FilterBar> {
     return SizedBox(
       width: double.infinity,
       height: height,
-      // Every chip is built so directional focus can reach the far end.
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        padding: EdgeInsets.symmetric(
-          horizontal: RivuletSpacing.gutterOf(context),
-          vertical: room,
-        ),
-        child: Row(
-          children: [
-            for (var i = 0; i < chips.length; i++) ...[
-              if (i > 0) const SizedBox(width: RivuletSpacing.s8),
-              LineEndStop(
-                active: i == chips.length - 1,
-                child: chips[i](ValueKey<String>('filter-chip-$i')),
-              ),
-            ],
-          ],
+      // Keep the bar flowing strictly from the left edge in every locale
+      // (including RTL/Farsi); Persian text inside AppChip still shapes RTL.
+      child: Directionality(
+        textDirection: TextDirection.ltr,
+        child: Align(
+          alignment: Alignment.centerLeft,
+          // Every chip is built so directional focus can reach the far end.
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: EdgeInsets.symmetric(
+              horizontal: RivuletSpacing.gutterOf(context),
+              vertical: room,
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.start,
+              textDirection: TextDirection.ltr,
+              children: [
+                AppChip(
+                  key: const ValueKey<String>('filter-panel-trigger'),
+                  focusNode: _first,
+                  autofocus: widget.autofocus,
+                  icon: PhosphorIconsRegular.slidersHorizontal,
+                  label: activeCount > 0
+                      ? strings.filter_filtersCount(activeCount)
+                      : strings.filter_filters,
+                  selected: activeCount > 0,
+                  onActivate: () => _openFilterPanel(context),
+                ),
+                for (var i = 0; i < chips.length; i++) ...[
+                  const SizedBox(width: RivuletSpacing.s8),
+                  LineEndStop(
+                    active: i == chips.length - 1,
+                    child: chips[i](ValueKey<String>('filter-chip-$i')),
+                  ),
+                ],
+              ],
+            ),
+          ),
         ),
       ),
     );

@@ -33,6 +33,8 @@ class ErrorView extends StatefulWidget {
     required this.failure,
     this.onRetry,
     this.onBack,
+    this.onSecondary,
+    this.secondaryLabel,
     this.message,
     this.hasUsableContent = false,
     this.logger,
@@ -46,6 +48,11 @@ class ErrorView extends StatefulWidget {
   final AppFailure failure;
   final VoidCallback? onRetry;
   final VoidCallback? onBack;
+
+  /// Optional secondary action button (e.g. Switch source / Browse) rendered
+  /// beside the primary Retry button when supplied.
+  final VoidCallback? onSecondary;
+  final String? secondaryLabel;
   final String? message;
   final bool hasUsableContent;
   final AppLogger? logger;
@@ -102,6 +109,10 @@ class _ErrorViewState extends State<ErrorView> {
             stack: failure.stack,
           ),
         );
+    final technical = technicalDetailForFailure(widget.failure);
+    final detailLine = technical == null
+        ? widget.failure.code
+        : '${widget.failure.code}\n$technical';
     final tokens = RivuletTokens.of(context);
     final colors = tokens.colors;
     final opaque = UiAccessibility.opaqueOf(context);
@@ -135,8 +146,9 @@ class _ErrorViewState extends State<ErrorView> {
           const SizedBox.shrink()
         else if (tv)
           AppText(
-            widget.failure.code,
+            detailLine,
             key: const ValueKey<String>('error-code-detail'),
+            textAlign: TextAlign.center,
             style: tokens.typeStyles.caption,
           )
         else ...<Widget>[
@@ -148,30 +160,52 @@ class _ErrorViewState extends State<ErrorView> {
           ),
           if (_showCode) ...<Widget>[
             AppText(
-              widget.failure.code,
+              detailLine,
               key: const ValueKey<String>('error-code-detail'),
+              textAlign: TextAlign.center,
               style: tokens.typeStyles.caption,
             ),
-            // Code and message only: never the URL or a token.
+            // Code, plain message, and technical cause only: never URL or token.
             AppTextButton(
               key: const ValueKey<String>('error-copy'),
               label: strings.state_copyDetails,
               onActivate: () => Clipboard.setData(
-                ClipboardData(text: '${widget.failure.code}\n$message'),
+                ClipboardData(text: '$detailLine\n$message'),
               ),
             ),
           ],
         ],
         const SizedBox(height: RivuletSpacing.s16),
-        if (widget.onRetry != null)
+        if (widget.onRetry != null && widget.onSecondary != null)
+          Wrap(
+            alignment: WrapAlignment.center,
+            spacing: RivuletSpacing.s12,
+            runSpacing: RivuletSpacing.s8,
+            children: [
+              AppButton.primary(
+                focusNode: _action,
+                autofocus: !widget.hasUsableContent,
+                onActivate: widget.onRetry,
+                icon: PhosphorIconsRegular.arrowsClockwise,
+                label:
+                    (widget.primaryLabel ?? labels?.retry ?? strings.common_retry),
+              ),
+              AppButton.secondary(
+                key: const ValueKey<String>('error-secondary-action'),
+                onActivate: widget.onSecondary,
+                label: widget.secondaryLabel ?? strings.state_switchSource,
+              ),
+            ],
+          )
+        else if (widget.onRetry != null)
           AppButton.primary(
             focusNode: _action,
             autofocus: !widget.hasUsableContent,
             onActivate: widget.onRetry,
             icon: PhosphorIconsRegular.arrowsClockwise,
             label: (widget.primaryLabel ?? labels?.retry ?? strings.common_retry),
-          ),
-        if (widget.onRetry == null)
+          )
+        else
           AppButton.secondary(
             focusNode: _action,
             autofocus: !widget.hasUsableContent,

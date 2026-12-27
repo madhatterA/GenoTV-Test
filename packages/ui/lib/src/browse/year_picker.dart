@@ -285,7 +285,9 @@ class _Wheel extends StatelessWidget {
                   borderRadius: BorderRadius.circular(RivuletRadius.medium),
                   border: Border.all(
                     color: Focus.of(context).hasFocus
-                        ? c.accent
+                        ? c.focusRingColor(
+                            highContrast: MediaQuery.highContrastOf(context),
+                          )
                         : Colors.transparent,
                     width: 2,
                   ),

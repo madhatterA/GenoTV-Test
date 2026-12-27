@@ -26,6 +26,11 @@ export 'src/lifecycle/playback_lifecycle_service.dart';
 export 'src/window/window_service.dart';
 export 'src/process/open_file_limit.dart';
 export 'src/process/playback_memory.dart';
+export 'src/update/app_update_controller.dart';
+export 'src/update/github_release_checker.dart';
+export 'src/update/platform_update_installer.dart';
+export 'src/update/sha256_digest.dart';
+export 'src/update/update_version.dart';
 
 import 'package:contracts/contracts.dart';
 

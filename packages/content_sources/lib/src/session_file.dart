@@ -20,6 +20,9 @@ Future<void> migrateHomeSessions(Directory target, {String? home}) async {
   for (final name in [
     'moviejavan',
     'film2media',
+    'valamovie',
+    'zarfilm',
+    'dlrooz',
     '30nama',
     'digimoviez',
     'tmdb',
@@ -43,6 +46,19 @@ Future<String> readSessionToken(File file, String key) async {
     // Missing, unreadable and malformed sessions have the same user action.
   }
   throw const ContentSourceFailure.authRequired();
+}
+
+/// Fast synchronous check for whether [file] contains a non-empty [key] token.
+/// Never performs network requests.
+bool hasSessionTokenSync(File file, String key) {
+  try {
+    if (!file.existsSync()) return false;
+    final json = jsonDecode(file.readAsStringSync());
+    final token = json is Map ? json[key] : null;
+    return token is String && token.trim().isNotEmpty;
+  } catch (_) {
+    return false;
+  }
 }
 
 Future<void> writeSession(File file, Map<String, String> session) async {

@@ -21,12 +21,19 @@ class PackagingTest(unittest.TestCase):
             engine.write_bytes(target.encode())
             self.engines[target] = engine
             built = self.cache / ('build/intermediate/frameworks_' + target + '-arm64-video-default')
-            for name, version in [('Avcodec', '60.3'), ('Avutil', '58.2'), ('Avfilter', '9.3')]:
+            for name, version in [
+                ('Avcodec', '60.3'),
+                ('Avutil', '58.2'),
+                ('Avfilter', '9.3'),
+                ('Avformat', '60.3'),
+                ('Swresample', '4.10'),
+                ('Swscale', '7.1'),
+            ]:
                 folder = built / (name + '.' + version + '.framework')
                 folder.mkdir(parents=True)
                 (folder / (name + '.' + version)).write_bytes((name + target).encode())
                 (folder / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleExecutable': name + '.' + version}))
-        for name in ['Mpv', 'Avcodec', 'Avutil', 'Avfilter']:
+        for name in ['Mpv', 'Avcodec', 'Avutil', 'Avfilter', 'Avformat', 'Swresample', 'Swscale']:
             xc = self.frameworks / (name + '.xcframework')
             items = []
             for target in self.engines:
@@ -53,7 +60,7 @@ class PackagingTest(unittest.TestCase):
         self.assertEqual(info['CFBundleIdentifier'], 'com.github.media-kit.Avcodec')
         self.assertEqual((folder / 'Avcodec').read_bytes(), b'Avcodeciossimulator')
         self.assertTrue(any(args[:4] == ['install_name_tool', '-change', '@rpath/Avutil.58.2.framework/Avutil.58.2', '@rpath/Avutil.framework/Avutil'] for args in self.commands))
-        self.assertEqual(sum(args[:3] == ['codesign', '--verify', '--strict'] for args in self.commands), 8)
+        self.assertEqual(sum(args[:3] == ['codesign', '--verify', '--strict'] for args in self.commands), 14)
 
     def test_initial_sign_repairs_layout_before_install_name_changes(self):
         packaging.package_frameworks(self.frameworks, self.cache, self.engines, command=self.command)

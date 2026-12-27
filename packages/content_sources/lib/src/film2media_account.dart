@@ -33,8 +33,12 @@ class Film2MediaAccount {
   _Film2MediaChallengeState? _challenge;
   final List<_ScopedCookie> _cookies = [];
   int _sessionRevision = 0;
+  DateTime? _lastVerifiedAt;
+  int _lastVerifiedRevision = -1;
 
   int get sessionRevision => _sessionRevision;
+
+  static const _verifyCacheTtl = Duration(seconds: 30);
 
   static const _siteDomains = {'f2mn.top', 'honaryab.top', 'tejaratban.top'};
   static const _authDomains = {'ravinaz.top', 'myf2ms.top', ..._siteDomains};
@@ -69,6 +73,40 @@ class Film2MediaAccount {
     return normalized.replace(path: '', query: null, fragment: null);
   }
 
+  /// Fast synchronous local check for whether a non-expired WordPress login
+  /// cookie exists for the current origin (no network calls).
+  bool get hasSessionSync {
+    try {
+      final current = origin;
+      if (_activeOrigin == current && _hasLoginCookie) return true;
+      if (!sessionFile.existsSync()) return false;
+      final saved = jsonDecode(sessionFile.readAsStringSync());
+      if (saved is! Map || saved['origin'] != current.origin) return false;
+      final rawCookies = saved['cookies'];
+      if (rawCookies is! String) return false;
+      final decoded = jsonDecode(rawCookies);
+      if (decoded is! List) return false;
+      final now = DateTime.now();
+      for (final item in decoded) {
+        if (item is! Map) continue;
+        final name = item['name'];
+        final value = item['value'];
+        if (name is String &&
+            name.startsWith('wordpress_logged_in') &&
+            value is String &&
+            value.isNotEmpty) {
+          final expires = item['expires'] is String
+              ? DateTime.tryParse(item['expires'] as String)
+              : null;
+          if (expires == null || expires.isAfter(now)) return true;
+        }
+      }
+      return false;
+    } on Object {
+      return false;
+    }
+  }
+
   Future<bool> get signedIn async {
     try {
       await _prepareOrigin();
@@ -78,7 +116,19 @@ class Film2MediaAccount {
         await signOut();
         return false;
       }
-      return _hasLoginCookie && await _verifiedProfile() != null;
+      if (!_hasLoginCookie) return false;
+      final checkedAt = _lastVerifiedAt;
+      if (_lastVerifiedRevision == _sessionRevision &&
+          checkedAt != null &&
+          DateTime.now().difference(checkedAt) < _verifyCacheTtl) {
+        return true;
+      }
+      final verified = await _verifiedProfile() != null;
+      if (verified) {
+        _lastVerifiedRevision = _sessionRevision;
+        _lastVerifiedAt = DateTime.now();
+      }
+      return verified;
     } on FormatException {
       await signOut();
       return false;
@@ -90,6 +140,7 @@ class Film2MediaAccount {
 
   Future<Film2MediaCaptcha> beginLogin() async {
     _sessionRevision++;
+    _invalidateVerifyCache();
     await _prepareOrigin();
     _challenge = null;
     final profile = await _getFollowingRedirects(origin.resolve('/profile/'));
@@ -224,6 +275,8 @@ class Film2MediaAccount {
         return 'Sign-in could not be verified. Refresh the CAPTCHA and try again.';
       }
       _sessionRevision++;
+      _lastVerifiedRevision = _sessionRevision;
+      _lastVerifiedAt = DateTime.now();
       await _saveSession();
       verified = true;
       return null;
@@ -235,6 +288,7 @@ class Film2MediaAccount {
       if (!verified) {
         _signedInOrigin = null;
         _cookies.clear();
+        _invalidateVerifyCache();
       }
     }
   }
@@ -244,6 +298,7 @@ class Film2MediaAccount {
     _challenge = null;
     _signedInOrigin = null;
     _cookies.clear();
+    _invalidateVerifyCache();
     await deleteSession(sessionFile);
   }
 
@@ -352,6 +407,7 @@ class Film2MediaAccount {
       _challenge = null;
       _signedInOrigin = null;
       _cookies.clear();
+      _invalidateVerifyCache();
       await deleteSession(sessionFile);
     }
     _activeOrigin = next;
@@ -575,6 +631,11 @@ class Film2MediaAccount {
           label.contains('خروج');
     });
     return !loginForm && hasLogout;
+  }
+
+  void _invalidateVerifyCache() {
+    _lastVerifiedAt = null;
+    _lastVerifiedRevision = -1;
   }
 
   bool get _hasLoginCookie =>

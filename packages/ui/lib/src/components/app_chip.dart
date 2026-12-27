@@ -5,11 +5,12 @@ import '../focus/focusable_action.dart';
 import '../l10n/app_text.dart';
 import '../platform/adaptive_behavior.dart';
 import '../platform/app_haptics.dart';
+import '../platform/form_factor.dart';
 import '../theme/rivulet_tokens.dart';
-import 'tinted_surface.dart';
 
-/// A filter chip (DESIGN_SPEC §9.7): `tintFill`, `full` radius (capsule); selected is
-/// an `accent` fill with `onAccent` text.
+/// Option 1 Apple TV+/Infuse squircle filter chip (`10 px` radius):
+/// calm translucent `tintFill` idle state; matte Warm Ivory `primaryFill`
+/// active state with deep `onPrimary` ink.
 class AppChip extends StatelessWidget {
   const AppChip({
     required this.label,
@@ -37,35 +38,13 @@ class AppChip extends StatelessWidget {
     final tokens = RivuletTokens.of(context);
     final colors = tokens.colors;
     final ff = AdaptiveBehavior.formFactorOf(context);
-    final radius = BorderRadius.circular(RivuletRadius.full);
+    final radius = BorderRadius.circular(RivuletRadius.control);
+    final duration = ff == FormFactor.tv
+        ? Duration.zero
+        : effectiveDuration(context, RivuletMotion.fast);
     // Selected = fill + check; focus = ring only (never the same signal).
-    final glyph = icon ?? (selected ? PhosphorIconsBold.check : null);
-    final foreground = selected ? colors.onAccent : colors.textPrimary;
-    final text = Padding(
-      padding: EdgeInsets.symmetric(
-        horizontal: RivuletControlSize.s.horizontalPadding(ff),
-      ),
-      child: Center(
-        widthFactor: 1,
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            if (glyph != null) ...<Widget>[
-              Icon(glyph, size: RivuletControlSize.s.glyph(ff), color: foreground),
-              SizedBox(width: RivuletControlSize.s.iconGap(ff)),
-            ],
-            Flexible(
-              child: AppText(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: tokens.typeStyles.label.copyWith(color: foreground),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
+    final glyphSize = RivuletControlSize.s.glyph(ff);
+    final iconGap = RivuletControlSize.s.iconGap(ff);
     return FocusableAction(
       onActivate: onActivate == null
           ? null
@@ -84,15 +63,84 @@ class AppChip extends StatelessWidget {
         constraints: BoxConstraints(
           minHeight: RivuletControlSize.s.height(ff),
         ),
-        child: selected
-            ? DecoratedBox(
-                decoration: BoxDecoration(
-                  color: colors.accent,
-                  borderRadius: radius,
+        child: TweenAnimationBuilder<double>(
+          tween: Tween<double>(end: selected ? 1.0 : 0.0),
+          duration: duration,
+          curve: RivuletMotion.easeOut,
+          builder: (context, rawT, _) {
+            final t = rawT.clamp(0.0, 1.0);
+            final foreground = Color.lerp(
+              colors.textPrimary,
+              colors.onPrimary,
+              t,
+            )!;
+            final Widget leading;
+            if (icon != null) {
+              leading = Padding(
+                key: ValueKey<String>('glyph-${icon!.codePoint}'),
+                padding: EdgeInsetsDirectional.only(end: iconGap),
+                child: Icon(icon, size: glyphSize, color: foreground),
+              );
+            } else if (t <= 0) {
+              leading = const SizedBox.shrink(key: ValueKey<String>('no-glyph'));
+            } else {
+              leading = ClipRect(
+                child: Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  widthFactor: t,
+                  child: Opacity(
+                    opacity: t,
+                    child: Padding(
+                      key: ValueKey<String>(
+                        'glyph-${PhosphorIconsBold.check.codePoint}',
+                      ),
+                      padding: EdgeInsetsDirectional.only(end: iconGap),
+                      child: Icon(
+                        PhosphorIconsBold.check,
+                        size: glyphSize,
+                        color: foreground,
+                      ),
+                    ),
+                  ),
                 ),
-                child: text,
-              )
-            : TintedSurface(radius: RivuletRadius.full, child: text),
+              );
+            }
+            return DecoratedBox(
+              decoration: BoxDecoration(
+                color: Color.lerp(colors.tintFill, colors.primaryFill, t),
+                borderRadius: radius,
+                border: Border.all(
+                  color: Color.lerp(colors.hairline, colors.primaryFill, t)!,
+                ),
+              ),
+              child: Padding(
+                padding: EdgeInsets.symmetric(
+                  horizontal: RivuletControlSize.s.horizontalPadding(ff),
+                ),
+                child: Center(
+                  widthFactor: 1,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      leading,
+                      Flexible(
+                        child: AppText(
+                          label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          opticalCenter: true,
+                          style: tokens.typeStyles.label.copyWith(
+                            color: foreground,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
       ),
     );
   }

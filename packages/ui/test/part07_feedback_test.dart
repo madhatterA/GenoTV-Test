@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:contracts/contracts.dart' show MediaItem, MediaKind;
 import 'package:contracts/fakes.dart';
 import 'package:flutter/foundation.dart';
@@ -15,6 +17,14 @@ import 'support/surface_size.dart';
 class _Repo extends FakeFavouritesRepository {
   final List<(String, bool)> calls = <(String, bool)>[];
   bool fail = false;
+  Completer<bool>? isFavouriteGate;
+
+  @override
+  Future<bool> isFavourite(String mediaId) async {
+    final gate = isFavouriteGate;
+    if (gate != null) return gate.future;
+    return super.isFavourite(mediaId);
+  }
 
   @override
   Future<void> setFavourite(String mediaId, bool value) async {
@@ -30,6 +40,7 @@ Future<void> _pumpDetail(
   required Size size,
   required PlatformCapabilities caps,
   required bool tv,
+  bool loading = false,
 }) async {
   debugDefaultTargetPlatformOverride = TargetPlatform.android;
   tester.view.physicalSize = size;
@@ -47,8 +58,9 @@ Future<void> _pumpDetail(
           child: FavouritesScope(
             repository: repo,
             child: MovieDetailScreen(
+              loading: loading,
               presentation: moviePresentation(),
-              onPlay: () {},
+              onPlay: loading ? null : () {},
               onTrailerTap: (_) {},
               onLinkTap: (_) {},
             ),
@@ -276,4 +288,38 @@ void main() {
       await tester.pumpAndSettle(const Duration(seconds: 6));
     });
   });
+
+  _test(
+    'detail-like stays interactive while loading and awaits initial isFavourite before toggling',
+    (tester) async {
+      final gate = Completer<bool>();
+      final repo = _Repo()..isFavouriteGate = gate;
+      final presentation = moviePresentation();
+      await repo.setFavourite(presentation.item.id, true);
+      repo.calls.clear();
+
+      await _pumpDetail(
+        tester,
+        repo,
+        size: const Size(1280, 800),
+        caps: const PlatformCapabilities(),
+        tv: false,
+        loading: true,
+      );
+
+      // Tap while both DetailSkeleton(loading: true) and isFavourite are pending.
+      await tester.tap(_like);
+      await tester.pump();
+      expect(repo.calls, isEmpty);
+
+      // Initial load resolves as liked=true -> the tap flips true -> false (unlike),
+      // never a stale false -> true.
+      gate.complete(true);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(repo.calls.single, (presentation.item.id, false));
+      await tester.pump(const Duration(seconds: 6));
+      await tester.pump(const Duration(milliseconds: 400));
+    },
+  );
 }

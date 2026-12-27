@@ -565,17 +565,43 @@ void main() {
       });
     },
   );
+
+  test(
+    'S37: RoutedNetworkImage.sized wraps ImageProvider in ResizeImage with DPR-scaled bounds',
+    () {
+      final w = RoutedNetworkImage.decodeDimension(160, 2.0);
+      final h = RoutedNetworkImage.decodeDimension(240, 2.0);
+      expect(w, 350);
+      expect(h, 500);
+
+      final resized = RoutedNetworkImage.sized(
+        'https://img.genotv.net/t/p/w342/poster.jpg',
+        decodeWidth: w,
+        decodeHeight: h,
+      );
+      expect(resized, isA<ResizeImage>());
+      final resizeImage = resized as ResizeImage;
+      expect(resizeImage.width, 350);
+      expect(resizeImage.height, 500);
+      expect(resizeImage.imageProvider, isA<RoutedNetworkImage>());
+
+      final unsized = const RoutedNetworkImage(
+        'https://img.genotv.net/t/p/w342/poster.jpg',
+      ).resized();
+      expect(unsized, isA<RoutedNetworkImage>());
+    },
+  );
 }
 
 void connectionCapTest() {
-  test('picture client opens at most 6 connections per host', () async {
+  test('picture client opens at most 8 connections per host', () async {
     HttpOverrides.global = null; // the test binding blocks real sockets
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final held = <HttpRequest>[];
     server.listen(held.add);
     final client = RoutedNetworkImage.newClient();
-    expect(client.maxConnectionsPerHost, 6);
-    for (var i = 0; i < 12; i++) {
+    expect(client.maxConnectionsPerHost, 8);
+    for (var i = 0; i < 16; i++) {
       unawaited(
         client
             .getUrl(Uri.parse('http://127.0.0.1:${server.port}/$i'))
@@ -584,7 +610,7 @@ void connectionCapTest() {
       );
     }
     await Future<void>.delayed(const Duration(milliseconds: 500));
-    expect(held.length, 6);
+    expect(held.length, 8);
     client.close(force: true);
     await server.close(force: true);
   });

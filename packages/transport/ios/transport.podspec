@@ -57,7 +57,7 @@ Pod::Spec.new do |s|
   # archive (this was the original defect -- see bug_history.md).
   aria2_user_root = '$(PODS_ROOT)/../.symlinks/plugins/transport/ios/libs/libaria2'
   lt_symbols = %w[
-    transport_lt_session_create transport_lt_session_destroy transport_lt_session_last_error
+    transport_lt_session_create transport_lt_session_create_with_state transport_lt_session_destroy transport_lt_session_last_error
     transport_lt_add_magnet transport_lt_add_torrent transport_lt_load_resume
     transport_lt_torrent_remove transport_lt_torrent_close transport_lt_torrent_close_complete
     transport_lt_torrent_metadata_ready transport_lt_torrent_file_count

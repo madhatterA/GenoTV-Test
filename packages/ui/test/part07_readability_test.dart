@@ -38,7 +38,7 @@ void main() {
     expect(tv.label.fontSize, 15);
     expect(tv.caption.fontSize, 14);
     expect(tv.display.fontSize, 34);
-    expect(tv.caption.color, const Color(0xBFFFFFFF));
+    expect(tv.caption.color, const Color(0xC7F6F3EE));
   });
 
   testWidgets('loading label is centred and inside the safe area', (

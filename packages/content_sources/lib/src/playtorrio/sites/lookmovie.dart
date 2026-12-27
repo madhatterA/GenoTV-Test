@@ -51,10 +51,8 @@ class LookMovieScraper extends StreamScraper {
 
         if (res.statusCode == 200) {
           final body = res.body;
-          Future<Object?> decodeBody(String payload) =>
-              Isolate.run(() => jsonDecode(payload));
           final data = body.length > 50 * 1024
-              ? await decodeBody(body)
+              ? await _decodeJsonInIsolate(body)
               : jsonDecode(body);
           if (data is Map &&
               data['result'] is List &&
@@ -92,10 +90,8 @@ class LookMovieScraper extends StreamScraper {
       if (sm != null && sm.group(1) != null) {
         try {
           final body = sm.group(1)!;
-          Future<Object?> decodeBody(String payload) =>
-              Isolate.run(() => jsonDecode(payload));
           final seasons = body.length > 50 * 1024
-              ? await decodeBody(body)
+              ? await _decodeJsonInIsolate(body)
               : jsonDecode(body);
           if (seasons is List) {
             final season = seasons.firstWhere(
@@ -249,3 +245,6 @@ class LookMovieScraper extends StreamScraper {
     }
   }
 }
+
+Future<Object?> _decodeJsonInIsolate(String payload) =>
+    Isolate.run(() => jsonDecode(payload));

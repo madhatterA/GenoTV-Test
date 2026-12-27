@@ -69,6 +69,9 @@ JourneyStep _format(
         allowNaturalEnd
             ? 'playback progress or natural end'
             : 'playback-time 1 s',
+        // Software-decoded 4K60 10-bit HEVC (e.g. DV 8.4 on mid-range phones
+        // whose hardware decoder rejects Main 10 4K60) can take >8 s to reach 1 s.
+        timeoutSec: 20,
       );
     }
     if (selectSubtitle) {

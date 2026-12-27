@@ -445,7 +445,9 @@ void main() {
         context,
       );
       secure.listen((request) async {
-        final probe = request.headers.value(HttpHeaders.rangeHeader) == 'bytes=0-${1024 * 1024 - 1}';
+        final probe =
+            request.headers.value(HttpHeaders.rangeHeader) ==
+            'bytes=0-${RangeSupportProbe.defaultHeadBytes - 1}';
         request.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
         if (probe) {
           request.response

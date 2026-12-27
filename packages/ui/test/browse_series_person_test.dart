@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:contracts/contracts.dart';
+import 'package:contracts/fakes.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -440,6 +442,420 @@ void main() {
       expect(notifications, 1);
       model.selectSeason(2); // repeat select: idempotent
       expect(notifications, 1);
+    });
+  });
+
+  group('watch marks and search person tap (phase-12)', () {
+    testWidgets(
+      'Mark Season as Watched eye icon button toggles watched state and episode badges',
+      (tester) async {
+        final model = _model();
+        addTearDown(model.dispose);
+        final markedCalls = <int>[];
+        await setLogicalSize(tester, const Size(1280, 900));
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: AppStrings.localizationsDelegates,
+            supportedLocales: AppStrings.supportedLocales,
+            theme: AppTheme.dark(tv: false),
+            home: SeriesDetailScreen(
+              presentation: fixtureSeriesPresentation(),
+              viewModel: model,
+              onPlay: (_) {},
+              onMarkSeasonWatched: (season) {
+                markedCalls.add(season);
+                final current = model.season!;
+                model.setSeasonWatched(season, !current.allWatched);
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final buttonFinder = find.byKey(
+          const ValueKey<String>('mark-season-watched'),
+        );
+        expect(buttonFinder, findsOneWidget);
+        expect(find.text('Mark Season as Watched'), findsNothing);
+
+        var button = tester.widget<AppIconButton>(buttonFinder);
+        expect(button.icon, PhosphorIconsRegular.eye);
+        expect(button.semanticLabel, 'Mark Season as Watched');
+        expect(
+          find.byKey(const ValueKey<String>('episode-watched-1-1')),
+          findsNothing,
+        );
+
+        // Tap once -> marks active season watched immediately.
+        await tester.tap(buttonFinder);
+        await tester.pumpAndSettle();
+        expect(markedCalls, <int>[1]);
+        button = tester.widget<AppIconButton>(buttonFinder);
+        expect(button.icon, PhosphorIconsRegular.eyeSlash);
+        expect(button.semanticLabel, 'Mark Unwatched');
+        for (final ep in model.season!.episodes) {
+          expect(ep.watched, isTrue);
+          expect(ep.progress, isNull);
+        }
+        expect(
+          find.byKey(const ValueKey<String>('episode-watched-1-1')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('episode-watched-1-2')),
+          findsOneWidget,
+        );
+        // Season 2 remains untouched.
+        expect(model.seasons[1].allWatched, isFalse);
+
+        // Tap again -> toggles active season back to unwatched.
+        await tester.tap(buttonFinder);
+        await tester.pumpAndSettle();
+        expect(markedCalls, <int>[1, 1]);
+        button = tester.widget<AppIconButton>(buttonFinder);
+        expect(button.icon, PhosphorIconsRegular.eye);
+        expect(button.semanticLabel, 'Mark Season as Watched');
+        expect(
+          find.byKey(const ValueKey<String>('episode-watched-1-1')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('episode-watched-1-2')),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'per-episode watched button toggles independently without playing and dims episode and completed season tab',
+      (tester) async {
+        final model = SeriesViewModel(
+          seasons: <SeriesSeason>[
+            const SeriesSeason(
+              number: 1,
+              title: 'Season 1',
+              episodes: <SeriesEpisode>[
+                SeriesEpisode(
+                  season: 1,
+                  episode: 1,
+                  title: 'S01E01 · First',
+                  duration: Duration(minutes: 40),
+                  description: 'Ep 1 description',
+                ),
+                SeriesEpisode(
+                  season: 1,
+                  episode: 2,
+                  title: 'S01E02 · Second',
+                  duration: Duration(minutes: 42),
+                  description: 'Ep 2 description',
+                ),
+              ],
+            ),
+            const SeriesSeason(
+              number: 2,
+              title: 'Season 2',
+              episodes: <SeriesEpisode>[
+                SeriesEpisode(
+                  season: 2,
+                  episode: 1,
+                  title: 'S02E01 · Next',
+                  duration: Duration(minutes: 45),
+                  description: 'Ep 3 description',
+                ),
+              ],
+            ),
+          ],
+        );
+        addTearDown(model.dispose);
+        final played = <SeriesEpisode>[];
+        await setLogicalSize(tester, const Size(1280, 900));
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: AppStrings.localizationsDelegates,
+            supportedLocales: AppStrings.supportedLocales,
+            theme: AppTheme.dark(tv: false),
+            home: SeriesDetailScreen(
+              presentation: fixtureSeriesPresentation(),
+              viewModel: model,
+              onPlay: played.add,
+              onToggleEpisodeWatched: (ep) {
+                model.setEpisodeWatched(ep.season, ep.episode, !ep.watched);
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final ep1Toggle = find.byKey(
+          const ValueKey<String>('episode-toggle-watched-1-1'),
+        );
+        final ep2Toggle = find.byKey(
+          const ValueKey<String>('episode-toggle-watched-1-2'),
+        );
+        await _reveal(tester, ep2Toggle);
+        await tester.pumpAndSettle();
+
+        expect(
+          tester
+              .widget<Opacity>(
+                find.byKey(const ValueKey<String>('episode-text-1-1')),
+              )
+              .opacity,
+          1.0,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('season-chip-watched-0')),
+          findsNothing,
+        );
+
+        // Toggle episode 1 watched -> does not trigger play, dims episode 1,
+        // season 1 tab stays full opacity because episode 2 is still unwatched.
+        await tester.tap(ep1Toggle);
+        await tester.pumpAndSettle();
+        expect(played, isEmpty);
+        expect(model.seasons[0].episodes[0].watched, isTrue);
+        expect(model.seasons[0].allWatched, isFalse);
+        expect(
+          tester.widget<AppIconButton>(ep1Toggle).icon,
+          PhosphorIconsRegular.eyeSlash,
+        );
+        expect(
+          tester
+              .widget<Opacity>(
+                find.byKey(const ValueKey<String>('episode-text-1-1')),
+              )
+              .opacity,
+          EpisodeRow.watchedOpacity,
+        );
+        expect(
+          tester
+              .widget<Opacity>(
+                find.byKey(const ValueKey<String>('episode-thumb-dim-1-1')),
+              )
+              .opacity,
+          EpisodeRow.watchedOpacity,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('episode-watched-1-1')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('season-chip-watched-0')),
+          findsNothing,
+        );
+
+        // Toggle episode 2 watched -> season 1 is now fully watched and dimmed.
+        await tester.tap(ep2Toggle);
+        await tester.pumpAndSettle();
+        expect(played, isEmpty);
+        expect(model.seasons[0].allWatched, isTrue);
+        final chip0Dim = find.byKey(
+          const ValueKey<String>('season-chip-watched-0'),
+        );
+        expect(chip0Dim, findsOneWidget);
+        expect(tester.widget<Opacity>(chip0Dim).opacity, lessThan(1.0));
+        expect(
+          find.byKey(const ValueKey<String>('season-chip-watched-1')),
+          findsNothing,
+        );
+
+        // Select season 2 -> season 1 chip remains dimmed (unselected opacity).
+        await tester.tap(find.byKey(const ValueKey<String>('season-chip-1')));
+        await tester.pumpAndSettle();
+        expect(tester.widget<Opacity>(chip0Dim).opacity, lessThan(0.7));
+
+        // Return to season 1 and unmark episode 1 -> restores full opacity on
+        // episode 1 and season 1 tab.
+        await tester.tap(find.byKey(const ValueKey<String>('season-chip-0')));
+        await tester.pumpAndSettle();
+        await tester.tap(ep1Toggle);
+        await tester.pumpAndSettle();
+        expect(played, isEmpty);
+        expect(model.seasons[0].episodes[0].watched, isFalse);
+        expect(model.seasons[0].allWatched, isFalse);
+        expect(
+          tester
+              .widget<Opacity>(
+                find.byKey(const ValueKey<String>('episode-text-1-1')),
+              )
+              .opacity,
+          1.0,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('season-chip-watched-0')),
+          findsNothing,
+        );
+      },
+    );
+
+    for (final locale in const <Locale>[Locale('en'), Locale('fa')]) {
+      testWidgets(
+        'mark-season-watched icon button never overlaps season tabs at 390x800 (${locale.languageCode})',
+        (tester) async {
+          final model = SeriesViewModel(
+            seasons: <SeriesSeason>[
+              for (var s = 1; s <= 6; s++)
+                SeriesSeason(
+                  number: s,
+                  title: locale.languageCode == 'fa'
+                      ? 'فصل $s'
+                      : 'Season $s',
+                  episodes: <SeriesEpisode>[
+                    SeriesEpisode(
+                      season: s,
+                      episode: 1,
+                      title: 'S${s}E1 · Episode',
+                      duration: const Duration(minutes: 42),
+                      description: '',
+                    ),
+                  ],
+                ),
+            ],
+          );
+          addTearDown(model.dispose);
+          await setLogicalSize(tester, const Size(390, 800));
+          await tester.pumpWidget(
+            MaterialApp(
+              locale: locale,
+              localizationsDelegates: AppStrings.localizationsDelegates,
+              supportedLocales: AppStrings.supportedLocales,
+              theme: AppTheme.dark(tv: false),
+              home: SeriesDetailScreen(
+                presentation: fixtureSeriesPresentation(),
+                viewModel: model,
+                onPlay: (_) {},
+                onMarkSeasonWatched: (season) {
+                  model.setSeasonWatched(season, !model.season!.allWatched);
+                },
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          final selectorFinder = find.byKey(
+            const ValueKey<String>('season-selector'),
+          );
+          final buttonFinder = find.byKey(
+            const ValueKey<String>('mark-season-watched'),
+          );
+          await _reveal(tester, selectorFinder);
+          await tester.pumpAndSettle();
+
+          expect(tester.takeException(), isNull);
+          expect(find.text('علامت فصل به‌عنوان دیده‌شده'), findsNothing);
+          expect(find.text('Mark Season as Watched'), findsNothing);
+
+          final selectorRect = tester.getRect(selectorFinder);
+          final buttonRect = tester.getRect(buttonFinder);
+          expect(
+            selectorRect.overlaps(buttonRect),
+            isFalse,
+            reason:
+                'season selector $selectorRect overlapped button $buttonRect',
+          );
+          if (locale.languageCode == 'fa') {
+            expect(
+              buttonRect.right,
+              lessThanOrEqualTo(selectorRect.left - RivuletSpacing.s8 + 0.01),
+            );
+          } else {
+            expect(
+              selectorRect.right,
+              lessThanOrEqualTo(buttonRect.left - RivuletSpacing.s8 + 0.01),
+            );
+          }
+          expect(buttonRect.width, lessThanOrEqualTo(56));
+          expect(buttonRect.right, lessThanOrEqualTo(390));
+          expect(buttonRect.left, greaterThanOrEqualTo(0));
+        },
+      );
+    }
+
+    testWidgets(
+      'mediaActionsFor toggles Mark as Watched and Mark Unwatched via ProgressScope',
+      (tester) async {
+        final progress = FakeProgressRepository();
+        const item = MediaItem(
+          id: 'movie-1',
+          title: 'Test Movie',
+          kind: MediaKind.movie,
+          duration: Duration(minutes: 100),
+        );
+        List<MediaContextAction>? actions;
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: AppStrings.localizationsDelegates,
+            supportedLocales: AppStrings.supportedLocales,
+            theme: AppTheme.dark(tv: false),
+            home: ProgressScope(
+              repository: progress,
+              child: Builder(
+                builder: (context) {
+                  return TextButton(
+                    onPressed: () async {
+                      actions = await mediaActionsFor(
+                        context,
+                        item,
+                        onDetails: (_) {},
+                      );
+                    },
+                    child: const Text('load'),
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('load'));
+        await tester.pumpAndSettle();
+        final markAction = actions!.firstWhere(
+          (a) => a.label == 'Mark as Watched',
+        );
+        markAction.onSelected();
+        await tester.pumpAndSettle();
+        expect((await progress.get(item.id))?.completed, isTrue);
+
+        await tester.tap(find.text('load'));
+        await tester.pumpAndSettle();
+        final unmarkAction = actions!.firstWhere(
+          (a) => a.label == 'Mark Unwatched',
+        );
+        unmarkAction.onSelected();
+        await tester.pumpAndSettle();
+        expect(await progress.get(item.id), isNull);
+      },
+    );
+
+    testWidgets('SearchScreen invokes onPersonTap when a person result is tapped', (
+      tester,
+    ) async {
+      UiPerson? tapped;
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: AppStrings.localizationsDelegates,
+          supportedLocales: AppStrings.supportedLocales,
+          theme: AppTheme.dark(tv: false),
+          home: SearchScreen(
+            debounce: Duration.zero,
+            source: (_, _) async => TitlePage(
+              items: const <MediaItem>[],
+              nextPage: null,
+              metadata: const {},
+            ),
+            peopleSearch: (_, {cancel}) async => const <UiPerson>[
+              UiPerson(id: 'nm1', name: 'Bryan Cranston', role: 'Actor'),
+            ],
+            onPersonTap: (p) => tapped = p,
+            onItemTap: (_) {},
+          ),
+        ),
+      );
+      await tester.enterText(find.byType(TextField), 'Bryan');
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Bryan Cranston'));
+      await tester.pump();
+      expect(tapped?.id, 'nm1');
     });
   });
 }

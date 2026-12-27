@@ -976,6 +976,284 @@ void main() {
       expect(insight.rows.value, {'Playback': 'Not playing'});
     },
   );
+
+  group('S50: concurrent StreamSource.open + engine warm-up with 404 fail-fast', () {
+    test('overlaps transport open with engine warm-up once HTTP preflight succeeds', () async {
+      final transportStarted = Completer<void>();
+      final warmUpStarted = Completer<void>();
+      final releaseBoth = Completer<void>();
+      var overlapConfirmed = false;
+      final source = _DelayedSource(
+        onOpen: () async {
+          transportStarted.complete();
+          await warmUpStarted.future.timeout(const Duration(seconds: 2));
+          overlapConfirmed = true;
+          await releaseBoth.future;
+          return _RecordingHandle(1024, null);
+        },
+      );
+      final controller = FakePlaybackController();
+      final session = PlaybackSession(
+        media: _media,
+        streamSource: source,
+        source: _spec(),
+        httpPreflight: (_, _) async => HttpStatus.ok,
+        controllerFactory: () => controller,
+        warmUpController: (_) async {
+          warmUpStarted.complete();
+          await transportStarted.future.timeout(const Duration(seconds: 2));
+          releaseBoth.complete();
+        },
+      );
+      addTearDown(session.dispose);
+
+      await session.start();
+      expect(overlapConfirmed, isTrue);
+      expect(controller.openedUris, hasLength(1));
+    });
+
+    test('ramps demuxer-readahead-secs from 2s to preset target after first frame on direct HTTP', () async {
+      final settings = AppSettings(MemorySettingsStore());
+      final controller = FakePlaybackController();
+      final session = PlaybackSession(
+        media: _media,
+        streamSource: _RecordingSource(
+          handle: (_, _) => _RecordingHandle(1024, null),
+        ),
+        source: _spec(),
+        settings: settings,
+        controllerFactory: () => controller,
+      );
+      addTearDown(session.dispose);
+
+      await session.start();
+      expect(controller.openedEngineOptions.last['demuxer-readahead-secs'], '2');
+      expect(
+        controller.recordedEngineOptions.any(
+          (opts) => opts['demuxer-readahead-secs'] == '120',
+        ),
+        isFalse,
+      );
+
+      await controller.play();
+      await Future<void>.delayed(Duration.zero);
+      expect(
+        controller.recordedEngineOptions.any(
+          (opts) => opts['demuxer-readahead-secs'] == '120',
+        ),
+        isTrue,
+      );
+    });
+
+    test('HTTP 404 preflight fails fast with zero engines and zero transport opens', () async {
+      var opens = 0;
+      var engines = 0;
+      final source = _DelayedSource(
+        onOpen: () async {
+          opens++;
+          return _RecordingHandle(1024, null);
+        },
+      );
+      final session = PlaybackSession(
+        media: _media,
+        streamSource: source,
+        source: _spec(),
+        httpPreflight: (_, _) async => HttpStatus.notFound,
+        controllerFactory: () {
+          engines++;
+          return FakePlaybackController();
+        },
+      );
+      addTearDown(session.dispose);
+
+      await expectLater(
+        session.start(),
+        throwsA(
+          isA<TransportFailure>().having(
+            (e) => e.code,
+            'code',
+            'transport.http.unreachable',
+          ),
+        ),
+      );
+      expect(opens, 0);
+      expect(engines, 0);
+    });
+
+    test('paired teardown disposes warmed controller when overlapped transport open throws', () async {
+      final order = <String>[];
+      final source = _DelayedSource(
+        onOpen: () async {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+          throw const TransportFailure.httpUnreachable(cause: 'boom');
+        },
+      );
+      final session = PlaybackSession(
+        media: _media,
+        streamSource: source,
+        source: SourceSpec(
+          kind: SourceKind.torrentMagnet,
+          uri: Uri.parse('magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567'),
+        ),
+        controllerFactory: () => _RecordingController(order),
+        warmUpController: (_) async => order.add('warmup'),
+      );
+      addTearDown(session.dispose);
+
+      await expectLater(session.start(), throwsA(isA<TransportFailure>()));
+      expect(order, containsAll(['warmup', 'controller.dispose']));
+    });
+  });
+
+  group('S23: 4K60 HEVC Android hardware decode stall recovery and warning', () {
+    test('performs one bounded mediacodec-copy recovery reopen then warns on sustained 0:00 stall', () async {
+      var now = DateTime(2026, 12, 18, 12, 0, 0);
+      final controller = FakePlaybackController();
+      final insight = PlaybackInsight();
+      final logger = MemoryLogger();
+      final session = PlaybackSession(
+        media: _media,
+        streamSource: _RecordingSource(),
+        source: _spec(),
+        controllerFactory: () => controller,
+        insight: insight,
+        logger: logger,
+        enableHwDecodeStallRecovery: true,
+        clock: () => now,
+      );
+      addTearDown(session.dispose);
+
+      await session.start();
+      await controller.play();
+      controller.setDuration(const Duration(minutes: 10));
+      controller.setBufferedAhead(const Duration(seconds: 12));
+      controller.emitDiagnostics({
+        'hwdec-current': 'mediacodec',
+        'video-codec': 'hevc',
+        'video-params/w': '3840',
+        'video-params/h': '2160',
+      });
+      await Future<void>.delayed(Duration.zero);
+
+      // Observe at t=0s and t=3s: not stalled yet.
+      session.checkHwDecodeStallNow();
+      now = now.add(const Duration(seconds: 3));
+      session.checkHwDecodeStallNow();
+      expect(controller.openedUris, hasLength(1));
+      expect(session.decodeFallbackReason.value, isNull);
+
+      // At t=4s: single bounded recovery reopen switches to mediacodec-copy with explicit fallbackReason.
+      now = now.add(const Duration(seconds: 1));
+      session.checkHwDecodeStallNow();
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.openedUris, hasLength(2));
+      expect(controller.openedEngineOptions.last['hwdec'], 'mediacodec-copy');
+      expect(session.decodeFallbackReason.value, isNotNull);
+      expect(session.decodeFallbackReason.value, contains('mediacodec-copy'));
+      expect(insight.decodeFallbackReason.value, contains('mediacodec-copy'));
+      expect(session.decodeStallWarning.value, isFalse);
+
+      // At t=10s (6s after recovery, still at 0:00): emits sustained stall warning and pauses.
+      now = now.add(const Duration(seconds: 6));
+      session.checkHwDecodeStallNow();
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.openedUris, hasLength(2), reason: 'at most one recovery reopen');
+      expect(session.decodeStallWarning.value, isTrue);
+      expect(controller.currentState.isPlaying, isFalse);
+    });
+  });
+
+  group('local BIF sidecar preview (phase-12)', () {
+    test('reads sidecar bytes for localFile and returns null when absent or remote', () async {
+      final dir = await Directory.systemTemp.createTemp('genotv-bif-test-');
+      addTearDown(() => dir.delete(recursive: true));
+      final video = File('${dir.path}/sample.mkv')..writeAsBytesSync(const [1]);
+      final bif = File('${dir.path}/sample.bif')
+        ..writeAsBytesSync(const [0x89, 0x42, 0x49, 0x46]);
+
+      final localBytes = await PlaybackSession.readLocalBifSidecar(
+        SourceSpec(kind: SourceKind.localFile, uri: video.uri),
+      );
+      expect(localBytes, equals(const [0x89, 0x42, 0x49, 0x46]));
+
+      await bif.delete();
+      final missingBytes = await PlaybackSession.readLocalBifSidecar(
+        SourceSpec(kind: SourceKind.localFile, uri: video.uri),
+      );
+      expect(missingBytes, isNull);
+
+      final remoteBytes = await PlaybackSession.readLocalBifSidecar(
+        SourceSpec(
+          kind: SourceKind.httpUrl,
+          uri: Uri.parse('https://example.invalid/sample.mkv'),
+        ),
+      );
+      expect(remoteBytes, isNull);
+
+      final remoteSession = PlaybackSession(
+        media: const MediaItem(
+          id: 'm-remote',
+          title: 'Remote',
+          kind: MediaKind.movie,
+        ),
+        streamSource: _DelayedSource(
+          onOpen: () async => _RecordingHandle(null, null),
+        ),
+        source: SourceSpec(
+          kind: SourceKind.httpUrl,
+          uri: Uri.parse('https://example.invalid/sample.mkv'),
+        ),
+        controllerFactory: FakePlaybackController.new,
+      );
+      expect(remoteSession.thumbnailPreview, isNull);
+      await remoteSession.dispose();
+
+      final localSession = PlaybackSession(
+        media: const MediaItem(
+          id: 'm-local',
+          title: 'Local',
+          kind: MediaKind.movie,
+        ),
+        streamSource: _DelayedSource(
+          onOpen: () async => _RecordingHandle(null, null),
+        ),
+        source: SourceSpec(kind: SourceKind.localFile, uri: video.uri),
+        controllerFactory: FakePlaybackController.new,
+      );
+      expect(localSession.thumbnailPreview, isNotNull);
+      await localSession.dispose();
+    });
+  });
+}
+
+final class _DelayedSource implements StreamSource {
+  _DelayedSource({required this.onOpen});
+  final Future<StreamHandle> Function() onOpen;
+
+  @override
+  Future<StreamHandle> open(
+    SourceSpec spec, {
+    TransportOptions options = const TransportOptions(),
+  }) => onOpen();
+
+  @override
+  Future<int> clearCache() async => 0;
+
+  @override
+  Future<({int have, int? total})> cachedBytes(String sourceKey) async =>
+      (have: 0, total: null);
+
+  @override
+  Future<int?> deleteCached(String sourceKey) async => 0;
+
+  @override
+  Future<bool> keepDownloading(SourceSpec spec) async => false;
+
+  @override
+  Future<void> stopKeeping(String sourceKey) async {}
+
+  @override
+  Map<String, KeepStatus> get keeping => const <String, KeepStatus>{};
 }
 
 class _RecordingSource implements StreamSource {
@@ -1027,6 +1305,11 @@ final class _BlockingProgressRepository implements ProgressRepository {
 
   @override
   Future<PlaybackProgress?> get(String mediaId) async => null;
+
+  @override
+  Future<Map<String, PlaybackProgress>> getMany(
+    Iterable<String> mediaIds,
+  ) async => const <String, PlaybackProgress>{};
 
   @override
   Future<void> upsert(PlaybackProgress progress) async {

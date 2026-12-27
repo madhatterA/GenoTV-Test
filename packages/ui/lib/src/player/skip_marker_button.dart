@@ -275,6 +275,7 @@ class _SkipMarkerButtonState extends State<SkipMarkerButton>
                             widget.marker.kind,
                             strings: AppStrings.of(context),
                           ),
+                          opticalCenter: true,
                           style: tokens.typeStyles.body.copyWith(
                             fontSize: SkipMarkerButton.titleFontSize,
                             fontWeight: FontWeight.w600,

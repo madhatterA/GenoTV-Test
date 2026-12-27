@@ -306,4 +306,59 @@ void main() {
       }
     },
   );
+
+  testWidgets(
+    'SettingsDestination opens ParentalControlsPage and persists safety toggles',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final settings = AppSettings(MemorySettingsStore());
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: AppStrings.localizationsDelegates,
+          supportedLocales: AppStrings.supportedLocales,
+          theme: AppTheme.dark(tv: false),
+          home: AdaptiveBehavior(
+            child: SettingsDestination(
+              settings: settings,
+              logger: MemoryLogger(),
+              parentalControlsPage: (_) =>
+                  ParentalControlsPage(values: settings.values),
+              probe: () async => CapabilityReport(
+                hardwareDecode: true,
+                decoders: const <String>['h264'],
+                hdrOutput: false,
+                hdrFormats: const <String>[],
+                displayModeSwitching: false,
+                audioPassthrough: false,
+                passthroughFormats: const <String>[],
+                diagnostics: const <String, String>{'os': 'macos'},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final row = find.byKey(
+        const ValueKey<String>('section-parental-controls'),
+      );
+      await tester.ensureVisible(row);
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey<String>('parental-controls-section')),
+        findsOneWidget,
+      );
+      expect(settings.values.read<bool>(safetyHideAdultSetting), isTrue);
+      expect(settings.values.read<bool>(safetyHideSoftcoreSetting), isTrue);
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('setting-safety.hideAdult')),
+      );
+      await tester.pumpAndSettle();
+      expect(settings.values.read<bool>(safetyHideAdultSetting), isFalse);
+    },
+  );
 }

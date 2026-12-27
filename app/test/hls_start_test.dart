@@ -170,4 +170,70 @@ void main() {
     await expectLater(resolveHlsStart(uri, tempDir: dir, retryAfter: Duration.zero), throwsA(isA<HttpException>()));
     expect(reads, 2, reason: 'one retry, then the error');
   });
+
+  group('S51: persisted HLS bandwidth with 7-day decay and cold-start 4K cap', () {
+    tearDown(() {
+      configureHlsBandwidthStore(null);
+      clearKnownHlsSpeeds();
+    });
+
+    test('persists bandwidth across simulated restart and decays/expires after 7 days', () async {
+      final dir = await Directory.systemTemp.createTemp('hls-bw-store-');
+      addTearDown(() => dir.delete(recursive: true));
+      final file = File('${dir.path}/hls_bandwidth.json');
+      final t0 = DateTime.utc(2026, 12, 1, 12, 0, 0);
+
+      final store1 = HlsBandwidthStore(file);
+      configureHlsBandwidthStore(store1);
+      rememberHlsSpeed('cdn.persisted.example', 20e6, now: t0);
+      await store1.save();
+
+      // Simulate cold process restart with fresh store & cleared memory cache.
+      configureHlsBandwidthStore(null);
+      clearKnownHlsSpeeds();
+      final store2 = HlsBandwidthStore(file);
+      await store2.load(now: t0.add(const Duration(hours: 6)));
+      configureHlsBandwidthStore(store2);
+
+      // Fresh (< 1 day): exact reading restored.
+      expect(
+        knownHlsSpeed('cdn.persisted.example', now: t0.add(const Duration(hours: 6))),
+        closeTo(20e6, 1),
+      );
+      // Mid-window (4 days): decayed smoothly between 50% and 100%.
+      final decayed = knownHlsSpeed(
+        'cdn.persisted.example',
+        now: t0.add(const Duration(days: 4)),
+      )!;
+      expect(decayed, lessThan(20e6));
+      expect(decayed, greaterThan(10e6));
+      // Expired (>= 7 days): returns null (falls back to cold-start cap).
+      expect(
+        knownHlsSpeed('cdn.persisted.example', now: t0.add(const Duration(days: 7))),
+        isNull,
+      );
+    });
+
+    test('cold start without fresh estimate caps below heavy 4K streams; warm start allows 4K', () {
+      HlsVariant v(int h, int bw) =>
+          HlsVariant(uri: Uri.parse('http://h/${h}p_$bw.m3u8'), bandwidth: bw, height: h);
+      final master = HlsMaster(
+        [
+          v(1080, 5000000),
+          v(1080, 12000000),
+          v(2160, 25000000),
+        ],
+        const {},
+        const {},
+      );
+      final cold = pickVariant(master);
+      expect(cold.height, lessThanOrEqualTo(1080));
+      expect(cold.bandwidth, lessThanOrEqualTo(coldStartMaxBandwidth));
+      expect(cold.bandwidth, 5000000);
+
+      // With a fresh persisted 45 Mbps reading, warm start jumps straight to 4K.
+      final warm = pickVariant(master, speed: 45e6);
+      expect(warm.height, 2160);
+    });
+  });
 }

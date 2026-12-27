@@ -194,4 +194,52 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey<String>('routes-test-again')), findsOneWidget);
   });
+
+  testWidgets('proxy and directProxy use distinct labels in en and fa', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    List<UiRouteTarget> loadProxyTargets() => const [
+      UiRouteTarget(
+        id: 'interface.30nama.com',
+        name: '30nama',
+        rows: [
+          UiRouteRow(label: 'direct', result: UiRouteResult.working),
+          UiRouteRow(label: 'proxy', result: UiRouteResult.working),
+          UiRouteRow(label: 'directProxy', result: UiRouteResult.untested),
+        ],
+      ),
+    ];
+
+    await tester.pumpWidget(
+      _app(
+        NetworkRoutesScreen(load: loadProxyTargets, onTestAgain: () async {}),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Direct'), findsOneWidget);
+    expect(find.text('Backup proxy (Cloudflare)'), findsOneWidget);
+    expect(find.text('Backup proxy (Direct)'), findsOneWidget);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('fa'),
+        localizationsDelegates: AppStrings.localizationsDelegates,
+        supportedLocales: AppStrings.supportedLocales,
+        theme: AppTheme.dark(tv: false),
+        home: NetworkRoutesScreen(
+          load: loadProxyTargets,
+          onTestAgain: () async {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('مستقیم'), findsOneWidget);
+    expect(find.text('پروکسی پشتیبان (کلودفلر)'), findsOneWidget);
+    expect(find.text('پروکسی پشتیبان (مستقیم)'), findsOneWidget);
+    expect(find.text('از طریق پروکسی پشتیبان'), findsNothing);
+  });
 }

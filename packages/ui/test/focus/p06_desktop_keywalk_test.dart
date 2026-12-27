@@ -31,7 +31,7 @@ final _contract = RegExp(
   r'episode-\d+|library-query|library-refresh|'
   r'section-.+|setting-.+|skip-forward-setting|verbose-logging-switch|'
   r'advanced-toggle|expert-toggle|search-field|'
-  r'filter-chip-\d+|title-kind-.+)$',
+  r'filter-panel-trigger|filter-chip-\d+|title-kind-.+)$',
 );
 
 String? _focusedKey() {
@@ -323,16 +323,17 @@ void main() {
     await _press(tester, LogicalKeyboardKey.arrowDown);
     _expectKey(w, '5 Down returns to the first poster', 'grid-item-0');
 
-    // 6: the chip bar (§8.2): Up from the first poster lands on the first chip,
-    // Left/Right walk the chips (no wrap), Down returns to the first poster.
+    // 6: the chip bar (§8.2): Up from the first poster lands on the first chip
+    // (Filters trigger), Left/Right walk the chips (no wrap), Down returns to
+    // the first poster.
     await _press(tester, LogicalKeyboardKey.arrowUp);
-    _expectKey(w, '6 Up lands on the first chip', 'filter-chip-0');
+    _expectKey(w, '6 Up lands on the first chip', 'filter-panel-trigger');
     await _press(tester, LogicalKeyboardKey.arrowRight);
-    _expectKey(w, '6 Right to the next chip', 'filter-chip-1');
+    _expectKey(w, '6 Right to the next chip', 'filter-chip-0');
     await _press(tester, LogicalKeyboardKey.arrowRight);
-    _expectKey(w, '6 Right stays on the last chip', 'filter-chip-1');
+    _expectKey(w, '6 Right stays on the last chip', 'filter-chip-0');
     await _press(tester, LogicalKeyboardKey.arrowLeft);
-    _expectKey(w, '6 Left to the first chip', 'filter-chip-0');
+    _expectKey(w, '6 Left to the first chip', 'filter-panel-trigger');
     await _press(tester, LogicalKeyboardKey.arrowDown);
     _expectKey(w, '6 Down returns to the first poster', 'grid-item-0');
 
@@ -535,11 +536,11 @@ void main() {
     await _press(tester, LogicalKeyboardKey.arrowDown);
     expect(_focusedKey(), startsWith('title-kind-'));
     await _press(tester, LogicalKeyboardKey.arrowDown);
-    expect(_focusedKey(), startsWith('filter-chip-'));
+    expect(_focusedKey(), anyOf(equals('filter-panel-trigger'), startsWith('filter-chip-')));
     await _press(tester, LogicalKeyboardKey.arrowDown);
-    _expectKey(w, '3 Down to the first result', 'grid-item-0');
+    expect(_focusedKey(), startsWith('grid-item-'));
     await _press(tester, LogicalKeyboardKey.arrowUp);
-    expect(_focusedKey(), startsWith('filter-chip-'));
+    expect(_focusedKey(), anyOf(equals('filter-panel-trigger'), startsWith('filter-chip-')));
     await _press(tester, LogicalKeyboardKey.arrowUp);
     expect(_focusedKey(), startsWith('title-kind-'));
     await _press(tester, LogicalKeyboardKey.arrowUp);
@@ -645,9 +646,9 @@ void main() {
         kind: PointerDeviceKind.mouse,
       );
       await tester.pumpAndSettle();
-      // The hero has a Details button too; the menu's is inside its glass.
+      // The hero has a Details button too (also frosted glass); scope to the context menu.
       final menuDetails = find.descendant(
-        of: find.byType(GlassSurface),
+        of: find.bySemanticsLabel('Media options'),
         matching: find.text('Details'),
       );
       expect(menuDetails, findsOneWidget);

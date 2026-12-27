@@ -34,6 +34,7 @@ Widget _page(
   Future<String?> Function()? onDeleteAll,
   Future<String?> Function(DownloadItem)? onKeep,
   Future<void> Function(DownloadItem)? onStop,
+  Future<bool> Function()? isDiskLow,
 }) => _app(
   DownloadsPage(
     load: () async => items(),
@@ -42,6 +43,7 @@ Widget _page(
     onDeleteAll: onDeleteAll ?? () async => null,
     onKeep: onKeep ?? (_) async => null,
     onStop: onStop ?? (_) async {},
+    isDiskLow: isDiskLow,
   ),
 );
 
@@ -149,7 +151,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Downloading 43%'), findsOneWidget);
+    expect(find.text('Downloading 43% · 43.0 MB of 100.0 MB'), findsOneWidget);
     expect(find.byKey(const ValueKey('download-keep-full')), findsNothing);
     await tester.tap(find.byKey(const ValueKey('download-keep-a')));
     await tester.pumpAndSettle();
@@ -178,5 +180,96 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('download-keep-a')));
     await tester.pumpAndSettle();
     expect(kept, 'a');
+  });
+
+  testWidgets('downloading row displays progress, bytes and live speed', (tester) async {
+    tester.view.physicalSize = const Size(1000, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      _page(
+        () => [
+          DownloadItem(
+            id: 'tmdb:tv:2',
+            title: 'Breaking Bad',
+            kind: MediaKind.episode,
+            season: 4,
+            episode: 2,
+            providerName: 'Source A',
+            streamLabel: '1080p',
+            cacheKey: 'bb-s04e02',
+            sourceKey: 'src-bb',
+            keep: DownloadKeep.downloading,
+            have: 512 * 1024 * 1024,
+            total: 1024 * 1024 * 1024,
+            bytesPerSecond: 12 * 1024 * 1024,
+          ),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Downloading 50% · 512.0 MB of 1.0 GB · 12.0 MB/s'),
+      findsOneWidget,
+    );
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('disk-insufficient error on a paused download shows the no-space message', (tester) async {
+    tester.view.physicalSize = const Size(1000, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      _page(
+        () => [
+          DownloadItem(
+            id: 'tmdb:movie:9',
+            title: 'Big Movie',
+            kind: MediaKind.movie,
+            cacheKey: 'big',
+            sourceKey: 'src-big',
+            keep: DownloadKeep.paused,
+            have: 10 * 1024 * 1024,
+            total: 2 * 1024 * 1024 * 1024,
+            error: const TransportFailure.diskInsufficient(cause: 'no space'),
+          ),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Not enough free disk space to download this file.'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('low-disk banner appears only when disk is low and downloads exist', (tester) async {
+    tester.view.physicalSize = const Size(1000, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      _page(() => [_item('a')], isDiskLow: () async => true),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('downloads-low-disk-banner')), findsOneWidget);
+    expect(
+      find.text('Storage space is low. Consider deleting some downloads to free up space.'),
+      findsOneWidget,
+    );
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpWidget(
+      _page(() => [_item('a')], isDiskLow: () async => false),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('downloads-low-disk-banner')), findsNothing);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpWidget(
+      _page(() => const [], isDiskLow: () async => true),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('downloads-low-disk-banner')), findsNothing);
   });
 }

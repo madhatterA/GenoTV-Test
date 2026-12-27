@@ -28,14 +28,52 @@ List<RouteCheck> routeChecks({Uri? metaOverride}) => [
     ),
 ];
 
-/// What the Network routes page shows: every target of [table] with its
-/// routes, results and the one in use. [providerTargets] (row id -> hosts) and
+/// Provider hosts allowlisted on `proxy.genotv.net` and `direct.genotv.net/p`
+/// (matches `provider-upstreams.json` and verified live). Other provider hosts
+/// are direct-only and return 404 from the backup proxy.
+const Set<String> backupProxyAllowedHosts = <String>{
+  'stg-ciera.webpanel.systems',
+  'interface.30nama.com',
+  'digimoviez.com',
+  'server-hi-speed-iran.info',
+  'hostinnegar.com',
+  'windowsdiba.info',
+};
+
+/// Whether [target] (a host authority) is allowlisted on the backup proxy.
+bool usesBackupProxy(String target) =>
+    backupProxyAllowedHosts.contains(target.toLowerCase());
+
+/// Default ordered routes for [target]: backup proxy routes only for
+/// allowlisted hosts, `direct` only for every other provider host.
+List<String> defaultRoutesForTarget(String target) => usesBackupProxy(target)
+    ? const ['direct', 'proxy', 'directProxy']
+    : const ['direct'];
+
+/// Evaluates only the providers for which [isActive] returns true.
+Map<String, List<RouteCheck>> activeProviderChecks(
+  Map<String, List<RouteCheck> Function()> checksByProvider,
+  bool Function(String id) isActive,
+) => {
+  for (final entry in checksByProvider.entries)
+    if (isActive(entry.key)) entry.key: entry.value(),
+};
+
+/// What the Network routes page shows: targets of [table] with their routes,
+/// results and the one in use. [providerTargets] (row id -> hosts) and
 /// [providerNames] name the provider hosts; any other host shows its address.
+/// When [includeOtherTargets] is false, only [metaTarget], [imgTarget] and
+/// targets in [providerTargets] are returned (excluding stale/signed-out hosts
+/// still stored in [table]). [fallbackRoutes] supplies route labels for active
+/// targets not yet registered in [table].
 List<UiRouteTarget> networkRoutes(
   RouteTable table,
   Map<String, Set<String>> providerTargets,
-  Map<String, String> providerNames,
-) {
+  Map<String, String> providerNames, {
+  bool includeOtherTargets = true,
+  Map<String, List<String>> fallbackRoutes = const {},
+  bool Function(String target, String route)? allowRoute,
+}) {
   String? nameOf(String target) {
     for (final e in providerTargets.entries) {
       if (!e.value.contains(target)) continue;
@@ -45,32 +83,53 @@ List<UiRouteTarget> networkRoutes(
     return null;
   }
 
+  final orderedTargets = includeOtherTargets
+      ? table.targets
+      : <String>{
+          metaTarget,
+          imgTarget,
+          for (final targets in providerTargets.values) ...targets,
+        }.toList();
+
   return [
-    for (final target in table.targets)
+    for (final target in orderedTargets)
       if (target == metaTarget ||
           target == imgTarget ||
           nameOf(target) != null ||
-          table.routesFor(target).isNotEmpty)
-        UiRouteTarget(
-          id: target,
-          name: nameOf(target) ?? target,
-          rows: [
-            for (final route in table.routesFor(target))
-              UiRouteRow(
-                label: route.startsWith('http')
-                    ? Uri.parse(route).authority
-                    : route,
-                result: UiRouteResult.values.byName(
-                  table.stateOf(target, route).result.name,
+          (includeOtherTargets && table.routesFor(target).isNotEmpty))
+        () {
+          final existing = table.routesFor(target);
+          final rawRoutes = existing.isNotEmpty
+              ? existing
+              : (fallbackRoutes[target] ?? const <String>[]);
+          final routes = allowRoute == null
+              ? rawRoutes
+              : [
+                  for (final route in rawRoutes)
+                    if (allowRoute(target, route)) route,
+                ];
+          return UiRouteTarget(
+            id: target,
+            name: nameOf(target) ?? target,
+            rows: [
+              for (final route in routes)
+                UiRouteRow(
+                  label: route.startsWith('http')
+                      ? Uri.parse(route).authority
+                      : route,
+                  result: UiRouteResult.values.byName(
+                    table.stateOf(target, route).result.name,
+                  ),
+                  ms: table.stateOf(target, route).ms,
+                  checkedAt: table.stateOf(target, route).checkedAt,
+                  inUse:
+                      routes.isNotEmpty &&
+                      route == routes.first &&
+                      table.reachable(target),
                 ),
-                ms: table.stateOf(target, route).ms,
-                checkedAt: table.stateOf(target, route).checkedAt,
-                inUse:
-                    route == table.routesFor(target).first &&
-                    table.reachable(target),
-              ),
-          ],
-        ),
+            ],
+          );
+        }(),
   ];
 }
 
@@ -94,6 +153,7 @@ class RouteChecker with WidgetsBindingObserver {
     this.away = const Duration(minutes: 10),
     this.every = const Duration(minutes: 30),
     this.afterRun,
+    this.isPaused,
     DateTime Function()? now,
     RouteRunner? runner,
   }) : _now = now ?? DateTime.now,
@@ -110,6 +170,9 @@ class RouteChecker with WidgetsBindingObserver {
 
   /// Started (not awaited) after each run: the Playtorrio site probe.
   final Future<void> Function()? afterRun;
+
+  /// When true, background timer and lifecycle/resume checks defer until idle.
+  final bool Function()? isPaused;
   final DateTime Function() _now;
   final RouteRunner _runner;
 
@@ -128,8 +191,13 @@ class RouteChecker with WidgetsBindingObserver {
       WidgetsBinding.instance.addObserver(this);
       _observing = true;
     }
-    _timer ??= Timer.periodic(every, (_) => unawaited(runNow()));
-    unawaited(runNow());
+    _timer ??= Timer.periodic(every, (_) {
+      if (isPaused?.call() ?? false) return;
+      unawaited(runNow());
+    });
+    if (!(isPaused?.call() ?? false)) {
+      unawaited(runNow());
+    }
   }
 
   /// One run at a time: a call while one is running joins it.
@@ -164,6 +232,24 @@ class RouteChecker with WidgetsBindingObserver {
     }
   }
 
+  /// Default background sleep duration above which [refreshOnResume] kicks off
+  /// a single coalesced background route refresh.
+  static const Duration resumeRefreshThreshold = Duration(seconds: 30);
+
+  /// Triggers a single coalesced background route refresh when resuming from a
+  /// background sleep of at least [minSuspend]. Brief focus changes shorter
+  /// than [minSuspend] are ignored.
+  Future<void> refreshOnResume(
+    Duration suspendedFor, {
+    Duration minSuspend = resumeRefreshThreshold,
+  }) {
+    _leftAt = null;
+    if (suspendedFor < minSuspend || (isPaused?.call() ?? false)) {
+      return Future<void>.value();
+    }
+    return runNow();
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed) {
@@ -172,7 +258,11 @@ class RouteChecker with WidgetsBindingObserver {
     }
     final left = _leftAt;
     _leftAt = null;
-    if (left != null && _now().difference(left) >= away) unawaited(runNow());
+    if (left != null &&
+        _now().difference(left) >= away &&
+        !(isPaused?.call() ?? false)) {
+      unawaited(runNow());
+    }
   }
 
   void dispose() {

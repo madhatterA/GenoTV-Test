@@ -124,7 +124,9 @@ class _PanelRowState extends State<PanelRow> {
               borderRadius: BorderRadius.circular(RivuletRadius.medium),
               border: _focused
                   ? Border.all(
-                      color: widget.tokens.colors.accent,
+                      color: widget.tokens.colors.focusRingColor(
+                        highContrast: highContrast,
+                      ),
                       width: highContrast ? 3 : 2,
                     )
                   : highContrast

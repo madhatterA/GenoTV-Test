@@ -52,9 +52,9 @@ void main() {
           ),
           {'ok': true},
         );
-        // Bounded retry on first door: strictly 3 attempts (1 + 2 retries) on
+        // Bounded retry on first door: strictly 4 attempts (1 + 3 retries) on
         // the first call, then remembered second door serves subsequent calls.
-        expect(firstCalls, 3);
+        expect(firstCalls, 4);
         expect(paths, [
           '$cataloguePath/movie/1?language=en-US',
           '$cataloguePath/omdb/?i=tt1',
@@ -205,14 +205,14 @@ void main() {
         clock: () => now,
       );
 
-      // 3 consecutive failed operations (each strictly 3 attempts = 9 hits)
+      // 3 consecutive failed operations (each strictly 4 attempts = 12 hits)
       // open the circuit; empty genres are never cached.
       for (var op = 1; op <= 3; op++) {
         await expectLater(
           client.genres(isTv: false),
           throwsA(isA<ContentSourceFailure>()),
         );
-        expect(hits, op * 3);
+        expect(hits, op * 4);
       }
       expect(table.circuitStateOf(metaTarget, route), RouteCircuitState.open);
 
@@ -221,7 +221,7 @@ void main() {
         client.genres(isTv: false),
         throwsA(isA<ContentSourceFailure>()),
       );
-      expect(hits, 9);
+      expect(hits, 12);
 
       // After 30s cooldown, server is healthy -> 1 half-open probe restores
       // the primary route and populates genres.
@@ -229,7 +229,7 @@ void main() {
       now = now.add(const Duration(seconds: 30));
       final genres = await client.genres(isTv: false);
       expect(genres.map((g) => g.name), ['Drama']);
-      expect(hits, 10);
+      expect(hits, 13);
       expect(table.circuitStateOf(metaTarget, route), RouteCircuitState.closed);
     },
   );
@@ -290,8 +290,8 @@ void main() {
       fail = true;
       final fallback = await client.trending(isTv: false);
       expect(fallback.single.title, 'Cached Hit');
-      // Strictly 3 bounded attempts (1 initial + 2 retries) before SWR fallback.
-      expect(calls, 4);
+      // Strictly 4 bounded attempts (1 initial + 3 retries) before SWR fallback.
+      expect(calls, 5);
     },
   );
 
@@ -325,4 +325,150 @@ void main() {
       TmdbHelper.metadataGet = null;
     }
   });
+
+  test('T03: genoImageUri normalizes all 5 artwork roles strictly to img.genotv.net', () {
+    expect(
+      genoImageUri('https://image.tmdb.org/t/p/w500/p.jpg', TmdbImageSize.card)
+          .toString(),
+      'https://img.genotv.net/t/p/w342/p.jpg',
+    );
+    expect(
+      genoImageUri('https://img.old.example/t/p/original/b.jpg', TmdbImageSize.backdrop)
+          .toString(),
+      'https://img.genotv.net/t/p/w1280/b.jpg',
+    );
+    expect(
+      genoImageUri('/s.jpg', TmdbImageSize.still).toString(),
+      'https://img.genotv.net/t/p/w300/s.jpg',
+    );
+    expect(
+      genoImageUri('prof.jpg', TmdbImageSize.profile).toString(),
+      'https://img.genotv.net/t/p/w185/prof.jpg',
+    );
+    expect(
+      genoImageUri('/t/p/original/logo.png', TmdbImageSize.logo).toString(),
+      'https://img.genotv.net/t/p/w500/logo.png',
+    );
+  });
+
+  test('S45: MetadataRoutes.getJsonConditional emits If-None-Match and handles 304', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final seenIfNoneMatch = <String?>[];
+    server.listen((req) async {
+      final inm = req.headers.value(HttpHeaders.ifNoneMatchHeader);
+      seenIfNoneMatch.add(inm);
+      if (inm == 'W/"rev-1"') {
+        req.response
+          ..statusCode = HttpStatus.notModified
+          ..headers.set(HttpHeaders.etagHeader, 'W/"rev-1"');
+        await req.response.close();
+        return;
+      }
+      req.response
+        ..headers.contentType = ContentType.json
+        ..headers.set(HttpHeaders.etagHeader, 'W/"rev-1"')
+        ..write('{"ok":true}');
+      await req.response.close();
+    });
+    final table = RouteTable()
+      ..define(metaTarget, ['http://127.0.0.1:${server.port}$cataloguePath']);
+    final http = ProviderHttp(null, BackupRouter(proxyUriOf: (_) => null));
+    addTearDown(http.close);
+    final routes = MetadataRoutes(table, http);
+    addTearDown(routes.close);
+
+    final first = await routes.getJsonConditional(
+      Uri.parse('$builtInMetaRoute/discover/movie?page=1'),
+    );
+    expect(first.notModified, isFalse);
+    expect(first.etag, 'W/"rev-1"');
+    expect(first.json, {'ok': true});
+
+    final second = await routes.getJsonConditional(
+      Uri.parse('$builtInMetaRoute/discover/movie?page=1'),
+      ifNoneMatch: first.etag,
+    );
+    expect(second.notModified, isTrue);
+    expect(second.json, isNull);
+    expect(second.etag, 'W/"rev-1"');
+    expect(seenIfNoneMatch, [null, 'W/"rev-1"']);
+  });
+
+  test(
+    'getJsonConditional decodes >= 40 KB payload with active RequestCancelToken without isolate capture error',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final largePayload = jsonEncode({
+        'id': 1101383,
+        'title': 'Large Detail Payload',
+        'padding': 'x' * (48 * 1024),
+      });
+      expect(largePayload.length, greaterThanOrEqualTo(40 * 1024));
+      server.listen((req) async {
+        req.response
+          ..headers.contentType = ContentType.json
+          ..headers.set(HttpHeaders.etagHeader, 'W/"large-1"')
+          ..write(largePayload);
+        await req.response.close();
+      });
+
+      final table = RouteTable()
+        ..define(metaTarget, ['http://127.0.0.1:${server.port}$cataloguePath']);
+      final http = ProviderHttp(null, BackupRouter(proxyUriOf: (_) => null));
+      addTearDown(http.close);
+      final routes = MetadataRoutes(table, http);
+      addTearDown(routes.close);
+
+      final cancel = RequestCancelToken();
+      final response = await routes.getJsonConditional(
+        Uri.parse('$builtInMetaRoute/movie/1101383?language=en-US'),
+        cancel: cancel,
+      );
+
+      expect(response.notModified, isFalse);
+      expect(response.etag, 'W/"large-1"');
+      final map = response.json! as Map;
+      expect(map['id'], 1101383);
+      expect((map['padding'] as String).length, 48 * 1024);
+    },
+  );
+
+  test(
+    'HTTP 501 from /api/collection/{id} fails fast without retries or tripping route failure',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      var hits = 0;
+      server.listen((req) async {
+        hits++;
+        req.response.statusCode = HttpStatus.notImplemented;
+        await req.response.close();
+      });
+
+      final route = 'http://127.0.0.1:${server.port}$cataloguePath';
+      final table = RouteTable()..define(metaTarget, [route]);
+      final http = ProviderHttp(null, BackupRouter(proxyUriOf: (_) => null));
+      addTearDown(http.close);
+      final routes = MetadataRoutes(
+        table,
+        http,
+        scheduler: ResilientHttpScheduler.metadata(sleep: (_) async {}),
+      );
+      addTearDown(routes.close);
+      final client = TmdbClient(
+        http: http,
+        baseUrl: Uri.parse(route),
+        fetchJson: routes.getJson,
+      );
+      addTearDown(client.close);
+
+      final result = await client.collection(2344);
+      expect(result, isNull);
+      expect(hits, 1);
+      expect(table.failuresInRow(metaTarget, route), 0);
+      expect(table.circuitStateOf(metaTarget, route), RouteCircuitState.closed);
+    },
+  );
 }

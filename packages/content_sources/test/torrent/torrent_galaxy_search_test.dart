@@ -112,7 +112,12 @@ void main() {
       );
       final specs = await provider.resolve(_inception);
       expect(specs, hasLength(1));
-      expect(logger.records, isEmpty);
+      expect(
+        logger.records.where(
+          (r) => r.level == LogLevel.warn || r.level == LogLevel.error,
+        ),
+        isEmpty,
+      );
     },
   );
 

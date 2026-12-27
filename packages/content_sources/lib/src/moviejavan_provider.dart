@@ -37,6 +37,13 @@ class MovieJavanProvider implements SourceProvider {
 
   Uri get api => rebase(_api, Uri.parse(_api.origin), domain?.call());
 
+  /// Route check for the MovieJavan API host (public catalogue page; no user
+  /// credentials sent).
+  List<RouteCheck> routeChecks() => hostChecks(
+    _url('get_movies', {'page': '1'}),
+    parses((b) => jsonDecode(b) is List),
+  );
+
   /// The app's fixed key (same value as the REST API-KEY header).
   static const String _key = '1661e8b60126d9f9';
   static const int _pageSize = 18;
@@ -202,8 +209,8 @@ class MovieJavanProvider implements SourceProvider {
     );
   }
 
-  /// The Persian story of [item] (text after "خلاصه داستان:"), found by IMDb
-  /// id; null when the title is not on MovieJavan or has no description.
+  /// The clean Persian story of [item], found by IMDb id; null when the title
+  /// is not on MovieJavan or has no usable story text.
   Future<String?> persianPlot(MediaItem item) async {
     if (item.imdbId == null) return null;
     final kind = item.kind == MediaKind.episode ? 'tvseries' : 'movie';

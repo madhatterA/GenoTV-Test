@@ -264,6 +264,7 @@ final class Aria2FfiBackend implements Aria2Backend {
   }
 
   static const int _farAheadSlack = 32 * 1024 * 1024;
+  static const int _windowShrinkSlack = 8 * 1024 * 1024;
   static const int _recoveryWindow = 2 * 1024 * 1024;
   static const int _firstWindow = 256 * 1024;
 
@@ -299,33 +300,50 @@ final class Aria2FfiBackend implements Aria2Backend {
         if (updateAhead) {
           job.desired = range;
           final active = job.window?.range;
+          // Only cancel a live window when it is disjoint from the new window
+          // or overshoots it by a wide margin; small shrink steps (e.g.
+          // HttpReadWindow expiring back to 4 MiB during a slow seek) would
+          // otherwise kill aria2 every second before it delivers a byte.
           if (active != null &&
               (range.endInclusive < active.start ||
                   range.start > active.endInclusive ||
-                  active.endInclusive > range.endInclusive)) {
+                  active.endInclusive > range.endInclusive + _windowShrinkSlack)) {
             await _cancelWindow(job);
           }
         } else if (!job.copied.containsRange(range)) {
           final active = job.window?.range;
           final desired = job.desired;
+          final gap = job.copied.firstGapFrom(range.start);
+          final need = ByteRange(
+            gap.start.clamp(range.start, range.endInclusive),
+            range.endInclusive,
+          );
           if (active == null ||
-              range.start < active.start ||
-              range.start > active.endInclusive ||
-              _farAhead(job, active, range)) {
+              need.start < active.start ||
+              need.start > active.endInclusive ||
+              _farAhead(job, active, need)) {
             if (desired == null ||
-                _farAhead(job, active, range) ||
-                range.start < desired.start ||
-                range.start > desired.endInclusive) {
+                _farAhead(job, active, need) ||
+                need.start < desired.start ||
+                need.start > desired.endInclusive) {
               final length = desired?.length ?? range.length;
               job.desired = ByteRange(
-                range.start,
-                (range.start + length - 1).clamp(
+                need.start,
+                (need.start + length - 1).clamp(
                   range.endInclusive,
                   job.totalBytes! - 1,
                 ),
               );
             }
             await _cancelWindow(job);
+            final running = job.through;
+            if (running != null &&
+                !running.finished &&
+                !running.cancelled &&
+                (range.start < running.position ||
+                    range.start - running.position >= _throughReuse)) {
+              running.cancel();
+            }
           }
         }
         if (job.ram == null && job.diskFrozen) return;
@@ -393,12 +411,23 @@ final class Aria2FfiBackend implements Aria2Backend {
   static const int _throughReuse = 4 * 1024 * 1024;
 
   @override
-  Future<void> readThrough(String jobId, int offset) async {
+  Future<void> readThrough(String jobId, int offset) =>
+      _readThrough(jobId, offset, force: false);
+
+  Future<void> _readThrough(
+    String jobId,
+    int offset, {
+    required bool force,
+  }) async {
     final job = _jobs[jobId];
     final total = job?.totalBytes;
     if (job == null || total == null || offset < 0 || offset >= total) return;
     if (job.closing || job.waitingForOrigin) return;
     if (job.ram == null && job.diskFrozen) return;
+    if (!force && job.copied.containsRange(ByteRange(offset, offset))) {
+      job.changes.add(job.copied);
+      return;
+    }
     final running = job.through;
     if (running != null &&
         !running.finished &&
@@ -620,7 +649,7 @@ final class Aria2FfiBackend implements Aria2Backend {
           'offset': offset,
         },
       );
-      await readThrough(jobId, offset);
+      await _readThrough(jobId, offset, force: true);
     });
   }
 
@@ -662,8 +691,10 @@ final class Aria2FfiBackend implements Aria2Backend {
     await _saveCoverage(job);
   }
 
-  Future<void> _saveCoverage(_Job job) async {
-    if (job.ram != null || job.diskFrozen || job.closing) return;
+  Future<void> _saveCoverage(_Job job, {bool allowClosing = false}) async {
+    if (job.ram != null || job.diskFrozen || (job.closing && !allowClosing)) {
+      return;
+    }
     job.savedBytes = rangesLength(job.copied);
     job.savedAt = DateTime.now();
     final control = File('${job.file.path}.aria2');
@@ -1299,7 +1330,7 @@ final class Aria2FfiBackend implements Aria2Backend {
       } finally {
         await _cancelWindow(job);
         if (job.ram == null && !job.diskFrozen) {
-          await _saveCoverage(job);
+          await _saveCoverage(job, allowClosing: true);
           final marker = File('${job.file.path}.evicted');
           if (await marker.exists()) await marker.delete();
         }
@@ -1500,6 +1531,7 @@ DynamicLibrary openAria2Library() {
         '${File(Platform.resolvedExecutable).parent.path}/../Frameworks/$name',
         '${Directory.current.path}/macos/libs/$name',
         '${Directory.current.path}/packages/transport/macos/libs/$name',
+        '${Directory.current.path}/../packages/transport/macos/libs/$name',
       ]) {
         if (File(path).existsSync()) return DynamicLibrary.open(path);
       }

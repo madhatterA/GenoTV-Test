@@ -23,6 +23,13 @@ abstract final class PlatformMethods {
   // tvOS only: a small string map kept in NSUserDefaults (the one storage tvOS never purges).
   static const storageMirrorRead = 'storage.mirror.read';
   static const storageMirrorWrite = 'storage.mirror.write';
+  // Auto-update (Android native implementation; iOS/tvOS never invoke these).
+  static const updateGetDeviceTarget = 'update.getDeviceTarget';
+  static const updateCanRequestPackageInstalls =
+      'update.canRequestPackageInstalls';
+  static const updateOpenUnknownSourcesSettings =
+      'update.openUnknownSourcesSettings';
+  static const updateInstallApk = 'update.installApk';
 }
 
 /// The sole Dart/native transport. Payloads are maps/lists of primitives:

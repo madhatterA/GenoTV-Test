@@ -85,4 +85,64 @@ void main() {
     expect(known, 'ترسناک');
     expect(unknown, 'Made Up');
   });
+
+  test('S12: canonicalGenreKey deduplicates Reality/Reality-TV and Talk/Talk-Show', () {
+    expect(canonicalGenreKey('Reality'), canonicalGenreKey('Reality-TV'));
+    expect(canonicalGenreKey('Reality'), 'reality');
+    expect(canonicalGenreKey('Talk'), canonicalGenreKey('Talk-Show'));
+    expect(canonicalGenreKey('Talk'), 'talk');
+    expect(canonicalGenreKey('Sci-Fi'), canonicalGenreKey('Science Fiction'));
+  });
+
+  testWidgets('S12 & T04: preserved tags and ISO-2 countries localize in en and fa', (
+    tester,
+  ) async {
+    late String animeEn, kdramaEn, standupEn, countryUsEn, countryIrEn;
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('en'),
+        localizationsDelegates: AppStrings.localizationsDelegates,
+        supportedLocales: AppStrings.supportedLocales,
+        home: Builder(
+          builder: (context) {
+            animeEn = tagLabel(context, 'anime');
+            kdramaEn = tagLabel(context, 'kdrama');
+            standupEn = tagLabel(context, 'standup');
+            countryUsEn = countryLabel(context, 'us');
+            countryIrEn = countryLabel(context, 'IR');
+            return const SizedBox();
+          },
+        ),
+      ),
+    );
+    expect(animeEn, 'Anime');
+    expect(kdramaEn, 'K-Drama');
+    expect(standupEn, 'Stand-Up');
+    expect(countryUsEn, 'United States');
+    expect(countryIrEn, 'Iran');
+
+    late String animeFa, kdramaFa, miniseriesFa, countryJpFa, countryUnknownFa;
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('fa'),
+        localizationsDelegates: AppStrings.localizationsDelegates,
+        supportedLocales: AppStrings.supportedLocales,
+        home: Builder(
+          builder: (context) {
+            animeFa = tagLabel(context, 'anime');
+            kdramaFa = tagLabel(context, 'kdrama');
+            miniseriesFa = tagLabel(context, 'miniseries');
+            countryJpFa = countryLabel(context, 'JP');
+            countryUnknownFa = countryLabel(context, 'ZZ', fallback: 'Fallbackia');
+            return const SizedBox();
+          },
+        ),
+      ),
+    );
+    expect(animeFa, 'انیمه');
+    expect(kdramaFa, 'سریال کره‌ای');
+    expect(miniseriesFa, 'مینی‌سریال');
+    expect(countryJpFa, 'ژاپن');
+    expect(countryUnknownFa, 'Fallbackia');
+  });
 }

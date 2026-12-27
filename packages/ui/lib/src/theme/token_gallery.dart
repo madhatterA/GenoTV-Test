@@ -20,11 +20,18 @@ class TokenGallery extends StatelessWidget {
     final profile = AdaptiveBehavior.of(context);
     final swatches = <String, Color>{
       'bgBase': colors.bgBase,
+      'ambientGlow': colors.ambientGlow,
+      'ambientGlowSecondary': colors.ambientGlowSecondary,
       'surfaceRaised': colors.surfaceRaised,
+      'primaryFill': colors.primaryFill,
       'textPrimary': colors.textPrimary,
       'textSecondary': colors.textSecondary,
       'accent': colors.accent,
+      'accentHighlight': colors.accentHighlight,
+      'focusRing': colors.focusRing,
       'danger': colors.danger,
+      'sidebarGlassFill': colors.sidebarGlassFill,
+      'glassButtonFill': colors.glassButtonFill,
       'scrim': colors.scrim,
       'tintFill': colors.tintFill,
       'tintFillOverMedia': colors.tintFillOverMedia,
@@ -104,6 +111,13 @@ class TokenGallery extends StatelessWidget {
                     color: colors.tintFill,
                     glyph: tier.glyph(profile.formFactor),
                   ),
+                _Shape(
+                  label: 'control squircle',
+                  width: 96,
+                  height: 40,
+                  radius: RivuletRadius.control,
+                  color: colors.primaryFill,
+                ),
                 _Shape(
                   label: 'card medium',
                   width: 96,
@@ -288,7 +302,7 @@ class _FocusSample extends StatelessWidget {
             color: focused ? colors.surfaceRaised : colors.bgBase,
             borderRadius: BorderRadius.circular(RivuletRadius.medium),
             border: Border.all(
-              color: focused ? colors.accent : colors.textSecondary,
+              color: focused ? colors.focusRing : colors.textSecondary,
               width: focused ? 2 : 1,
             ),
           ),

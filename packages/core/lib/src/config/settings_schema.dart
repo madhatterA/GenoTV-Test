@@ -217,6 +217,55 @@ const SettingDef appLanguageSetting = SettingDef(
   sourceItems: ['app | Language'],
 );
 
+/// Parental safety controls (Phase 05 S14). Kept outside Kodi's [settingDefs]
+/// like [appLanguageSetting] so Kodi §1 source coverage stays untouched.
+const SettingDef safetyHideAdultSetting = SettingDef(
+  id: 'safety.hideAdult',
+  section: SettingSection.advanced,
+  kind: _toggle,
+  defaultValue: 'true',
+  apply: _live,
+  target: AppBehaviour('hide adult catalog titles'),
+  sourceItems: ['safety | Hide adult titles'],
+);
+
+const SettingDef safetyHideSoftcoreSetting = SettingDef(
+  id: 'safety.hideSoftcore',
+  section: SettingSection.advanced,
+  kind: _toggle,
+  defaultValue: 'true',
+  apply: _live,
+  target: AppBehaviour('hide softcore catalog titles'),
+  sourceItems: ['safety | Hide softcore titles'],
+);
+
+/// Optional 4-digit parental PIN stored strictly as a salted SHA-256 hash
+/// (`sha256$<hexSalt>$<hexDigest>`), never plaintext. Empty string = unlocked.
+const SettingDef safetyPinHashSetting = SettingDef(
+  id: 'safety.pinHash',
+  section: SettingSection.advanced,
+  kind: _text,
+  defaultValue: '',
+  apply: _live,
+  target: AppBehaviour('salted SHA-256 parental PIN hash'),
+  sourceItems: ['safety | Parental PIN hash'],
+);
+
+/// All parental safety setting definitions.
+const List<SettingDef> safetySettingDefs = <SettingDef>[
+  safetyHideAdultSetting,
+  safetyHideSoftcoreSetting,
+  safetyPinHashSetting,
+];
+
+/// Returns true when [pin] is exactly four ASCII digits (`0000`–`9999`).
+bool isValidParentalPin(String pin) => RegExp(r'^[0-9]{4}$').hasMatch(pin);
+
+/// Returns true when [stored] matches the salted SHA-256 format
+/// `sha256$<hexSalt>$<hexDigest>`.
+bool isSaltedPinHash(String stored) =>
+    RegExp(r'^sha256\$[0-9a-f]{16,64}\$[0-9a-f]{64}$').hasMatch(stored);
+
 /// Every setting, section by section in source order.
 final List<SettingDef> settingDefs = List.unmodifiable(<SettingDef>[
   // 1. Playback
@@ -1147,6 +1196,16 @@ final List<SettingDef> settingDefs = List.unmodifiable(<SettingDef>[
 
   // 7. Downloads & Torrent
   const SettingDef(
+    id: 'downloads.retention',
+    section: SettingSection.downloads,
+    kind: _choice,
+    choices: ['3 days', '7 days', '14 days', '30 days', 'Indefinite'],
+    defaultValue: '7 days',
+    apply: _live,
+    target: TransportOption('downloadRetention'),
+    sourceItems: ['7 | Download retention'],
+  ),
+  const SettingDef(
     id: 'downloads.bandwidthLimit',
     section: SettingSection.downloads,
     kind: _number,
@@ -1391,10 +1450,16 @@ final List<SettingDef> settingDefs = List.unmodifiable(<SettingDef>[
 ]);
 
 /// The definition for [id]; throws [ArgumentError] when unknown.
-SettingDef settingById(String id) => settingDefs.firstWhere(
-  (d) => d.id == id,
-  orElse: () => throw ArgumentError.value(id, 'id', 'unknown setting'),
-);
+SettingDef settingById(String id) {
+  for (final def in settingDefs) {
+    if (def.id == id) return def;
+  }
+  if (appLanguageSetting.id == id) return appLanguageSetting;
+  for (final def in safetySettingDefs) {
+    if (def.id == id) return def;
+  }
+  throw ArgumentError.value(id, 'id', 'unknown setting');
+}
 
 /// Error shown beside the priority field; an empty list uses the default order.
 String? trackPriorityError(String value) {

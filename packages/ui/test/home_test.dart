@@ -195,4 +195,31 @@ void main() {
       );
     }
   });
+
+  testWidgets('HomeScreen builds shelves lazily via ListView.builder', (
+    tester,
+  ) async {
+    await setLogicalSize(tester, const Size(400, 800));
+    final rows = <HomeRow>[
+      for (var i = 0; i < 12; i++)
+        HomeRow(
+          title: 'Shelf $i',
+          items: <MediaItem>[
+            MediaItem(
+              id: 'm-$i',
+              title: 'Movie $i',
+              kind: MediaKind.movie,
+            ),
+          ],
+        ),
+    ];
+    await tester.pumpWidget(
+      _app(HomeScreen(viewModel: HomeViewModel(rows: rows))),
+    );
+    await tester.pump();
+    expect(find.byKey(const ValueKey<String>('home-scroll')), findsOneWidget);
+    expect(find.text('Shelf 0'), findsOneWidget);
+    // Off-screen lower shelf must not be instantiated on initial viewport.
+    expect(find.text('Shelf 11'), findsNothing);
+  });
 }

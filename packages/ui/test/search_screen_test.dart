@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:contracts/contracts.dart' hide PlatformCapabilities;
 import 'package:core/core.dart' show AppFailure;
 import 'package:flutter/material.dart';
@@ -432,6 +434,199 @@ void main() {
         await tester.pumpAndSettle();
         expect(_focusedValueKey(), 'recent-alpha');
         controller.dispose();
+      },
+    );
+  });
+
+  group('S43 & S21 search speed, local prefix matches & 120-rune clamp', () {
+    testWidgets(
+      '180 ms default debounce, 0 ms submit, instant local prefix matches, and stale response rejection',
+      (tester) async {
+        final calls = <String>[];
+        final pending = <String, Completer<List<MediaItem>>>{};
+        final controller = LibrarySearchController(
+          localSearch: (q) => q.startsWith('in')
+              ? <MediaItem>[
+                  _item('tmdb:movie:27205', 'Inception', MediaKind.movie),
+                ]
+              : const <MediaItem>[],
+          search: (q) {
+            calls.add(q);
+            return (pending[q] = Completer<List<MediaItem>>()).future;
+          },
+        );
+        addTearDown(controller.dispose);
+
+        // Instant local prefix match appears immediately before 180 ms debounce fires.
+        controller.updateQuery('inc');
+        expect(controller.status, LibrarySearchStatus.results);
+        expect(controller.isShowingLocalMatches, isTrue);
+        expect(controller.isBusy, isTrue);
+        expect(controller.flatResults.map((i) => i.title), ['Inception']);
+        expect(calls, isEmpty);
+
+        // Before 180 ms: live search still not fired.
+        await tester.pump(const Duration(milliseconds: 150));
+        expect(calls, isEmpty);
+
+        // At 180 ms: live search fires.
+        await tester.pump(const Duration(milliseconds: 40));
+        expect(calls, ['inc']);
+
+        // User types a newer query and hits Enter (0 ms immediate dispatch).
+        controller.updateQuery('inter');
+        controller.submit();
+        expect(calls, ['inc', 'inter']);
+
+        // Newer response arrives first.
+        pending['inter']!.complete(<MediaItem>[
+          _item('tmdb:movie:157336', 'Interstellar', MediaKind.movie),
+        ]);
+        await tester.pump();
+        expect(controller.isShowingLocalMatches, isFalse);
+        expect(controller.flatResults.map((i) => i.title), ['Interstellar']);
+
+        // Stale slower response arrives later and must NOT overwrite newer results.
+        pending['inc']!.complete(<MediaItem>[
+          _item('tmdb:movie:999', 'Stale Result', MediaKind.movie),
+        ]);
+        await tester.pump();
+        expect(controller.flatResults.map((i) => i.title), ['Interstellar']);
+      },
+    );
+
+    testWidgets(
+      'S21: 250-char ASCII + Persian query clamps safely at 120 Unicode runes with 0 error states',
+      (tester) async {
+        await setLogicalSize(tester, const Size(1280, 800));
+        final seen = <String>[];
+        await tester.pumpWidget(
+          _app(
+            SearchScreen(
+              debounce: const Duration(milliseconds: 40),
+              source: (query, page) async {
+                seen.add(query.searchText);
+                return TitlePage(items: const <MediaItem>[]);
+              },
+            ),
+          ),
+        );
+
+        final mixed250 = '${'فیلم ' * 30}${'matrix ' * 20}';
+        expect(mixed250.runes.length, greaterThan(200));
+        expect(mixed250.length, greaterThanOrEqualTo(250));
+
+        await tester.enterText(
+          find.byKey(const ValueKey('search-field')),
+          mixed250,
+        );
+        await tester.pump(const Duration(milliseconds: 60));
+        await tester.pump();
+
+        expect(tester.takeException(), isNull);
+        expect(find.byKey(const ValueKey('search-error')), findsNothing);
+        expect(find.byKey(const ValueKey('search-no-results')), findsOneWidget);
+        expect(seen, isNotEmpty);
+        expect(seen.last.runes.length, lessThanOrEqualTo(120));
+        expect(LibrarySearchController.maxQueryLength, 120);
+      },
+    );
+  });
+
+  group('Phase 05 S13 search badges and cast photos', () {
+    testWidgets(
+      'S13: non-feature entries show Short/Special/Compilation badges while feature_film shows none; cast tiles show RoutedNetworkImage or initials',
+      (tester) async {
+        await setLogicalSize(tester, const Size(1280, 900));
+        UiPerson? tappedPerson;
+        await tester.pumpWidget(
+          _app(
+            SearchScreen(
+              debounce: const Duration(milliseconds: 20),
+              onPersonTap: (p) => tappedPerson = p,
+              source: (query, page) async {
+                if (query.kind == TitleKind.tv) {
+                  return TitlePage(items: const <MediaItem>[]);
+                }
+                return TitlePage(
+                  items: [
+                    _item('m-feat', 'Feature Movie', MediaKind.movie),
+                    _item('m-short', 'Five Minute Short', MediaKind.movie),
+                    _item('m-comp', 'Greatest Hits', MediaKind.movie),
+                    _item('m-spec', 'Live Special', MediaKind.movie),
+                  ],
+                  metadata: {
+                    'm-feat': TitleMetadata(contentClass: 'feature_film'),
+                    'm-short': TitleMetadata(contentClass: 'short_film'),
+                    'm-comp': TitleMetadata(contentClass: 'compilation_video'),
+                    'm-spec': TitleMetadata(
+                      contentClass: 'tv_special_or_episode',
+                    ),
+                  },
+                );
+              },
+              peopleSearch: (q, {cancel}) async => const [
+                UiPerson(
+                  id: 'nm0000206',
+                  name: 'Keanu Reeves',
+                  role: 'Acting',
+                  photoUrl: 'https://img.genotv.net/t/p/w185/keanu.jpg',
+                ),
+                UiPerson(
+                  id: 'nm9999999',
+                  name: 'No Photo Actor',
+                  role: 'Acting',
+                ),
+              ],
+            ),
+          ),
+        );
+
+        final field = find.byKey(const ValueKey('search-field'));
+        await tester.enterText(field, 'keanu');
+        await tester.pump(const Duration(milliseconds: 40));
+        await tester.pump();
+
+        // Normal feature_film has zero badge; non-feature classes show subtle badges.
+        expect(
+          find.byKey(const ValueKey('content-class-badge-m-feat')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('content-class-badge-m-short')),
+          findsOneWidget,
+        );
+        expect(find.text('Short'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('content-class-badge-m-comp')),
+          findsOneWidget,
+        );
+        expect(find.text('Compilation'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('content-class-badge-m-spec')),
+          findsOneWidget,
+        );
+        expect(find.text('Special'), findsOneWidget);
+
+        // Cast shelf renders RoutedNetworkImage when photoUrl is set and initials fallback when null.
+        expect(find.byKey(const ValueKey('search-group-people')), findsOneWidget);
+        final photoImage = tester.widget<Image>(
+          find.byKey(const ValueKey('search-person-photo-nm0000206')),
+        );
+        expect(photoImage.image, isA<RoutedNetworkImage>());
+        expect(
+          (photoImage.image as RoutedNetworkImage).url,
+          'https://img.genotv.net/t/p/w185/keanu.jpg',
+        );
+        expect(
+          find.byKey(const ValueKey('search-person-initials-nm9999999')),
+          findsOneWidget,
+        );
+        expect(find.text('NA'), findsOneWidget);
+
+        await tester.tap(find.byKey(const ValueKey('search-person-nm0000206')));
+        await tester.pump();
+        expect(tappedPerson?.id, 'nm0000206');
       },
     );
   });

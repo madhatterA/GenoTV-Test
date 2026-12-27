@@ -475,4 +475,55 @@ void main() {
       });
     }
   });
+
+  group('S40 progressive backdrop placeholder & crossfade', () {
+    _test('Home hero and DetailHero paint dominant gradient immediately while backdrop loads', (
+      tester,
+    ) async {
+      final hero = const MediaItem(
+        id: 'tmdb:movie:550',
+        title: 'Fight Club',
+        kind: MediaKind.movie,
+        year: 1999,
+      );
+      final backdropUri = Uri.parse('https://img.genotv.net/t/p/w1280/bg.jpg');
+      final model = HomeViewModel(
+        rows: [HomeRow(title: 'Trending', items: [hero])],
+        heroArtwork: {hero.id: backdropUri},
+      );
+      await _pump(tester, 'desktop', HomeScreen(viewModel: model));
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey<String>('hero-progressive-placeholder')),
+        findsOneWidget,
+      );
+      final placeholderBox = tester.widget<DecoratedBox>(
+        find.byKey(const ValueKey<String>('hero-progressive-placeholder')),
+      );
+      expect((placeholderBox.decoration as BoxDecoration).gradient, isNotNull);
+
+      await _pump(
+        tester,
+        'desktop',
+        DetailHero(
+          presentation: MovieDetailPresentation(
+            item: MediaItem(
+              id: hero.id,
+              title: hero.title,
+              kind: hero.kind,
+              artwork: backdropUri,
+            ),
+            poster: Uri.parse('https://img.genotv.net/t/p/w342/poster.jpg'),
+            year: '1999',
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey<String>('hero-progressive-placeholder')),
+        findsOneWidget,
+      );
+      model.dispose();
+    });
+  });
 }

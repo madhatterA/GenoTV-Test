@@ -115,4 +115,67 @@ void main() {
       expect(opens.skip(1).every((ms) => ms < 1000), isTrue, reason: '$opens');
     },
   );
+
+  test(
+    'S49: reused engine skips unchanged stable options and batches writes into <= 2 barriers',
+    timeout: const Timeout(Duration(minutes: 2)),
+    () async {
+      final dir = await Directory.systemTemp.createTemp('p8-s49-');
+      addTearDown(() => dir.delete(recursive: true));
+      final clip = File('${dir.path}/clip.mkv');
+      final made = await Process.run('ffmpeg', [
+        '-v',
+        'error',
+        '-f',
+        'lavfi',
+        '-i',
+        'testsrc2=size=160x90:rate=24:duration=1',
+        '-c:v',
+        'libx264',
+        clip.path,
+      ]);
+      expect(made.exitCode, 0, reason: '${made.stderr}');
+
+      final written = <String>[];
+      final player = mk.Player(
+        configuration: const mk.PlayerConfiguration(vo: 'null'),
+      );
+      final backend = player.platform as mk.NativePlayer;
+      final controller = MediaKitPlaybackController(
+        logger: MemoryLogger(),
+        player: player,
+        output: SurfaceOutput(
+          attach: () async => throw UnsupportedError('headless'),
+          texture: () async {},
+          logger: MemoryLogger(),
+          onError: (error, stack) => fail('Unexpected surface error: $error'),
+        ),
+        setPropertyOverride: (name, value, {bool skipRejected = false}) async {
+          written.add('$name=$value');
+          await setOne(backend, name, value);
+        },
+      );
+      addTearDown(controller.dispose);
+
+      const opts = {
+        'framedrop': 'decoder+vo',
+        'vd-lavc-skiploopfilter': 'nonref',
+        'scale': 'bilinear',
+        'dither': 'fruit',
+      };
+      await controller.open(Uri.file(clip.path), engineOptions: opts);
+      final firstCount = written.length;
+      expect(written, contains('scale=bilinear'));
+      expect(written, contains('dither=fruit'));
+
+      written.clear();
+      controller.resetForReuse();
+      await controller.open(Uri.file(clip.path), engineOptions: opts);
+      expect(written.length, lessThan(firstCount));
+      expect(written.where((e) => e.startsWith('scale=')), isEmpty);
+      expect(written.where((e) => e.startsWith('dither=')), isEmpty);
+      expect(written.where((e) => e.startsWith('framedrop=')), isEmpty);
+      expect(written.where((e) => e.startsWith('tls-verify=')), isEmpty);
+    },
+  );
 }

@@ -47,8 +47,8 @@ void main() {
       ),
     );
     await tester.pump();
-    // The items carry no metadata, so the Drama chip matches none of them.
-    await tester.tap(find.byKey(const ValueKey<String>('filter-chip-1')));
+    // The items carry no metadata, so the Drama chip (filter-chip-0) matches none of them.
+    await tester.tap(find.byKey(const ValueKey<String>('filter-chip-0')));
     await tester.pump();
     expect(
       find.byKey(const ValueKey<String>('library-filter-empty')),
@@ -82,7 +82,7 @@ void main() {
     await tester.pump();
     expect(memory.lastFocused('library'), 'library-0');
 
-    await tester.tap(find.byKey(const ValueKey<String>('filter-chip-1')));
+    await tester.tap(find.byKey(const ValueKey<String>('filter-chip-0')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Title A–Z').last);
     await tester.pumpAndSettle();

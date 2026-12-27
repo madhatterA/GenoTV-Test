@@ -58,12 +58,42 @@ final class _ComposedApp extends StatefulWidget {
   State<_ComposedApp> createState() => _ComposedAppState();
 }
 
-final class _ComposedAppState extends State<_ComposedApp> {
+final class _ComposedAppState extends State<_ComposedApp>
+    with WidgetsBindingObserver {
+  DateTime? _suspendedAt;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    Duration? suspendedFor;
+    if (state == AppLifecycleState.resumed) {
+      final pausedAt = _suspendedAt;
+      _suspendedAt = null;
+      if (pausedAt != null) {
+        suspendedFor = DateTime.now().toUtc().difference(pausedAt);
+      }
+    } else {
+      _suspendedAt ??= DateTime.now().toUtc();
+    }
+    unawaited(
+      widget.composition.handleAppLifecycleState(
+        state,
+        suspendedFor: suspendedFor,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => widget.composition.buildApp();
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     widget.capture.dispose();
     unawaited(widget.nativeCrash.uninstall());
     unawaited(widget.composition.dispose());

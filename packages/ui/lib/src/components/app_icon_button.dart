@@ -45,10 +45,14 @@ class AppIconButton extends StatelessWidget {
     );
     const radius = RivuletRadius.full;
     final Widget surface = glass
-        ? GlassSurface(radius: radius, child: glyph)
+        ? GlassSurface.button(radius: radius, child: glyph)
         : overMedia
-        ? TintedSurface.overMedia(radius: radius, child: glyph)
-        : TintedSurface(radius: radius, child: glyph);
+        ? TintedSurface.overMedia(
+            radius: radius,
+            topHighlight: true,
+            child: glyph,
+          )
+        : TintedSurface(radius: radius, topHighlight: true, child: glyph);
     final button = FocusableAction(
       onActivate: onActivate,
       enabled: onActivate != null,

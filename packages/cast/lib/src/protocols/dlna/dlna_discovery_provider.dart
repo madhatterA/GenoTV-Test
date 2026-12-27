@@ -27,6 +27,7 @@ class DlnaDiscoveryProvider implements DeviceDiscoveryProvider {
   final HttpFetcher _httpFetcher;
 
   RawDatagramSocket? _socket;
+  StreamSubscription<RawSocketEvent>? _socketSub;
   StreamController<List<CastDevice>>? _controller;
   Timer? _searchTimer;
   Timer? _timeoutTimer;
@@ -45,7 +46,6 @@ class DlnaDiscoveryProvider implements DeviceDiscoveryProvider {
   CastProtocol get protocol => CastProtocol.dlna;
 
   @override
-  @override
   Stream<List<CastDevice>> startDiscovery({
     Duration timeout = const Duration(seconds: 10),
   }) {
@@ -58,12 +58,35 @@ class DlnaDiscoveryProvider implements DeviceDiscoveryProvider {
     return controller.stream;
   }
 
+  void _sendSearch(
+    RawDatagramSocket socket,
+    List<int> data,
+    InternetAddress address,
+    StreamController<List<CastDevice>> controller,
+    void Function(Object error, StackTrace stack) onFailure,
+  ) {
+    if (!identical(_controller, controller) || !identical(_socket, socket)) {
+      return;
+    }
+    try {
+      socket.send(data, address, SsdpConstants.multicastPort);
+    } on SocketException catch (error, stack) {
+      onFailure(error, stack);
+    } on OSError catch (error, stack) {
+      onFailure(error, stack);
+    } on StateError catch (error, stack) {
+      onFailure(error, stack);
+    } catch (error, stack) {
+      onFailure(error, stack);
+    }
+  }
+
   Future<void> _doDiscovery(
     Duration timeout,
     StreamController<List<CastDevice>> controller,
   ) async {
     void fail(Object error, StackTrace stack) {
-      if (!identical(_controller, controller)) return;
+      if (!identical(_controller, controller) || controller.isClosed) return;
       CastLogger.error('DLNA: discovery failed: $error');
       controller.addError(error, stack);
       stopDiscovery();
@@ -75,30 +98,53 @@ class DlnaDiscoveryProvider implements DeviceDiscoveryProvider {
           _socketFactory ?? await NetworkUtils.lanMulticastSocketFactory();
       final socket = await bind(InternetAddress.anyIPv4, 0);
       if (!identical(_controller, controller)) {
-        socket.close();
+        try {
+          socket.close();
+        } on Object {
+          // Socket may already be closed.
+        }
         return;
       }
       _socket = socket;
-      socket.broadcastEnabled = true;
-      socket.multicastLoopback = false;
+      try {
+        socket.broadcastEnabled = true;
+      } on SocketException catch (error) {
+        CastLogger.warning('DLNA: broadcastEnabled failed: $error');
+      } on OSError catch (error) {
+        CastLogger.warning('DLNA: broadcastEnabled failed: $error');
+      }
+      try {
+        socket.multicastLoopback = false;
+      } on SocketException catch (error) {
+        CastLogger.warning('DLNA: multicastLoopback failed: $error');
+      } on OSError catch (error) {
+        CastLogger.warning('DLNA: multicastLoopback failed: $error');
+      }
 
-      socket.listen((event) {
-        if (event != RawSocketEvent.read ||
-            !identical(_controller, controller)) {
-          return;
-        }
-        try {
-          final datagram = socket.receive();
-          if (datagram != null) {
-            unawaited(_handleResponse(
-              String.fromCharCodes(datagram.data),
-              controller,
-            ));
+      _socketSub = socket.listen(
+        (event) {
+          if (event != RawSocketEvent.read ||
+              !identical(_controller, controller)) {
+            return;
           }
-        } catch (error, stack) {
-          fail(error, stack);
-        }
-      }, onError: fail);
+          try {
+            final datagram = socket.receive();
+            if (datagram != null) {
+              unawaited(_handleResponse(
+                String.fromCharCodes(datagram.data),
+                controller,
+              ));
+            }
+          } catch (error, stack) {
+            fail(error, stack);
+          }
+        },
+        onError: (Object error, StackTrace stack) => fail(error, stack),
+        onDone: () {
+          if (!identical(_controller, controller)) return;
+          stopDiscovery();
+        },
+      );
 
       final searchTarget = SsdpConstants.searchTargets[2]; // MediaRenderer
       final data = SsdpMessage.mSearch(searchTarget, 3).codeUnits;
@@ -107,13 +153,11 @@ class DlnaDiscoveryProvider implements DeviceDiscoveryProvider {
       CastLogger.info(
         'DLNA: sending M-SEARCH to ${SsdpConstants.multicastAddress}:${SsdpConstants.multicastPort}',
       );
-      socket.send(data, address, SsdpConstants.multicastPort);
+      _sendSearch(socket, data, address, controller, fail);
+      if (!identical(_controller, controller)) return;
+
       _searchTimer = Timer(const Duration(milliseconds: 500), () {
-        try {
-          socket.send(data, address, SsdpConstants.multicastPort);
-        } catch (error, stack) {
-          fail(error, stack);
-        }
+        _sendSearch(socket, data, address, controller, fail);
       });
 
       _timeoutTimer = Timer(timeout, () {
@@ -167,12 +211,24 @@ class DlnaDiscoveryProvider implements DeviceDiscoveryProvider {
     _searchTimer = null;
     _timeoutTimer?.cancel();
     _timeoutTimer = null;
-    _socket?.close();
-    _socket = null;
-    if (_controller?.isClosed == false) {
-      _controller?.close();
+    if (_socketSub != null) {
+      unawaited(_socketSub!.cancel().catchError((Object _) {}));
+      _socketSub = null;
     }
+    final socket = _socket;
+    _socket = null;
+    if (socket != null) {
+      try {
+        socket.close();
+      } on Object {
+        // Ignore errors when closing an already-dropped UDP socket.
+      }
+    }
+    final controller = _controller;
     _controller = null;
+    if (controller != null && !controller.isClosed) {
+      unawaited(controller.close());
+    }
   }
 
   @override

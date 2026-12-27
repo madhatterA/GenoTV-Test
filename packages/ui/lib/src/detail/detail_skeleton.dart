@@ -8,10 +8,16 @@ import '../theme/rivulet_tokens.dart';
 /// Bones for a detail page whose details are still loading (SPEED_PLAN P5).
 /// Always in the tree so the page keeps its state when [loading] ends.
 class DetailSkeleton extends StatelessWidget {
-  const DetailSkeleton({required this.loading, required this.child, super.key});
+  const DetailSkeleton({
+    required this.loading,
+    required this.child,
+    this.ignorePointers = false,
+    super.key,
+  });
 
   final bool loading;
   final Widget child;
+  final bool ignorePointers;
 
   @override
   Widget build(BuildContext context) {
@@ -21,6 +27,7 @@ class DetailSkeleton extends StatelessWidget {
         MediaQuery.disableAnimationsOf(context);
     return Skeletonizer(
       enabled: loading,
+      ignorePointers: ignorePointers,
       effect: still
           ? SolidColorEffect(color: colors.tintFill)
           : PulseEffect(

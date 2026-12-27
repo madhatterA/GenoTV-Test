@@ -12,7 +12,7 @@ import 'tinted_surface.dart';
 
 /// The one text field (DESIGN_SPEC §9.14): a `TintedSurface` capsule, height 52
 /// (TV 60), optional leading icon, a clear `x` while it holds text, and a 2 px
-/// `accent` ring while focused in any input mode (typing needs to see it). On
+/// `focusRing` while focused in any input mode (typing needs to see it). On
 /// TV it keeps `TvTextEntry`'s read-only-until-Select behaviour. A multi-line
 /// field ([maxLines] other than 1) uses the `medium` radius and grows.
 class AppTextField extends StatefulWidget {
@@ -31,6 +31,7 @@ class AppTextField extends StatefulWidget {
     this.errorText,
     this.obscureText = false,
     this.busy = false,
+    this.enabled = true,
     super.key,
   });
 
@@ -54,6 +55,9 @@ class AppTextField extends StatefulWidget {
 
   /// Shows a small spinner inside the field (a search is running).
   final bool busy;
+
+  /// Whether the viewer can edit this field.
+  final bool enabled;
 
   @override
   State<AppTextField> createState() => _AppTextFieldState();
@@ -95,18 +99,22 @@ class _AppTextFieldState extends State<AppTextField> {
     final ff = AdaptiveBehavior.formFactorOf(context);
     final glyph = RivuletControlSize.m.glyph(ff);
     final multiline = widget.maxLines != 1;
-    final radius = multiline ? RivuletRadius.medium : RivuletRadius.full;
+    final radius = multiline ? RivuletRadius.medium : RivuletRadius.control;
     final height = RivuletControlSize.m.height(ff);
     // Single line: the TextField itself spans the tier height (tap target).
     final body = tokens.typeStyles.body;
-    final pad = ((height - body.fontSize! * (body.height ?? 1.2)) / 2).clamp(
-      0.0,
-      double.infinity,
-    );
+    final lineHeight = body.fontSize! * (body.height ?? 1.2);
+    final pad = ((height - lineHeight) / 2).clamp(0.0, double.infinity);
+    final opticalDy = AppText.opticalYOffset(
+      context,
+      body,
+      rtl: isFarsi(context),
+    ).clamp(0.0, pad);
     final field = TvTextEntry(
       builder: (_, tvReadOnly) => TextField(
         key: widget.fieldKey,
-        readOnly: tvReadOnly,
+        enabled: widget.enabled,
+        readOnly: tvReadOnly || !widget.enabled,
         controller: widget.controller,
         focusNode: _node,
         autofocus: widget.autofocus,
@@ -116,26 +124,27 @@ class _AppTextFieldState extends State<AppTextField> {
         onChanged: widget.onChanged,
         onSubmitted: widget.onSubmitted,
         onTapOutside: widget.onTapOutside,
-        style: tokens.typeStyles.body,
+        style: body,
         textAlignVertical: TextAlignVertical.center,
-        cursorColor: colors.textPrimary,
+        cursorColor: colors.primaryFill,
         decoration: InputDecoration(
           hintText: widget.hint,
-          hintStyle: tokens.typeStyles.body.copyWith(
+          hintStyle: body.copyWith(
             color: colors.textTertiary,
           ),
           border: InputBorder.none,
           enabledBorder: InputBorder.none,
           focusedBorder: InputBorder.none,
           isDense: true,
-          contentPadding: EdgeInsets.symmetric(
-            vertical: multiline ? RivuletSpacing.s16 : pad,
-          ),
+          contentPadding: multiline
+              ? const EdgeInsets.symmetric(vertical: RivuletSpacing.s16)
+              : EdgeInsets.only(top: pad + opticalDy, bottom: pad - opticalDy),
         ),
       ),
     );
     final surface = TintedSurface(
       radius: radius,
+      topHighlight: true,
       padding: const EdgeInsets.symmetric(horizontal: RivuletSpacing.s20),
       child: ConstrainedBox(
         constraints: BoxConstraints(minHeight: height),
@@ -155,7 +164,7 @@ class _AppTextFieldState extends State<AppTextField> {
             ),
             if (widget.busy)
               Padding(
-                padding: const EdgeInsets.only(right: RivuletSpacing.s8),
+                padding: const EdgeInsetsDirectional.only(end: RivuletSpacing.s8),
                 child: SizedBox.square(
                   key: const ValueKey('field-spinner'),
                   dimension: glyph - RivuletSpacing.s8,
@@ -165,7 +174,7 @@ class _AppTextFieldState extends State<AppTextField> {
                   ),
                 ),
               ),
-            if (widget.controller.text.isNotEmpty && !multiline)
+            if (widget.enabled && widget.controller.text.isNotEmpty && !multiline)
               FocusableAction(
                 onActivate: _clear,
                 semanticLabel: AppStrings.of(context).common_clear,
@@ -186,7 +195,9 @@ class _AppTextFieldState extends State<AppTextField> {
           ? FocusRingPainter.of(
               context,
               radius: BorderRadius.circular(radius),
-              color: colors.accent,
+              color: colors.focusRingColor(
+                highContrast: MediaQuery.highContrastOf(context),
+              ),
             )
           : null,
       child: surface,

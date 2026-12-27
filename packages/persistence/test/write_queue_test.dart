@@ -137,5 +137,24 @@ void main() {
       expect(logger.records.single.error, isA<PersistenceFailure>());
       await queue.dispose();
     });
+
+    test('cancel drops pending debounced write so it does not flush later', () async {
+      final flushed = <int>[];
+      final queue = WriteQueue<String, int>(
+        flushOne: (key, value) async => flushed.add(value),
+        logger: MemoryLogger(),
+        window: const Duration(milliseconds: 100),
+      );
+
+      queue.write('ep1', 1);
+      expect(queue.pendingValueFor('ep1'), 1);
+
+      await queue.cancel('ep1');
+      expect(queue.pendingValueFor('ep1'), isNull);
+
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(flushed, isEmpty);
+      await queue.dispose();
+    });
   });
 }

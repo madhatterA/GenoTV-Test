@@ -68,4 +68,15 @@ void main() {
     );
     expect(methods, ['GET']);
   });
+
+  test('idempotent POST retries once on timeout while non-idempotent POST never retries', () async {
+    handle = (r, n) async {
+      if (r.method == 'POST' && n > 1) {
+        await answer(r, 200, '{"ok":true}');
+      }
+    };
+    final res = await http.postForm(url(), {'q': 'tt1'}, idempotent: true);
+    expect(res, {'ok': true});
+    expect(methods, ['POST', 'POST']);
+  });
 }

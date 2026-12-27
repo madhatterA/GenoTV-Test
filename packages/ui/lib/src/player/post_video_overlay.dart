@@ -190,8 +190,10 @@ class PostVideoOverlayState extends State<PostVideoOverlay>
           children: <Widget>[
             AppText(
               AppStrings.of(context).player_upNextUpper,
-              style: Theme.of(context).textTheme.labelLarge
-                  ?.copyWith(color: colors.textSecondary, letterSpacing: 2),
+              style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                color: colors.textSecondary,
+                letterSpacing: isFarsi(context) ? 0 : 1.2,
+              ),
             ),
             SizedBox(height: compact ? RivuletSpacing.s8 : RivuletSpacing.s16),
             if (widget.nextArtwork != null && !compact)
@@ -278,6 +280,9 @@ class PostVideoOverlayState extends State<PostVideoOverlay>
                         style: TextStyle(
                           color: colors.textPrimary,
                           fontSize: 18,
+                          fontFeatures: const <FontFeature>[
+                            FontFeature.tabularFigures(),
+                          ],
                         ),
                       ),
                     ],

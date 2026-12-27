@@ -713,7 +713,7 @@ abstract class AppStrings {
   /// Sort UI: rating; displayed in sort screens.
   ///
   /// In en, this message translates to:
-  /// **'TMDB rating'**
+  /// **'IMDb score'**
   String get sort_rating;
 
   /// Sort UI: releaseDate; displayed in sort screens.
@@ -1021,6 +1021,12 @@ abstract class AppStrings {
   /// In en, this message translates to:
   /// **'Resume {time}'**
   String detail_resumeAt(String time);
+
+  /// Episode UI: compact season and episode badge; displayed in series episode rows.
+  ///
+  /// In en, this message translates to:
+  /// **'S{season} • E{episode}'**
+  String episode_seasonEpisodeTag(String season, String episode);
 
   /// Episode UI: title; displayed in series episode rows.
   ///
@@ -1795,6 +1801,42 @@ abstract class AppStrings {
   /// In en, this message translates to:
   /// **'TLS options'**
   String get settings_streaming_tls_label;
+
+  /// No description provided for @settings_downloads_retention_label.
+  ///
+  /// In en, this message translates to:
+  /// **'Download retention'**
+  String get settings_downloads_retention_label;
+
+  /// No description provided for @settings_downloads_retention_choice_3_days.
+  ///
+  /// In en, this message translates to:
+  /// **'3 days'**
+  String get settings_downloads_retention_choice_3_days;
+
+  /// No description provided for @settings_downloads_retention_choice_7_days.
+  ///
+  /// In en, this message translates to:
+  /// **'7 days'**
+  String get settings_downloads_retention_choice_7_days;
+
+  /// No description provided for @settings_downloads_retention_choice_14_days.
+  ///
+  /// In en, this message translates to:
+  /// **'14 days'**
+  String get settings_downloads_retention_choice_14_days;
+
+  /// No description provided for @settings_downloads_retention_choice_30_days.
+  ///
+  /// In en, this message translates to:
+  /// **'30 days'**
+  String get settings_downloads_retention_choice_30_days;
+
+  /// No description provided for @settings_downloads_retention_choice_Indefinite.
+  ///
+  /// In en, this message translates to:
+  /// **'Indefinite'**
+  String get settings_downloads_retention_choice_Indefinite;
 
   /// No description provided for @settings_downloads_bandwidthLimit_label.
   ///
@@ -3073,6 +3115,12 @@ abstract class AppStrings {
   /// In en, this message translates to:
   /// **'Signing in…'**
   String get providers_signingIn;
+
+  /// No description provided for @providers_loggingInPleaseWait.
+  ///
+  /// In en, this message translates to:
+  /// **'Logging you in, please wait...'**
+  String get providers_loggingInPleaseWait;
 
   /// No description provided for @providers_newCode.
   ///
@@ -5197,6 +5245,12 @@ abstract class AppStrings {
   /// **'Security options for encrypted connections.'**
   String get settings_desc_streaming_tls;
 
+  /// No description provided for @settings_desc_downloads_retention.
+  ///
+  /// In en, this message translates to:
+  /// **'Automatically deletes completed downloads older than this period. Choose Indefinite to keep them forever.'**
+  String get settings_desc_downloads_retention;
+
   /// No description provided for @settings_desc_downloads_bandwidthLimit.
   ///
   /// In en, this message translates to:
@@ -5473,6 +5527,47 @@ abstract class AppStrings {
   /// **'{have} stored'**
   String downloads_unknownSize(String have);
 
+  /// No description provided for @downloads_downloadingDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloading {percent} · {have} of {total}'**
+  String downloads_downloadingDetail(String percent, String have, String total);
+
+  /// No description provided for @downloads_downloadingSpeed.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloading {percent} · {have} of {total} · {speed}'**
+  String downloads_downloadingSpeed(
+    String percent,
+    String have,
+    String total,
+    String speed,
+  );
+
+  /// No description provided for @downloads_failed.
+  ///
+  /// In en, this message translates to:
+  /// **'Download failed'**
+  String get downloads_failed;
+
+  /// No description provided for @downloads_noSpace.
+  ///
+  /// In en, this message translates to:
+  /// **'Not enough free disk space to download this file.'**
+  String get downloads_noSpace;
+
+  /// No description provided for @downloads_lowDiskWarning.
+  ///
+  /// In en, this message translates to:
+  /// **'Storage space is low. Consider deleting some downloads to free up space.'**
+  String get downloads_lowDiskWarning;
+
+  /// No description provided for @downloads_fileMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'This downloaded file is no longer on disk and was removed from Downloads.'**
+  String get downloads_fileMissing;
+
   /// No description provided for @routes_title.
   ///
   /// In en, this message translates to:
@@ -5506,8 +5601,14 @@ abstract class AppStrings {
   /// No description provided for @routes_proxy.
   ///
   /// In en, this message translates to:
-  /// **'Through backup proxy'**
+  /// **'Backup proxy (Cloudflare)'**
   String get routes_proxy;
+
+  /// No description provided for @routes_directProxy.
+  ///
+  /// In en, this message translates to:
+  /// **'Backup proxy (Direct)'**
+  String get routes_directProxy;
 
   /// No description provided for @routes_untested.
   ///
@@ -5604,6 +5705,420 @@ abstract class AppStrings {
   /// In en, this message translates to:
   /// **'This product uses the TMDB API but is not endorsed or certified by TMDB.'**
   String get settings_tmdbCredit;
+
+  /// No description provided for @providers_healthHealthy.
+  ///
+  /// In en, this message translates to:
+  /// **'Healthy'**
+  String get providers_healthHealthy;
+
+  /// No description provided for @providers_healthViaProxy.
+  ///
+  /// In en, this message translates to:
+  /// **'Via Proxy'**
+  String get providers_healthViaProxy;
+
+  /// No description provided for @providers_healthRateLimited.
+  ///
+  /// In en, this message translates to:
+  /// **'Rate-Limited (429)'**
+  String get providers_healthRateLimited;
+
+  /// No description provided for @providers_healthSignInNeeded.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign-in Needed'**
+  String get providers_healthSignInNeeded;
+
+  /// No description provided for @providers_healthUnreachable.
+  ///
+  /// In en, this message translates to:
+  /// **'Unreachable'**
+  String get providers_healthUnreachable;
+
+  /// No description provided for @providers_routeDirect.
+  ///
+  /// In en, this message translates to:
+  /// **'Direct'**
+  String get providers_routeDirect;
+
+  /// No description provided for @providers_routeProxy.
+  ///
+  /// In en, this message translates to:
+  /// **'Proxy'**
+  String get providers_routeProxy;
+
+  /// No description provided for @providers_latencyMs.
+  ///
+  /// In en, this message translates to:
+  /// **'{ms} ms'**
+  String providers_latencyMs(String ms);
+
+  /// No description provided for @providers_cacheHits.
+  ///
+  /// In en, this message translates to:
+  /// **'Cache hits: {count}'**
+  String providers_cacheHits(String count);
+
+  /// No description provided for @providers_captchaLoadFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not load CAPTCHA. Try again.'**
+  String get providers_captchaLoadFailed;
+
+  /// No description provided for @providers_captchaMissingFields.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter your username, password, and CAPTCHA.'**
+  String get providers_captchaMissingFields;
+
+  /// No description provided for @providers_captchaSignInFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign-in failed. Refresh the CAPTCHA and try again.'**
+  String get providers_captchaSignInFailed;
+
+  /// Provider status shown when an API-key provider uses its built-in public key without a custom override saved.
+  ///
+  /// In en, this message translates to:
+  /// **'Using built-in key'**
+  String get providers_usingBuiltInKey;
+
+  /// No description provided for @diagnostics_providers.
+  ///
+  /// In en, this message translates to:
+  /// **'Providers'**
+  String get diagnostics_providers;
+
+  /// No description provided for @filter_shorts.
+  ///
+  /// In en, this message translates to:
+  /// **'Shorts'**
+  String get filter_shorts;
+
+  /// No description provided for @filter_upcoming.
+  ///
+  /// In en, this message translates to:
+  /// **'Upcoming'**
+  String get filter_upcoming;
+
+  /// No description provided for @filter_realityTalkDocs.
+  ///
+  /// In en, this message translates to:
+  /// **'Reality / Talk / Docs'**
+  String get filter_realityTalkDocs;
+
+  /// No description provided for @detail_collection.
+  ///
+  /// In en, this message translates to:
+  /// **'Collection'**
+  String get detail_collection;
+
+  /// No description provided for @detail_tags.
+  ///
+  /// In en, this message translates to:
+  /// **'Tags'**
+  String get detail_tags;
+
+  /// No description provided for @search_badgeShort.
+  ///
+  /// In en, this message translates to:
+  /// **'Short'**
+  String get search_badgeShort;
+
+  /// No description provided for @search_badgeSpecial.
+  ///
+  /// In en, this message translates to:
+  /// **'Special'**
+  String get search_badgeSpecial;
+
+  /// No description provided for @search_badgeCompilation.
+  ///
+  /// In en, this message translates to:
+  /// **'Compilation'**
+  String get search_badgeCompilation;
+
+  /// No description provided for @search_people.
+  ///
+  /// In en, this message translates to:
+  /// **'People'**
+  String get search_people;
+
+  /// No description provided for @settings_parental_title.
+  ///
+  /// In en, this message translates to:
+  /// **'Parental controls'**
+  String get settings_parental_title;
+
+  /// No description provided for @settings_safety_hideAdult_label.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide adult titles'**
+  String get settings_safety_hideAdult_label;
+
+  /// No description provided for @settings_desc_safety_hideAdult.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep adult-rated movies and shows hidden in search and browse.'**
+  String get settings_desc_safety_hideAdult;
+
+  /// No description provided for @settings_safety_hideSoftcore_label.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide mature titles'**
+  String get settings_safety_hideSoftcore_label;
+
+  /// No description provided for @settings_desc_safety_hideSoftcore.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep softcore and suggestive titles hidden in search and browse.'**
+  String get settings_desc_safety_hideSoftcore;
+
+  /// No description provided for @settings_safety_pinHash_label.
+  ///
+  /// In en, this message translates to:
+  /// **'Parental PIN lock'**
+  String get settings_safety_pinHash_label;
+
+  /// No description provided for @settings_desc_safety_pinHash.
+  ///
+  /// In en, this message translates to:
+  /// **'Require a 4-digit PIN before turning off family safety filters.'**
+  String get settings_desc_safety_pinHash;
+
+  /// No description provided for @settings_parental_setPin.
+  ///
+  /// In en, this message translates to:
+  /// **'Set 4-digit PIN'**
+  String get settings_parental_setPin;
+
+  /// No description provided for @settings_parental_changePin.
+  ///
+  /// In en, this message translates to:
+  /// **'Change or remove PIN'**
+  String get settings_parental_changePin;
+
+  /// No description provided for @settings_parental_removePin.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove PIN'**
+  String get settings_parental_removePin;
+
+  /// No description provided for @settings_parental_pinEnterTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter parental PIN'**
+  String get settings_parental_pinEnterTitle;
+
+  /// No description provided for @settings_parental_pinNewTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose a 4-digit PIN'**
+  String get settings_parental_pinNewTitle;
+
+  /// No description provided for @settings_parental_pinConfirmTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Confirm 4-digit PIN'**
+  String get settings_parental_pinConfirmTitle;
+
+  /// No description provided for @settings_parental_pinWrong.
+  ///
+  /// In en, this message translates to:
+  /// **'Incorrect PIN. Try again.'**
+  String get settings_parental_pinWrong;
+
+  /// No description provided for @settings_parental_pinMismatch.
+  ///
+  /// In en, this message translates to:
+  /// **'PINs did not match. Try again.'**
+  String get settings_parental_pinMismatch;
+
+  /// No description provided for @settings_parental_pinActive.
+  ///
+  /// In en, this message translates to:
+  /// **'PIN enabled'**
+  String get settings_parental_pinActive;
+
+  /// No description provided for @settings_parental_pinOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Off'**
+  String get settings_parental_pinOff;
+
+  /// No description provided for @player_subtitleSyncDelay.
+  ///
+  /// In en, this message translates to:
+  /// **'Subtitle timing'**
+  String get player_subtitleSyncDelay;
+
+  /// No description provided for @player_audioSyncDelay.
+  ///
+  /// In en, this message translates to:
+  /// **'Audio lip-sync'**
+  String get player_audioSyncDelay;
+
+  /// No description provided for @player_syncOffsetSeconds.
+  ///
+  /// In en, this message translates to:
+  /// **'{value} s'**
+  String player_syncOffsetSeconds(String value);
+
+  /// No description provided for @player_decodeStallWarning.
+  ///
+  /// In en, this message translates to:
+  /// **'Hardware decoding is struggling with this 4K60 stream. Try a lower-resolution source.'**
+  String get player_decodeStallWarning;
+
+  /// No description provided for @play_badgePersianSub.
+  ///
+  /// In en, this message translates to:
+  /// **'Persian Sub'**
+  String get play_badgePersianSub;
+
+  /// No description provided for @play_badgeHardSub.
+  ///
+  /// In en, this message translates to:
+  /// **'HardSub'**
+  String get play_badgeHardSub;
+
+  /// No description provided for @play_badgeSoftSub.
+  ///
+  /// In en, this message translates to:
+  /// **'SoftSub'**
+  String get play_badgeSoftSub;
+
+  /// No description provided for @play_badgeOriginal.
+  ///
+  /// In en, this message translates to:
+  /// **'Original'**
+  String get play_badgeOriginal;
+
+  /// No description provided for @play_badgeAudio.
+  ///
+  /// In en, this message translates to:
+  /// **'Dub Audio'**
+  String get play_badgeAudio;
+
+  /// No description provided for @play_badgeFast.
+  ///
+  /// In en, this message translates to:
+  /// **'Fast'**
+  String get play_badgeFast;
+
+  /// No description provided for @menu_markWatched.
+  ///
+  /// In en, this message translates to:
+  /// **'Mark as Watched'**
+  String get menu_markWatched;
+
+  /// No description provided for @menu_markUnwatched.
+  ///
+  /// In en, this message translates to:
+  /// **'Mark Unwatched'**
+  String get menu_markUnwatched;
+
+  /// No description provided for @detail_markSeasonWatched.
+  ///
+  /// In en, this message translates to:
+  /// **'Mark Season as Watched'**
+  String get detail_markSeasonWatched;
+
+  /// No description provided for @player_episodes.
+  ///
+  /// In en, this message translates to:
+  /// **'Episodes'**
+  String get player_episodes;
+
+  /// No description provided for @player_upNextIn.
+  ///
+  /// In en, this message translates to:
+  /// **'Next in {seconds}s'**
+  String player_upNextIn(int seconds);
+
+  /// No description provided for @settings_subtitlePreviewSample.
+  ///
+  /// In en, this message translates to:
+  /// **'The quick brown fox jumps over the lazy dog.'**
+  String get settings_subtitlePreviewSample;
+
+  /// No description provided for @failure_transportHttpExpired.
+  ///
+  /// In en, this message translates to:
+  /// **'This link has expired or access was denied. Try switching sources.'**
+  String get failure_transportHttpExpired;
+
+  /// No description provided for @failure_transportHttpConnectionLost.
+  ///
+  /// In en, this message translates to:
+  /// **'The connection was lost while streaming. Check your internet and try again.'**
+  String get failure_transportHttpConnectionLost;
+
+  /// No description provided for @filter_filters.
+  ///
+  /// In en, this message translates to:
+  /// **'Filters'**
+  String get filter_filters;
+
+  /// No description provided for @filter_filtersCount.
+  ///
+  /// In en, this message translates to:
+  /// **'Filters ({count})'**
+  String filter_filtersCount(int count);
+
+  /// No description provided for @filter_apply.
+  ///
+  /// In en, this message translates to:
+  /// **'Apply'**
+  String get filter_apply;
+
+  /// No description provided for @filter_clearAll.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear all'**
+  String get filter_clearAll;
+
+  /// No description provided for @filter_minImdb.
+  ///
+  /// In en, this message translates to:
+  /// **'Minimum IMDb rating'**
+  String get filter_minImdb;
+
+  /// No description provided for @filter_anyRating.
+  ///
+  /// In en, this message translates to:
+  /// **'Any'**
+  String get filter_anyRating;
+
+  /// No description provided for @filter_decade.
+  ///
+  /// In en, this message translates to:
+  /// **'Decade'**
+  String get filter_decade;
+
+  /// No description provided for @filter_decadeClassic.
+  ///
+  /// In en, this message translates to:
+  /// **'Classic'**
+  String get filter_decadeClassic;
+
+  /// No description provided for @filter_genres.
+  ///
+  /// In en, this message translates to:
+  /// **'Genres'**
+  String get filter_genres;
+
+  /// No description provided for @filter_content.
+  ///
+  /// In en, this message translates to:
+  /// **'Content'**
+  String get filter_content;
+
+  /// No description provided for @state_switchSource.
+  ///
+  /// In en, this message translates to:
+  /// **'Switch source'**
+  String get state_switchSource;
 }
 
 class _AppStringsDelegate extends LocalizationsDelegate<AppStrings> {

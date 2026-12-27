@@ -1,14 +1,14 @@
-import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
+import '../platform/adaptive_behavior.dart';
+import '../platform/form_factor.dart';
 import '../theme/rivulet_tokens.dart';
 
-/// Draws a throwaway poster card once, under the opaque pages, so the GPU
-/// programs a focused (scaled) card needs are compiled at startup. Their first
-/// use on the TV's Mali-G52 cost ~65 ms of raster on the first Down from the
-/// hero (Part 08 task 32). Gone after one second.
+/// Draws throwaway poster, hero scrim, pill border, and fade primitives once,
+/// under the opaque pages, right after frame 1 so the GPU programs needed by
+/// Home shelves and route transitions are compiled at startup (Part 08 task 32).
 class ShaderWarmup extends StatefulWidget {
   const ShaderWarmup({super.key});
 
@@ -29,15 +29,30 @@ class _ShaderWarmupState extends State<ShaderWarmup>
     upperBound: RivuletFocusMetrics.standard.tileFocusScaleTv,
     duration: const Duration(milliseconds: 250),
   );
-  Timer? _start;
+  late final Animation<double> _fade = Tween<double>(
+    begin: 0.99,
+    end: 1.0,
+  ).animate(_scale);
+  bool _scheduled = false;
   bool _done = false;
 
   @override
   void initState() {
     super.initState();
-    // After the first Home frames, so the compile does not delay them.
-    _start = Timer(const Duration(seconds: 2), () {
-      if (!mounted) return;
+    // Schedule immediately after frame 1 so GPU shaders compile without a
+    // fixed multi-second delay.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _scheduled) return;
+      _scheduled = true;
+      final disableAnimations =
+          MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+      final isTv = AdaptiveBehavior.formFactorOf(context) == FormFactor.tv;
+      if (disableAnimations || isTv) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) setState(() => _done = true);
+        });
+        return;
+      }
       _scale.forward().whenComplete(() {
         if (mounted) setState(() => _done = true);
       });
@@ -46,7 +61,6 @@ class _ShaderWarmupState extends State<ShaderWarmup>
 
   @override
   void dispose() {
-    _start?.cancel();
     _scale.dispose();
     super.dispose();
   }
@@ -56,33 +70,61 @@ class _ShaderWarmupState extends State<ShaderWarmup>
     if (_done) return const SizedBox.shrink();
     final colors = RivuletTokens.of(context).colors;
     return ExcludeSemantics(
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          SizedBox(
-            width: 6.3,
-            height: 9.1,
-            child: ScaleTransition(
-              scale: _scale,
-              child: RepaintBoundary(
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(RivuletRadius.medium),
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: <Widget>[
-                      ColoredBox(color: colors.tintFill),
-                      Image.memory(
-                        ShaderWarmup._jpeg,
-                        fit: BoxFit.cover,
-                        gaplessPlayback: true,
-                      ),
-                    ],
+      child: FadeTransition(
+        opacity: _fade,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            SizedBox(
+              width: 6.3,
+              height: 9.1,
+              child: ScaleTransition(
+                scale: _scale,
+                child: RepaintBoundary(
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(RivuletRadius.medium),
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: <Widget>[
+                        ColoredBox(color: colors.tintFill),
+                        Image.memory(
+                          ShaderWarmup._jpeg,
+                          fit: BoxFit.cover,
+                          gaplessPlayback: true,
+                        ),
+                        // Warm hero scrim gradient shader.
+                        DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: <Color>[
+                                colors.scrim.withValues(alpha: 0),
+                                colors.scrim,
+                              ],
+                            ),
+                          ),
+                        ),
+                        // Warm rounded control border shader.
+                        DecoratedBox(
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(
+                              RivuletRadius.control,
+                            ),
+                            border: Border.all(
+                              color: colors.hairline,
+                              width: 1,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

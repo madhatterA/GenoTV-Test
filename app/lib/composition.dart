@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'route_checker.dart';
 import 'storage_mirror.dart';
+import 'hls_start.dart' show HlsBandwidthStore, configureHlsBandwidthStore;
 import 'log_export.dart';
 import 'system_chrome_reset.dart';
 
@@ -15,6 +16,12 @@ import 'package:persistence/persistence.dart';
 import 'package:platform_services/platform_services.dart';
 import 'package:playback/playback.dart';
 import 'package:transport/transport.dart';
+// Generational teardown fences live on HttpPlaybackBudget and HlsProxy.
+// ignore: implementation_imports
+import 'package:transport/src/cache/http_playback_budget.dart'
+    show HttpPlaybackBudget;
+// ignore: implementation_imports
+import 'package:transport/src/server/hls_proxy.dart' show HlsProxy;
 import 'package:ui/ui.dart' hide PlatformCapabilities;
 import 'package:ui/ui.dart' as ui show PlatformCapabilities;
 
@@ -22,10 +29,12 @@ import 'cast_bridge.dart';
 import 'audio_device_keep_alive.dart';
 import 'catalogue_views.dart';
 import 'provider_accounts.dart';
+import 'subtitle_import.dart' show stageSubtitles;
 import 'subtitle_online.dart';
 import 'downloads_view.dart';
 import 'source_cache.dart';
 import 'stream_cache_key.dart';
+import 'stream_health.dart' show checkStreamLink;
 import 'source_prefetch.dart';
 import 'platform_policy.dart';
 import 'play_link.dart';
@@ -34,11 +43,13 @@ import 'player_settings.dart';
 import 'android_log_sink.dart';
 import 'transport_options.dart';
 import 'playback_insight.dart';
+import 'playback_resources.dart';
 import 'playback_session.dart';
 import 'engine_cache_lease.dart';
 import 'frame_stall_log.dart';
 import 'tv_input_log.dart';
 import 'ui_bindings.dart';
+import 'update_coordinator.dart';
 
 /// The single Part 07 composition root. Playback is created per session by
 /// [createPlaybackController], never at app startup.
@@ -84,6 +95,7 @@ final class AppComposition {
     required this.progressRepository,
     required this.favouritesRepository,
     required this.streamLibrary,
+    required this.keptDownloads,
     required this.providerHttp,
     required this.tmdbCatalogue,
     required this.movieJavanStreams,
@@ -94,6 +106,7 @@ final class AppComposition {
     required this.playtorrioDirect,
     required this.torrents,
     required this.closeDatabase,
+    required this.updateController,
     this.crashLog,
   }) {
     playbackGrants.addPressureListener(_prefetch.onMemoryPressure);
@@ -121,6 +134,7 @@ final class AppComposition {
   final WindowService window;
   final BrightnessService brightness;
   final MediaSessionService mediaSession;
+  final DefaultAppUpdateController updateController;
   final StreamSourceImpl Function() _createStreamSource;
   StreamSourceImpl? _streamSource;
   StreamSourceImpl get streamSource => _streamSource ??= _createStreamSource();
@@ -132,6 +146,7 @@ final class AppComposition {
   final LibraryChanges libraryChanges = LibraryChanges();
   final FavouritesRepository favouritesRepository;
   final StreamLibraryRepository streamLibrary;
+  final KeptDownloadsStore keptDownloads;
   final ProviderHttp providerHttp;
   final FallbackTmdbCatalogue tmdbCatalogue;
   final ThirtyNamaProvider thirtyNama;
@@ -151,21 +166,46 @@ final class AppComposition {
           name: 'MovieJavan',
           provider: _byProtocol(_matched(movieJavanStreams, catalogue: true)),
           checkLinks: 3,
+          signedIn: () => movieJavan.sessionFile.existsSync(),
         ),
         PlayProviderEntry(
           id: 'film2media',
           name: 'Film2Media',
           provider: _byProtocol(film2mediaStreams),
+          signedIn: () => film2media.sessionFile.existsSync(),
+        ),
+        PlayProviderEntry(
+          id: 'valamovie',
+          name: 'ValaMovie',
+          provider: _byProtocol(valaMovieStreams),
+          signedIn: () => valaMovie.sessionFile.existsSync(),
+        ),
+        PlayProviderEntry(
+          id: 'zarfilm',
+          name: 'ZarFilm',
+          provider: _byProtocol(zarFilmStreams),
+          signedIn: () => zarFilm.sessionFile.existsSync(),
+        ),
+        PlayProviderEntry(
+          id: 'dlrooz',
+          name: 'DLRooz',
+          subtitle: 'Robert Altman',
+          provider: _byProtocol(dlRoozStreams),
+          signedIn: () => dlRooz.sessionFile.existsSync(),
         ),
         PlayProviderEntry(
           id: 'thirtynama',
           name: '30nama',
           provider: _byProtocol(_matched(thirtyNama)),
+          cancel: thirtyNama.cancelActive,
+          partialBatches: thirtyNama.partialStreams,
+          signedIn: () => thirtyNama.sessionFile.existsSync(),
         ),
         PlayProviderEntry(
           id: 'digimoviez',
           name: 'DigiMoviez',
           provider: _byProtocol(_matched(digiMoviez)),
+          signedIn: () => digiMoviez.sessionFile.existsSync(),
         ),
         PlayProviderEntry(
           id: 'ccloud',
@@ -219,12 +259,18 @@ final class AppComposition {
 
   SourceProvider _byProtocol(SourceProvider inner) =>
       ProtocolOrderedProvider(switch (_sourceCache) {
-        final cache? => CachedSourceProvider(inner, cache),
+        final cache? => CachedSourceProvider(
+          inner,
+          cache,
+          onMetric: _providerHealth?.recordMetric,
+        ),
         null => inner,
       }, () => settings.values.read<String>(settingById('streaming.protocol')));
 
   /// Saved stream lists (7 days, or until Refresh); set once in [create].
   SourceCache? _sourceCache;
+  ProviderLatencyTracker? _providerLatency;
+  ProviderHealthRegistry? _providerHealth;
 
   late final RouteTable _routeTable;
 
@@ -235,7 +281,19 @@ final class AppComposition {
   /// The play sheet marks a provider unreachable when every host it uses is
   /// known blocked (see [providerReachable]).
   bool Function() _reachable(String id) =>
-      () => providerReachable(_routeTable, _providerChecks[id]!());
+      () => providerReachable(
+        _routeTable,
+        _providerChecks[id]?.call() ?? const [],
+      );
+
+  /// True when provider [id] is enabled in [playProviders] and, if it uses an
+  /// account session, is currently signed in.
+  bool _isProviderActive(String id) {
+    final entry = playProviders.where((p) => p.id == id).firstOrNull;
+    if (entry == null) return false;
+    final check = entry.signedIn;
+    return check == null || check();
+  }
 
   /// Route results (routes.json) and the checks that keep them current; set once in [create].
   late final RouteChecker routeChecker;
@@ -257,8 +315,92 @@ final class AppComposition {
 
   bool _disposed = false;
   bool _idleScheduled = false;
+  int _activePlayerRoutes = 0;
+
+  /// True while any player route is open; passed to background timers,
+  /// [RouteChecker], [FocusDwellPrefetcher], and idle maintenance tasks.
+  final ValueNotifier<bool> playbackActive = ValueNotifier<bool>(false);
+  File? _routesFile;
+  File? _settingsFile;
+
+  /// Background duration threshold above which resume recycles idle HTTP
+  /// keep-alive pools, clears transient sleep circuits, and triggers one
+  /// coalesced background route refresh.
+  static const Duration resumePoolResetThreshold = Duration(seconds: 30);
+
+  /// True while any player route or active transport stream is open.
+  bool get hasActivePlaybackSessions =>
+      playbackActive.value ||
+      _activePlayerRoutes > 0 ||
+      (_streamSource?.hasActiveStreams ?? false);
+
+  /// Coordinates suspend/resume recovery across loopback transport servers,
+  /// [PlaybackLedger] reservations, pooled HTTP sockets, and [RouteChecker].
+  Future<void> handleAppLifecycleState(
+    AppLifecycleState state, {
+    Duration? suspendedFor,
+  }) async {
+    if (_disposed) return;
+    final lifecycleLog = logger.scoped('lifecycle');
+    lifecycleLog.info(
+      'app.lifecycle ${state.name}',
+      data: <String, Object?>{
+        'state': state.name,
+        if (suspendedFor != null) 'suspendedMs': suspendedFor.inMilliseconds,
+        if (suspendedFor != null)
+          'suspendedIso':
+              'PT${(suspendedFor.inMilliseconds / 1000).toStringAsFixed(3)}S',
+      },
+    );
+    if (state != AppLifecycleState.resumed) return;
+    final active = hasActivePlaybackSessions;
+    final reclaimedGrants = playbackGrants.reclaimIdleOnResume(
+      hasActiveSessions: active,
+    );
+    final reclaimedShadow = _playbackLedger.reclaimIdleOnResume(
+      hasActiveSessions: active,
+    );
+    if (reclaimedGrants > 0 || reclaimedShadow > 0) {
+      lifecycleLog.info(
+        'app.lifecycle reclaimed idle playback leases',
+        data: <String, Object?>{
+          'reclaimedGrants': reclaimedGrants,
+          'reclaimedShadow': reclaimedShadow,
+        },
+      );
+    }
+    final transport = _streamSource;
+    if (transport != null) {
+      try {
+        await transport.ensureServersListening(reason: 'resume_rebind');
+      } on Object catch (error, stack) {
+        lifecycleLog.warn(
+          'app.lifecycle transport server rebind failed',
+          error: error,
+          stack: stack,
+        );
+      }
+    }
+    if (suspendedFor != null && suspendedFor >= resumePoolResetThreshold) {
+      final recycled = resetIdleHttpConnections();
+      final clearedCircuits = _routeTable.resetTransientCircuitsOnResume();
+      lifecycleLog.info(
+        'app.lifecycle post-sleep network refresh',
+        data: <String, Object?>{
+          'suspendedMs': suspendedFor.inMilliseconds,
+          'recycledHttpClients': recycled,
+          'clearedCircuits': clearedCircuits,
+        },
+      );
+      unawaited(routeChecker.refreshOnResume(suspendedFor));
+    }
+  }
   Future<void> Function()? _idleWork;
   Future<void>? _idleReady;
+  CastService Function() _castServiceFactory = createCastService;
+  Future<void> Function(List<Uri> endpoints)? _warmConnectionsOverride;
+  void Function()? _warmTransportOverride;
+  final NetworkConnectionWarmer _connectionWarmer = NetworkConnectionWarmer();
   CastService? _idleCast;
   StreamSubscription<List<CastDevice>>? _idleCastDiscovery;
   (Object, StackTrace)? _castDiscoveryFailure;
@@ -270,6 +412,37 @@ final class AppComposition {
 
   late final Film2MediaProvider film2mediaStreams = Film2MediaProvider(
     account: film2media,
+    logger: logger,
+  );
+
+  late final ValaMovieAccount valaMovie = ValaMovieAccount(
+    http: providerHttp,
+    domain: () => domains.provider('valamovie'),
+  );
+
+  late final ValaMovieProvider valaMovieStreams = ValaMovieProvider(
+    account: valaMovie,
+    logger: logger,
+  );
+
+  late final ZarFilmAccount zarFilm = ZarFilmAccount(
+    http: providerHttp,
+    domain: () => domains.provider('zarfilm'),
+  );
+
+  late final ZarFilmProvider zarFilmStreams = ZarFilmProvider(
+    account: zarFilm,
+    logger: logger,
+  );
+
+  late final DlRoozAccount dlRooz = DlRoozAccount(
+    http: providerHttp,
+    domain: () => domains.provider('dlrooz'),
+  );
+
+  late final DlRoozProvider dlRoozStreams = DlRoozProvider(
+    account: dlRooz,
+    logger: logger,
   );
 
   late final MovieJavanAccount movieJavan = MovieJavanAccount(
@@ -297,12 +470,24 @@ final class AppComposition {
     movieJavan: movieJavan,
   );
 
+  /// Completes once all post-frame deferred startup stages have run.
+  @visibleForTesting
+  Future<void>? get idleReadyForTesting => _idleReady;
+
   void startAfterFirstFrame() {
     if (_idleScheduled) return;
     _idleScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _idleReady = Future(() async {
         if (_disposed) return;
+        // Stage 1 (immediate post-frame): parallel TLS warm-up to GenoTV
+        // origins (S36), artwork disk prune, and font glyph pre-layout.
+        final warmTargets = genoWarmEndpoints(routes: _routeTable);
+        unawaited(
+          (_warmConnectionsOverride?.call(warmTargets) ??
+                  _connectionWarmer.warmConnections(warmTargets))
+              .catchError((Object _) {}),
+        );
         unawaited(RoutedNetworkImage.pruneDiskCache());
         for (final weight in [
           FontWeight.w400,
@@ -327,21 +512,39 @@ final class AppComposition {
             painter.dispose();
           }
         }
-        // Observe warm-up failures without consuming the Future awaited by UI.
+        // Yield so frame 1 and initial D-pad/pointer input stay unblocked (S34).
+        await Future<void>.delayed(Duration.zero);
+        if (_disposed) return;
+
+        // Stage 2: provider session restore and lazy transport (torrent/aria2) warm-up.
         unawaited(
           providerRestoration.catchError((Object error, StackTrace stack) {
             logger.error('provider restore failed', error: error, stack: stack);
           }),
         );
-        streamSource;
-        _idleCast = createCastService();
-        _idleCastDiscovery = _idleCast!.startDiscovery().listen(
-          (_) {},
+        final warmTransport = _warmTransportOverride;
+        if (warmTransport != null) {
+          warmTransport();
+        } else {
+          warmTransportSession(() => streamSource);
+        }
+        await Future<void>.delayed(Duration.zero);
+        if (_disposed) return;
+
+        // Stage 3: deferred CastBridge SSDP/mDNS discovery startup.
+        final cast = startDeferredCastDiscovery(
+          factory: _castServiceFactory,
           onError: (Object error, StackTrace stack) {
             _castDiscoveryFailure = (error, stack);
             logger.error('cast discovery failed', error: error, stack: stack);
           },
         );
+        _idleCast = cast.service;
+        _idleCastDiscovery = cast.subscription;
+        await Future<void>.delayed(Duration.zero);
+        if (_disposed) return;
+
+        // Stage 4: background route checks, site probes, and cache/log hygiene.
         await _idleWork?.call();
       });
       unawaited(
@@ -353,7 +556,7 @@ final class AppComposition {
   }
 
   CastService _takeCastService() {
-    final service = _idleCast ?? createCastService();
+    final service = _idleCast ?? _castServiceFactory();
     _idleCast = null;
     return service;
   }
@@ -374,6 +577,10 @@ final class AppComposition {
     Uri? digiMoviezApiRoot,
     File? digiMoviezSessionFile,
     LogSink? extraLogSink,
+    CastService Function()? castServiceFactory,
+    Future<void> Function()? onProbeSites,
+    Future<void> Function(List<Uri> endpoints)? onWarmConnections,
+    void Function()? onWarmTransport,
   }) async {
     final fileLog = RotatingFileLogSink();
     RotatingFileLogSink? debugLog;
@@ -416,8 +623,17 @@ final class AppComposition {
       file: File('${support.path}${Platform.pathSeparator}settings.json'),
       logger: logger,
     );
-    await settingsStore.load();
+    final hlsBandwidthStore = HlsBandwidthStore(
+      File('${cacheDir.path}${Platform.pathSeparator}hls_bandwidth.json'),
+    );
+    await Future.wait([
+      settingsStore.load(),
+      hlsBandwidthStore.load(),
+    ]);
+    configureHlsBandwidthStore(hlsBandwidthStore);
     final settings = AppSettings(settingsStore);
+    final keptDownloads = KeptDownloadsStore(settingsStore, logger: logger)
+      ..load();
     verboseLoggingRuntime = settings.verboseLogging;
     // User-editable domains (phase 14): Title API list and per-provider domain.
     final domains = DomainSettings(
@@ -523,6 +739,26 @@ final class AppComposition {
       logger: logger,
       cacheDir: mediaCache,
       resumeDir: torrentState,
+      protectedKeys: () => keptDownloads.keys,
+      onKeepCompleted: (sourceKey, completedAt) {
+        unawaited(() async {
+          try {
+            final rows = await streamLibrary.all();
+            final row = rows.where((r) => r.sourceKey == sourceKey).firstOrNull;
+            await keptDownloads.markCompleted(
+              sourceKey,
+              row?.cacheKey ?? sourceKey,
+              at: completedAt,
+            );
+          } on Object catch (error, stack) {
+            logger.warn(
+              'saving completed kept download failed',
+              error: error,
+              stack: stack,
+            );
+          }
+        }());
+      },
       playbackGrants: playbackGrants,
       residentBytes: PlaybackMemory.currentResidentBytes,
       state: transportState,
@@ -581,7 +817,7 @@ final class AppComposition {
         'token',
       );
     } on ContentSourceFailure {
-      // CCloud stays unavailable until the user enters a runtime key.
+      // No saved override: CCloud uses its built-in public key.
     }
     final cCloud = CCloudProvider(
       apiKey: ccloudApiKey,
@@ -622,10 +858,15 @@ final class AppComposition {
           http: providerHttp,
           baseUrl: builtInMetaApi,
           fetchJson: metadataRoutesClient.getJson,
+          fetchConditionalJson: metadataRoutesClient.getJsonConditional,
+          hideAdult: () => settings.values.read<bool>(safetyHideAdultSetting),
+          hideSoftcore: () =>
+              settings.values.read<bool>(safetyHideSoftcoreSetting),
           logger: logger,
           // Saved answers (CLIENT_CACHE_PLAN.md C2): 20 MB on phone and TV, 50 MB on desktop.
           disk: savedAnswers,
         ),
+        compactBackdrop: () => phone,
         omdb: OmdbRatings(
           http: providerHttp,
           logger: logger,
@@ -684,6 +925,29 @@ final class AppComposition {
       ],
       logger: logger,
     );
+    final updateController = DefaultAppUpdateController(
+      currentVersion: genotvAppVersion,
+      installer: DefaultPlatformUpdateInstaller(
+        channel: platformChannel,
+        logger: logger,
+      ),
+      checker: GitHubReleaseChecker(logger: logger),
+      downloader: UpdateDownloader(logger: logger),
+      updatesDirectory: Directory(
+        '${cacheDir.path}${Platform.pathSeparator}updates',
+      ),
+      initialAutoCheckEnabled:
+          (settingsStore.read('update.autoCheck') ?? 'true') != 'false',
+      initialSkippedVersion: settingsStore.read('update.skippedVersion'),
+      onSaveAutoCheck: (enabled) =>
+          settingsStore.write('update.autoCheck', enabled ? 'true' : 'false'),
+      onSaveSkippedVersion: (tag) => tag == null
+          ? settingsStore.delete('update.skippedVersion')
+          : settingsStore.write('update.skippedVersion', tag),
+      onRequestAppExit: () => exit(0),
+      logger: logger,
+    );
+    await updateController.initialize();
     final app = AppComposition._(
       logger: logger,
       logDirectory: logs.path,
@@ -700,6 +964,7 @@ final class AppComposition {
       window: window,
       brightness: brightness,
       mediaSession: mediaSession,
+      updateController: updateController,
       createStreamSource: createStreamSource,
       linkResolver: LinkResolver(
         torrentDir: Directory(
@@ -709,6 +974,7 @@ final class AppComposition {
       progressRepository: progressRepository,
       favouritesRepository: favouritesRepository,
       streamLibrary: streamLibrary,
+      keptDownloads: keptDownloads,
       providerHttp: providerHttp,
       tmdbCatalogue: tmdbCatalogue,
       movieJavanStreams: movieJavanStreams,
@@ -723,6 +989,8 @@ final class AppComposition {
         await transportState.dispose();
         await progressRepository.dispose();
         await mirror?.stop(support, database);
+        metadataRoutesClient.close();
+        tmdbCatalogue.client.close();
         metadataHttp.close();
         await database.close();
       },
@@ -801,20 +1069,43 @@ final class AppComposition {
     app._savedAnswers = savedAnswers;
     app._routeTable = routeTable;
     routeTable.addListener(() => app._routeChanges.value++);
-    // Source checks: CCloud only (Playtorrio Direct has its stream check and
-    // site probe). Read again on every run: a typed domain changes the addresses.
-    app._providerChecks = {'ccloud': cCloud.routeChecks};
+    // Source checks for every provider that can be active: only currently
+    // logged-in account providers (plus active built-in CCloud and logged-in
+    // subtitle accounts) are checked and shown. Read again on every run so
+    // logins, logouts, and typed domains apply immediately.
+    app._providerChecks = {
+      'moviejavan': app.movieJavanStreams.routeChecks,
+      'film2media': app.film2mediaStreams.routeChecks,
+      'valamovie': app.valaMovieStreams.routeChecks,
+      'zarfilm': app.zarFilmStreams.routeChecks,
+      'dlrooz': app.dlRoozStreams.routeChecks,
+      'thirtynama': app.thirtyNama.routeChecks,
+      'digimoviez': app.digiMoviez.routeChecks,
+      'ccloud': cCloud.routeChecks,
+    };
     Future<List<RouteCheck>> currentChecks() async {
       final meta = domains.titleOverride('meta');
       routeTable.define(metaTarget, metadataRoutes(tmdbBaseUrl ?? meta));
+      final activeChecks = activeProviderChecks(
+        app._providerChecks,
+        app._isProviderActive,
+      );
       final providers = [
-        for (final checks in app._providerChecks.values) ...checks(),
-        ...await app.subtitleAccounts.routeChecks(),
+        for (final c in [
+          for (final checks in activeChecks.values) ...checks,
+          ...await app.subtitleAccounts.routeChecks(),
+        ])
+          if (c.route == 'direct' || usesBackupProxy(c.target)) c,
       ];
-      // The router's own default (direct, then proxy) for every host checked.
+      // Define backup proxy routes only for allowlisted proxy hosts; all
+      // other provider hosts are direct-only (even if an older routes.json
+      // previously recorded proxy routes for them).
       for (final target in {for (final c in providers) c.target}) {
-        if (!routeTable.has(target)) {
-          routeTable.define(target, const ['direct', 'proxy', 'directProxy']);
+        final desired = defaultRoutesForTarget(target);
+        if (!routeTable.has(target) ||
+            (desired.length == 1 &&
+                routeTable.routesFor(target).any((r) => r != 'direct'))) {
+          routeTable.define(target, desired);
         }
       }
       return [...routeChecks(metaOverride: meta), ...providers];
@@ -824,14 +1115,49 @@ final class AppComposition {
       metaTarget,
       metadataRoutes(tmdbBaseUrl ?? domains.titleOverride('meta')),
     );
+    app._routesFile = File('${support.path}${Platform.pathSeparator}routes.json');
+    app._settingsFile = File(
+      '${support.path}${Platform.pathSeparator}settings.json',
+    );
     app.routeChecker = checker = RouteChecker(
       table: routeTable,
-      file: File('${support.path}${Platform.pathSeparator}routes.json'),
+      file: app._routesFile!,
       logger: logger,
       checks: currentChecks,
-      afterRun: playtorrioDirect.probeSites,
+      afterRun: onProbeSites ?? playtorrioDirect.probeSites,
+      isPaused: () => app.hasActivePlaybackSessions,
     );
     await app.routeChecker.load();
+    if (castServiceFactory != null) {
+      app._castServiceFactory = castServiceFactory;
+    }
+    app._warmConnectionsOverride = onWarmConnections;
+    app._warmTransportOverride = onWarmTransport;
+    // S35: batch-preload Home trending/popular/saved title keys from the
+    // indexed JsonDiskCache so frame 1 paints Home rows without skeletons.
+    try {
+      final (continueList, likedIds) = await (
+        progressRepository.continueWatching(limit: 12),
+        favouritesRepository.all(),
+      ).wait;
+      await tmdbCatalogue.client.preloadFromDisk(
+        savedMediaIds: <String>[
+          for (final entry in continueList) entry.mediaId,
+          ...likedIds.take(12),
+        ],
+      );
+      final topTitlesFile = File(
+        '${cacheDir.path}${Platform.pathSeparator}top_titles_index.json',
+      );
+      if (await topTitlesFile.exists()) {
+        final decoded = jsonDecode(await topTitlesFile.readAsString());
+        if (decoded is List) {
+          tmdbCatalogue.client.seedPrefixSnapshot(decoded);
+        }
+      }
+    } on Object catch (error, stack) {
+      logger.warn('startup cache preload failed', error: error, stack: stack);
+    }
     void followMetadataRoutes() => tmdbCatalogue.fallback.databaseReachable(
       routeTable.reachable(metaTarget),
     );
@@ -841,6 +1167,40 @@ final class AppComposition {
       Directory('${support.path}${Platform.pathSeparator}source-cache'),
       logger,
     );
+    app._providerLatency = ProviderLatencyTracker(
+      file: File('${cacheDir.path}${Platform.pathSeparator}provider-latency.json'),
+    );
+    app._providerHealth = ProviderHealthRegistry(
+      latency: app._providerLatency!,
+      routeTable: routeTable,
+      providerHosts: <String, String>{
+        'thirtynama': (domains.provider('thirtynama') ??
+                Uri.parse('https://interface.30nama.com'))
+            .authority,
+        'digimoviez': (domains.provider('digimoviez') ??
+                Uri.parse('https://digimoviez.com'))
+            .authority,
+        'film2media': (domains.provider('film2media') ??
+                Uri.parse('https://www.honaryab.top'))
+            .authority,
+        'valamovie': (domains.provider('valamovie') ??
+                Uri.parse('https://sabznama.top'))
+            .authority,
+        'zarfilm': (domains.provider('zarfilm') ??
+                Uri.parse('https://zarfilm.com'))
+            .authority,
+        'dlrooz': (domains.provider('dlrooz') ??
+                Uri.parse(DlRoozAccount.defaultOriginUrl))
+            .authority,
+        'moviejavan': (domains.provider('moviejavan') ??
+                Uri.parse('http://cdntmp.dnstmp10.q5eapp.ir'))
+            .authority,
+        'ccloud': (domains.provider('ccloud') ??
+                Uri.parse('https://server-hi-speed-iran.info'))
+            .authority,
+      },
+    );
+    unawaited(app._providerLatency!.load());
     app._idleWork = () async {
       fileLog.attach(logs, verbose: () => settings.verboseLogging);
       final logStore = LogStore(logs);
@@ -854,7 +1214,10 @@ final class AppComposition {
 
       unawaited(trimLogs());
       app.routeChecker.start();
-      Timer.periodic(const Duration(minutes: 10), (_) => unawaited(trimLogs()));
+      Timer.periodic(const Duration(minutes: 10), (_) {
+        if (app.hasActivePlaybackSessions) return;
+        unawaited(trimLogs());
+      });
       raiseOpenFileLimit(logger);
       if (genotvDebugLog) {
         final android = await androidDebugInfo();
@@ -863,18 +1226,76 @@ final class AppComposition {
           device: android?.device ?? Platform.operatingSystemVersion,
         );
       }
-      await app._sourceCache!.prune().catchError(
-        (Object error, StackTrace stack) => logger.warn(
-          'source cache prune failed',
-          error: error,
-          stack: stack,
-        ),
-      );
+      if (!app.hasActivePlaybackSessions) {
+        await app._maintainDownloads();
+        await app._sourceCache!.prune().catchError(
+          (Object error, StackTrace stack) => logger.warn(
+            'source cache prune failed',
+            error: error,
+            stack: stack,
+          ),
+        );
+        try {
+          await runIdleMaintenance(database);
+        } on Object catch (error, stack) {
+          logger.warn(
+            'idle database maintenance failed',
+            error: error,
+            stack: stack,
+          );
+        }
+        try {
+          final snapshot = tmdbCatalogue.client.exportPrefixSnapshot(
+            maxItems: 200,
+          );
+          if (snapshot.isNotEmpty) {
+            final topTitlesFile = File(
+              '${cacheDir.path}${Platform.pathSeparator}top_titles_index.json',
+            );
+            await topTitlesFile.writeAsString(jsonEncode(snapshot));
+          }
+        } on Object catch (error, stack) {
+          logger.warn(
+            'top titles snapshot save failed',
+            error: error,
+            stack: stack,
+          );
+        }
+      }
     };
-    return app.._followFullscreen();
+    return app
+      .._followFullscreen()
+      .._followDownloadRetention();
   }
 
   StreamSubscription<SettingDef>? _fullscreenSubscription;
+  StreamSubscription<SettingDef>? _retentionSubscription;
+
+  Future<void> _maintainDownloads() async {
+    try {
+      await reconcileDownloads(
+        library: streamLibrary,
+        streamSource: streamSource,
+        keptStore: keptDownloads,
+        logger: logger,
+      );
+      await sweepExpiredDownloads(
+        library: streamLibrary,
+        streamSource: streamSource,
+        keptStore: keptDownloads,
+        retention: downloadRetentionFor(settings.values),
+        logger: logger,
+      );
+    } on Object catch (error, stack) {
+      logger.warn('downloads maintenance failed', error: error, stack: stack);
+    }
+  }
+
+  void _followDownloadRetention() {
+    _retentionSubscription = settings.values.changes
+        .where((changed) => changed.id == 'downloads.retention')
+        .listen((_) => unawaited(_maintainDownloads()));
+  }
 
   /// Whether the window is fullscreen (the Fullscreen mode setting), live.
   late final ValueNotifier<bool> _fullscreenOn = ValueNotifier<bool>(
@@ -984,14 +1405,31 @@ final class AppComposition {
     );
   }
 
+  late final _engineCacheOwners =
+      <PlaybackController, _GenerationalEngineCacheOwner>{};
   late final _audioDeviceKeepAlive = AudioDeviceKeepAlive(
     settings: settings.values,
     hdrPolicy: () => hdrPolicyOf(settings.values),
-    create: (policy) => createPlaybackControllerForLogger(
-      logger,
-      hdrPolicy: policy,
-      cacheOwner: () => EngineCacheLease(playbackGrants, totalRam: _machineRam(logger)),
-    ),
+    create: (policy) {
+      final cacheOwner = _GenerationalEngineCacheOwner(
+        () => EngineCacheLease(
+          playbackGrants,
+          totalRam: _machineRam(logger),
+          systemAvailable: readOsAvailableRamBytes,
+          logger: logger,
+        ),
+      );
+      final controller = createPlaybackControllerForLogger(
+        logger,
+        hdrPolicy: policy,
+        cacheOwner: () => cacheOwner,
+      );
+      _engineCacheOwners[controller] = cacheOwner;
+      return controller;
+    },
+    releaseIdleLease: (controller) =>
+        _engineCacheOwners[controller]?.releaseForIdle(),
+    onControllerDisposed: _engineCacheOwners.remove,
     logger: logger,
     ledger: playbackGrants,
   );
@@ -1069,7 +1507,23 @@ final class AppComposition {
       onProgressSaved: libraryChanges.announce,
       controllerFactory: createPlaybackController,
       releaseController: _audioDeviceKeepAlive.release,
+      reclaimIdleEngine: _audioDeviceKeepAlive.discardIdle,
       isReusedController: _audioDeviceKeepAlive.isReused,
+      captureTransportWatermark: () => (
+        hlsGeneration: HlsProxy.currentMaxGeneration,
+        httpGeneration: HttpPlaybackBudget.currentGeneration(playbackGrants),
+      ),
+      revokeTransportGeneration: ({
+        required int hlsGeneration,
+        required int httpGeneration,
+      }) {
+        if (httpGeneration > 0) {
+          HttpPlaybackBudget.revokeThrough(playbackGrants, httpGeneration);
+        }
+        if (hlsGeneration > 0) {
+          HlsProxy.revokeAllThrough(hlsGeneration);
+        }
+      },
       policy: policy,
       settings: settings,
       // Android has no system font provider: only the bundled font draws.
@@ -1194,17 +1648,43 @@ final class AppComposition {
         ),
         theme: AppTheme.dark(tv: isTv),
         themeMode: ThemeMode.dark,
-        home: AppShell(
-          logoAsset: logoAsset,
-          appVersion: genotvAppVersion,
-          activeId: 'home',
-          exitOnRootBack: isAppleTv,
-          destinations: <AppDestination>[
+        home: UpdateCoordinator(
+          controller: updateController,
+          playbackActive: playbackActive,
+          onStartupCleanup: updateController.cleanupStaleUpdates,
+          child: AppShell(
+            logoAsset: logoAsset,
+            appVersion: genotvAppVersion,
+            activeId: 'home',
+            exitOnRootBack: isAppleTv,
+            floatingOverlay: updateController.state.isSupported
+                ? Builder(
+                    builder: (overlayContext) => UpdateDownloadOverlay(
+                      controller: updateController,
+                      onTapReady: () => unawaited(
+                        showUpdateReadyToInstallDialog(
+                          overlayContext,
+                          state: updateController.state,
+                          onInstall: () =>
+                              unawaited(updateController.installAndReopen()),
+                          onLater: updateController.dismissForSession,
+                          onOpenPermissionSettings: () => unawaited(
+                            updateController.openInstallPermissionSettings(),
+                          ),
+                        ),
+                      ),
+                      onTapFailed: () =>
+                          unawaited(updateController.startDownload()),
+                    ),
+                  )
+                : null,
+            destinations: <AppDestination>[
             ...tmdbDestinations(
               catalogue: tmdbCatalogue,
               favourites: favouritesRepository,
               progress: progressRepository,
               libraryChanged: libraryChanges,
+              isPlaybackActive: () => hasActivePlaybackSessions,
               onItemTap: _openDetail,
               logger: logger,
             ),
@@ -1231,22 +1711,31 @@ final class AppComposition {
               icon: PhosphorIconsRegular.downloadSimple,
               activeIcon: PhosphorIconsFill.downloadSimple,
               builder: (context) => DownloadsPage(
-                load: () => loadDownloads(
-                  library: streamLibrary,
-                  streamSource: streamSource,
-                  logger: logger,
-                ),
+                load: () async {
+                  await _maintainDownloads();
+                  return loadDownloads(
+                    library: streamLibrary,
+                    streamSource: streamSource,
+                    logger: logger,
+                  );
+                },
+                isDiskLow: () async {
+                  final free = streamSource.freeCacheBytes();
+                  return free != null && isDiskLow(free);
+                },
                 onPlay: (item) => unawaited(_playDownload(context, item)),
                 onDelete: (item) => deleteDownload(
                   item: item,
                   library: streamLibrary,
                   streamSource: streamSource,
                   playingMessage: AppStrings.of(context).downloads_playingNow,
+                  keptStore: keptDownloads,
                 ),
                 onDeleteAll: () => deleteAllDownloads(
                   library: streamLibrary,
                   streamSource: streamSource,
                   playingMessage: AppStrings.of(context).downloads_playingNow,
+                  keptStore: keptDownloads,
                 ),
                 onKeep: (item) => _keepStored(context, item),
                 onStop: (item) => streamSource.stopKeeping(item.sourceKey),
@@ -1273,6 +1762,8 @@ final class AppComposition {
                 providersPage: (_) => _providersPage(),
                 titleApiPage: (_) => titleApiPage(domains),
                 networkRoutesPage: (_) => _networkRoutesPage(),
+                parentalControlsPage: (_) =>
+                    ParentalControlsPage(values: settings.values),
                 insight: insight,
                 logger: logger,
                 logDirectory: logDirectory,
@@ -1283,6 +1774,9 @@ final class AppComposition {
                     LogStore(Directory(logDirectory)),
                     info,
                     version: genotvAppVersion,
+                    routesFile: _routesFile,
+                    settingsFile: _settingsFile,
+                    providerHealthSummary: _providerHealth?.exportSummary(),
                   ),
                 ),
                 appVersion: genotvAppVersion,
@@ -1290,37 +1784,82 @@ final class AppComposition {
                 logSizeBytes: () =>
                     LogStore(Directory(logDirectory)).totalBytes(),
                 crashLog: crashLog,
+                updateController: updateController,
               ),
             ),
             ...extraDestinations,
           ],
+          ),
         ),
       );
 
   Widget _networkRoutesPage() => NetworkRoutesScreen(
     changes: _routeChanges,
     onTestAgain: routeChecker.runNow,
-    load: () => networkRoutes(
-      _routeTable,
-      {
-        for (final entry in _providerChecks.entries)
-          entry.key: entry.value().map((c) => c.target).toSet(),
-      },
-      {for (final p in playProviders) p.id: p.name},
-    ),
+    load: () {
+      final activeChecks = activeProviderChecks(
+        _providerChecks,
+        _isProviderActive,
+      );
+      final subtitleTargets = subtitleAccounts.activeRouteTargetsSync();
+      final fallbackRoutes = <String, List<String>>{};
+      for (final checks in activeChecks.values) {
+        for (final c in checks) {
+          if (c.route != 'direct' && !usesBackupProxy(c.target)) continue;
+          final routes = fallbackRoutes.putIfAbsent(c.target, () => <String>[]);
+          if (!routes.contains(c.route)) routes.add(c.route);
+        }
+      }
+      for (final entry in subtitleTargets.entries) {
+        for (final target in entry.value) {
+          fallbackRoutes.putIfAbsent(
+            target,
+            () => defaultRoutesForTarget(target),
+          );
+        }
+      }
+      return networkRoutes(
+        _routeTable,
+        {
+          for (final entry in activeChecks.entries)
+            entry.key: entry.value.map((c) => c.target).toSet(),
+          ...subtitleTargets,
+        },
+        {
+          for (final p in playProviders) p.id: p.name,
+          SubtitleAccounts.subdl: 'SubDL (subtitles)',
+          SubtitleAccounts.subsource: 'SubSource (subtitles)',
+          SubtitleAccounts.openSubtitles: 'OpenSubtitles (subtitles)',
+        },
+        includeOtherTargets: false,
+        fallbackRoutes: fallbackRoutes,
+        allowRoute: (target, route) =>
+            target == metaTarget ||
+            target == imgTarget ||
+            route == 'direct' ||
+            usesBackupProxy(target),
+      );
+    },
   );
 
-  Widget _providersPage() => providersPage(
-    thirtyNama: thirtyNama,
-    digiMoviez: digiMoviez,
-    movieJavan: movieJavan,
-    film2media: film2media,
-    subtitles: subtitleAccounts,
-    cCloud: cCloud,
-    cCloudTitles: cCloudTitles,
-    restored: providerRestoration,
-    logger: logger,
-    domains: domains,
+  Widget _providersPage({String? initialProviderId}) => ProviderDiagnosticsScope(
+    diagnostics: () => _providerHealth?.snapshot() ?? const {},
+    child: providersPage(
+      thirtyNama: thirtyNama,
+      digiMoviez: digiMoviez,
+      movieJavan: movieJavan,
+      film2media: film2media,
+      valaMovie: valaMovie,
+      zarFilm: zarFilm,
+      dlRooz: dlRooz,
+      subtitles: subtitleAccounts,
+      cCloud: cCloud,
+      cCloudTitles: cCloudTitles,
+      restored: providerRestoration,
+      logger: logger,
+      domains: domains,
+      initialProviderId: initialProviderId,
+    ),
   );
 
   /// The open movie page's prefetch, or the settled episode of a series page
@@ -1339,6 +1878,25 @@ final class AppComposition {
   /// resumes from the saved position. A stream the provider no longer offers says so and offers the title.
   Future<void> _playDownload(BuildContext context, DownloadItem item) async {
     final strings = AppStrings.of(context);
+    if (!streamSource.keeping.containsKey(item.sourceKey)) {
+      final stored = await streamSource.cachedBytes(item.sourceKey);
+      if (stored.have <= 0) {
+        await deleteDownload(
+          item: item,
+          library: streamLibrary,
+          streamSource: streamSource,
+          playingMessage: strings.downloads_playingNow,
+          keptStore: keptDownloads,
+        );
+        if (!context.mounted) return;
+        showAppToast(
+          context,
+          PhosphorIconsRegular.info,
+          strings.downloads_fileMissing,
+        );
+        return;
+      }
+    }
     final entry = playProviders
         .where((e) => e.id == item.providerId)
         .firstOrNull;
@@ -1408,11 +1966,24 @@ final class AppComposition {
       mediaOf: _downloadMedia,
     );
     if (found == null) return strings.downloads_notOffered;
-    final handle = await streamSource.open(found.spec);
+    final handle = await streamSource.open(
+      found.spec,
+      options: transportOptionsFor(
+        settings.values,
+        overrideCacheLimit: true,
+        cacheLimitBytes: null,
+      ),
+    );
     try {
       return await streamSource.keepDownloading(found.spec)
           ? null
           : strings.downloads_tooBig;
+    } on TransportFailure catch (failure) {
+      if (failure.code ==
+          const TransportFailure.diskInsufficient(cause: '').code) {
+        return strings.downloads_noSpace;
+      }
+      rethrow;
     } finally {
       // The kept download holds its own reference to the open stream.
       await handle.dispose();
@@ -1440,6 +2011,7 @@ final class AppComposition {
       onPlayMovie: _openPlayFlow,
       onPlayEpisode: _openPlayFlow,
       progress: progressRepository,
+      onProgressSaved: libraryChanges.announce,
     );
   }
 
@@ -1533,6 +2105,8 @@ final class AppComposition {
         providers: playProviders,
         initialProviderId: initialProviderId,
         autoSelectFirstReady: true,
+        latencyTracker: _providerLatency,
+        healthRegistry: _providerHealth,
         routes: _routeChanges,
         prefetch: _prefetch.current,
         forgetSaved: _sourceCache?.forget,
@@ -1542,6 +2116,11 @@ final class AppComposition {
         onLogin: () =>
             Navigator.of(flowContext)
                 .push(AppPageRoute<void>(builder: (_) => _providersPage())),
+        onProviderLogin: (providerId) => Navigator.of(flowContext).push(
+          AppPageRoute<void>(
+            builder: (_) => _providersPage(initialProviderId: providerId),
+          ),
+        ),
         onBack: () => Navigator.of(flowContext).pop(),
         onStreamSelected: (picked, entry) {
           InputTiming.flowBegin('play');
@@ -1560,10 +2139,63 @@ final class AppComposition {
           );
           // The source list stays underneath the player: Back from an error or the loading screen returns to it
           // (list and scroll position intact) so another stream can be picked.
+          if (picked.serverVariants.isNotEmpty) {
+            unawaited(
+              Navigator.of(context, rootNavigator: true).push<void>(
+                AppPageRoute<void>(
+                  fullscreenDialog: true,
+                  builder: (chooserContext) => ServerChooserScreen(
+                    mediaTitle: media.title,
+                    source: spec,
+                    providerName: entry.name,
+                    providerSubtitle: entry.subtitle,
+                    resolveServer: (variant) => entry.id == 'dlrooz'
+                        ? dlRooz.resolveDownloadRedirect(variant.uri)
+                        : Future<Uri>.value(variant.uri),
+                    checkHealth: (resolved) => checkStreamLink(resolved),
+                    onBack: () => Navigator.of(chooserContext).pop(),
+                    onServerSelected: (variant, resolved) {
+                      final chosenSpec = withStreamCacheKey(
+                        resolved,
+                        entry.id,
+                        media,
+                      );
+                      _recordStream(media, chosenSpec, entry.id, entry.name);
+                      unawaited(
+                        _openPlayer(
+                          chooserContext,
+                          PlayerRoute(
+                            media,
+                            chosenSpec,
+                            providerName: '${entry.name} (${variant.label})',
+                          ),
+                          loadProviderSubtitles:
+                              entry.id == 'dlrooz' && dlRooz.hasSessionCookie
+                              ? _loadDlRoozSubtitles
+                              : null,
+                          nextSource: nextEpisodeFrom(
+                            episodes,
+                            entry,
+                            record: _recordStream,
+                          ),
+                          onChangeSource: () {},
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ),
+            );
+            return;
+          }
           unawaited(
             _openPlayer(
               context,
               PlayerRoute(media, spec, providerName: entry.name),
+              loadProviderSubtitles:
+                  entry.id == 'dlrooz' && dlRooz.hasSessionCookie
+                  ? _loadDlRoozSubtitles
+                  : null,
               nextSource: nextEpisodeFrom(
                 episodes,
                 entry,
@@ -1613,12 +2245,41 @@ final class AppComposition {
     }
   }
 
+  /// Downloads and stages all direct synced `.srt` subtitles for a logged-in
+  /// DLRooz (`dlrooz`) stream. Never throws for individual track failures.
+  Future<List<({String name, Uri uri})>> _loadDlRoozSubtitles(
+    SourceSpec spec,
+  ) async {
+    if (!dlRooz.hasSessionCookie) return const [];
+    final staged = <({String name, Uri uri})>[];
+    for (final sub in spec.providerSubtitles) {
+      if (sub.providerId != DlRoozAccount.providerId) continue;
+      try {
+        final bytes = await dlRooz.fetchDirectSubtitle(sub);
+        final fileName = '${sub.label.replaceAll(RegExp(r'[^A-Za-z0-9 ()_-]'), '_')}_${sub.id}.srt';
+        final files = await stageSubtitles([(name: fileName, bytes: bytes)]);
+        for (final f in files) {
+          staged.add((name: sub.label, uri: f.uri));
+        }
+      } on Object catch (error, stack) {
+        logger.warn(
+          'dlrooz subtitle fetch failed (${sub.id})',
+          error: error,
+          stack: stack,
+        );
+      }
+    }
+    return staged;
+  }
+
   /// Opens the player as a full-screen dialog on the root Navigator, above
   /// the shell — the same placement the old named `player` route gave it.
   Future<void> _openPlayer(
     BuildContext context,
     PlayerRoute route, {
     Future<NextEpisode?> Function(MediaItem, SourceSpec)? nextSource,
+    Future<List<({String name, Uri uri})>> Function(SourceSpec spec)?
+    loadProviderSubtitles,
     VoidCallback? onChangeSource,
   }) async {
     await _idleReady;
@@ -1630,51 +2291,63 @@ final class AppComposition {
     await _idleCastDiscovery?.cancel();
     _idleCastDiscovery = null;
     if (!context.mounted) return;
-    await Navigator.of(context, rootNavigator: true).push<void>(
-      AppPageRoute<void>(
-        fullscreenDialog: true,
-        // The route's own context: the page that opened the player may be gone by the time
-        // playback starts (cast setup reads strings then).
-        builder: (routeContext) => ComposedPlayerRoute(
-          route: route,
-          onChangeSource: onChangeSource,
-          createSession: (media, source) => createPlaybackSession(
-            media: media,
-            source: source,
-            nextSource: nextSource,
-          ),
-          createVideoSurface: createVideoSurface,
-          logger: logger,
-          defaultSubtitleScale: subtitleSizes[settings.defaultSubtitleSize]!,
-          mediaSession: mediaSession,
-          onlineSubtitles: onlineSubtitles,
-          createCast: (session) => CastBridge(
-            failedToCast: AppStrings.of(routeContext).cast_failedToCast,
-            service: _takeCastService(),
-            controller: session.controller!,
-            url: session.handle!.playbackUri,
-            title: session.media.title,
-            logger: logger.scoped('cast'),
-            createAirPlay: platformAirPlay,
+    _activePlayerRoutes++;
+    playbackActive.value = true;
+    try {
+      await Navigator.of(context, rootNavigator: true).push<void>(
+        AppPageRoute<void>(
+          fullscreenDialog: true,
+          // The route's own context: the page that opened the player may be gone by the time
+          // playback starts (cast setup reads strings then).
+          builder: (routeContext) => ComposedPlayerRoute(
+            route: route,
+            onChangeSource: onChangeSource,
+            createSession: (media, source) => createPlaybackSession(
+              media: media,
+              source: source,
+              nextSource: nextSource,
+            ),
+            createVideoSurface: createVideoSurface,
+            logger: logger,
+            defaultSubtitleScale: subtitleSizes[settings.defaultSubtitleSize]!,
+            mediaSession: mediaSession,
+            onlineSubtitles: onlineSubtitles,
+            loadProviderSubtitles: loadProviderSubtitles,
+            createCast: (session) => CastBridge(
+              failedToCast: AppStrings.of(routeContext).cast_failedToCast,
+              service: _takeCastService(),
+              controller: session.controller!,
+              url: session.handle!.playbackUri,
+              title: session.media.title,
+              logger: logger.scoped('cast'),
+              createAirPlay: platformAirPlay,
+            ),
           ),
         ),
-      ),
-    );
+      );
+    } finally {
+      _activePlayerRoutes = _activePlayerRoutes > 0 ? _activePlayerRoutes - 1 : 0;
+      playbackActive.value = _activePlayerRoutes > 0;
+    }
     await resetSystemChrome();
   }
 
   Future<void> dispose() async {
     _disposed = true;
+    playbackActive.dispose();
+    _connectionWarmer.dispose();
     playbackGrants.removePressureListener(_prefetch.onMemoryPressure);
     _memoryObserver.dispose();
     routeChecker.dispose();
     _routeChanges.dispose();
     await _audioDeviceKeepAlive.dispose();
     await _fullscreenSubscription?.cancel();
+    await _retentionSubscription?.cancel();
     await _displaySubscription?.cancel();
     await _idleCastDiscovery?.cancel();
     await _idleCast?.dispose();
     await _streamSource?.dispose();
+    await updateController.dispose();
     await mediaSession.dispose();
     await lifecycle.dispose();
     audio.dispose();
@@ -1689,6 +2362,35 @@ final class AppComposition {
     providerHttp.close();
     await settingsStore.dispose();
     await closeDatabase();
+  }
+}
+
+/// Wraps [EngineCacheLease] so idle keep-alive releases 100% of the engine's
+/// ledger reservation immediately while retaining the lightweight audio-device
+/// handle; the next `open()` allocates a fresh inner lease.
+final class _GenerationalEngineCacheOwner implements EngineCacheOwner {
+  _GenerationalEngineCacheOwner(this._createInner);
+
+  final EngineCacheOwner Function() _createInner;
+  EngineCacheOwner? _inner;
+
+  @override
+  int reserve({required bool transport, required int requested}) {
+    final inner = _inner ??= _createInner();
+    return inner.reserve(transport: transport, requested: requested);
+  }
+
+  void releaseForIdle() {
+    final inner = _inner;
+    _inner = null;
+    inner?.close();
+  }
+
+  @override
+  void close() {
+    final inner = _inner;
+    _inner = null;
+    inner?.close();
   }
 }
 

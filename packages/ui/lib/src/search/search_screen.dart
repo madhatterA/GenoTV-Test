@@ -9,8 +9,13 @@ import 'package:contracts/contracts.dart';
 import '../components/app_chip.dart';
 import '../components/app_row.dart';
 import '../components/app_text_field.dart';
+import '../components/routed_network_image.dart';
+import '../components/tinted_surface.dart';
 import '../focus/focus_memory.dart';
+import '../focus/focusable_action.dart';
+import '../focus/focusable_card.dart';
 import '../l10n/app_text.dart';
+import '../models/ui_media.dart';
 import '../navigation/page_entry_focus.dart';
 import '../navigation/page_top_inset.dart';
 import '../navigation/sidebar.dart';
@@ -25,20 +30,35 @@ import 'search_controller.dart';
 /// Keeps recent searches, debounce and keyboard input above the shared paged grid.
 import '../browse/filter_bar.dart';
 import '../browse/paged_title_grid.dart';
+import '../browse/poster_card.dart';
 import '../browse/title_query.dart';
 import '../browse/media_row.dart';
 
 import 'package:phosphor_flutter/phosphor_flutter.dart';
 
+/// Returns a compact subtle badge label ONLY for non-feature content classes
+/// (`short_film`, `tv_special_or_episode`, `compilation_video`), and null for
+/// normal feature films/series (Phase 05 S13).
+String? searchContentClassBadge(AppStrings strings, String? contentClass) =>
+    switch (contentClass?.trim()) {
+      'short_film' => strings.search_badgeShort,
+      'tv_special_or_episode' => strings.search_badgeSpecial,
+      'compilation_video' => strings.search_badgeCompilation,
+      _ => null,
+    };
+
 class SearchScreen extends StatefulWidget {
   const SearchScreen({
     this.search,
+    this.localSearch,
     this.source,
+    this.peopleSearch,
     this.genresByKind = const {},
     this.countries = const [],
     this.controller,
     this.debounce = defaultTypeaheadDebounce,
     this.onItemTap,
+    this.onPersonTap,
     super.key,
   }) : assert(search != null || source != null);
 
@@ -46,12 +66,19 @@ class SearchScreen extends StatefulWidget {
       RivuletMotion.typeaheadDebounce;
 
   final LibrarySearchFunction? search;
+  final LibraryLocalSearchFunction? localSearch;
   final TitlePageSource? source;
+  final Future<List<UiPerson>> Function(
+    String query, {
+    RequestCancelToken? cancel,
+  })?
+  peopleSearch;
   final Map<TitleKind, List<TitleFilterOption<int>>> genresByKind;
   final List<TitleFilterOption<String>> countries;
   final LibrarySearchController? controller;
   final Duration debounce;
   final ValueChanged<MediaItem>? onItemTap;
+  final ValueChanged<UiPerson>? onPersonTap;
 
   @override
   State<SearchScreen> createState() => _SearchScreenState();
@@ -62,6 +89,7 @@ class _SearchScreenState extends State<SearchScreen> {
       widget.controller ??
       LibrarySearchController(
         search: widget.search ?? _searchPage,
+        localSearch: widget.localSearch,
         debounce: widget.debounce,
       );
   late final TextEditingController _textController = TextEditingController(
@@ -87,6 +115,7 @@ class _SearchScreenState extends State<SearchScreen> {
   // narrows them to one kind (a filter over the same results, not a search).
   late TitleKind? _kind = widget.source == null ? TitleKind.movie : null;
   final Map<TitleKind, (TitleQuery, TitlePage)> _firstPages = {};
+  List<UiPerson> _people = const <UiPerson>[];
   int _fullRevision = 0;
   bool _syncingText = false;
   bool _focusResultsAfterSubmit = false;
@@ -108,9 +137,15 @@ class _SearchScreenState extends State<SearchScreen> {
           cancelToken: cancel,
         ),
     ];
+    final peopleFuture = widget.peopleSearch != null
+        ? widget.peopleSearch!(clamped, cancel: cancel).catchError(
+            (Object error) => const <UiPerson>[],
+          )
+        : Future<List<UiPerson>>.value(const <UiPerson>[]);
     final pages = await Future.wait([
       for (final query in queries) widget.source!(query, 1),
     ]);
+    final searchedPeople = await peopleFuture;
     // A slower, older search must not replace what a newer one stored.
     if (cancel?.isCancelled != true &&
         normalized ==
@@ -121,6 +156,15 @@ class _SearchScreenState extends State<SearchScreen> {
           for (var i = 0; i < queries.length; i++)
             MapEntry(queries[i].kind, (queries[i], pages[i])),
         ]);
+      final mergedPeople = <UiPerson>[];
+      final seenPeople = <String>{};
+      for (final person in <UiPerson>[
+        for (final page in pages) ...page.people,
+        ...searchedPeople,
+      ]) {
+        if (seenPeople.add(person.id)) mergedPeople.add(person);
+      }
+      _people = List<UiPerson>.unmodifiable(mergedPeople);
       if (isFull && !_grouped) {
         _fullRevision++;
       }
@@ -615,6 +659,7 @@ class _SearchScreenState extends State<SearchScreen> {
       case LibrarySearchStatus.loading:
         return const LoadingView(key: ValueKey<String>('search-loading'));
       case LibrarySearchStatus.noResults:
+        if (_grouped && _people.isNotEmpty) return _groups();
         return widget.source != null && _kind != null ? _grid() : _noResults();
       case LibrarySearchStatus.error:
         return ErrorView(
@@ -631,10 +676,45 @@ class _SearchScreenState extends State<SearchScreen> {
     final strings = AppStrings.of(context);
     final shown = [
       for (final kind in TitleKind.values)
-        if (_firstPages[kind]?.$2.items case final items? when items.isNotEmpty)
-          (kind, items),
+        if (_firstPages[kind]?.$2 case final page? when page.items.isNotEmpty)
+          (kind, page),
     ];
-    if (shown.isEmpty) return _noResults();
+    if (shown.isEmpty && _people.isEmpty) return _noResults();
+    Widget rowFor(TitleKind kind, TitlePage page, int index) {
+      final title = kind == TitleKind.movie
+          ? strings.common_movies
+          : strings.common_tvShows;
+      final hasBadges = page.items.any(
+        (item) =>
+            searchContentClassBadge(
+              strings,
+              page.metadata[item.id]?.contentClass,
+            ) !=
+            null,
+      );
+      if (!hasBadges) {
+        return MediaRow(
+          key: ValueKey('search-group-${kind.name}'),
+          title: title,
+          items: page.items,
+          memory: _memory,
+          onFocused: (_) {},
+          onItemTap: widget.onItemTap,
+          onSeeAll: () => setState(() => _kind = kind),
+          rowIndex: index,
+        );
+      }
+      return _SearchBadgedMediaRow(
+        key: ValueKey('search-group-${kind.name}'),
+        title: title,
+        items: page.items,
+        metadata: page.metadata,
+        memory: _memory,
+        onItemTap: widget.onItemTap,
+        rowIndex: index,
+      );
+    }
+
     return ListView(
       key: const ValueKey('search-groups'),
       children: <Widget>[
@@ -644,32 +724,16 @@ class _SearchScreenState extends State<SearchScreen> {
               focusNode: _firstGroupNode,
               canRequestFocus: false,
               skipTraversal: true,
-              child: MediaRow(
-                key: ValueKey('search-group-${shown[i].$1.name}'),
-                title: shown[i].$1 == TitleKind.movie
-                    ? strings.common_movies
-                    : strings.common_tvShows,
-                items: shown[i].$2,
-                memory: _memory,
-                onFocused: (_) {},
-                onItemTap: widget.onItemTap,
-                onSeeAll: () => setState(() => _kind = shown[i].$1),
-                rowIndex: i,
-              ),
+              child: rowFor(shown[i].$1, shown[i].$2, i),
             )
           else
-            MediaRow(
-              key: ValueKey('search-group-${shown[i].$1.name}'),
-              title: shown[i].$1 == TitleKind.movie
-                  ? strings.common_movies
-                  : strings.common_tvShows,
-              items: shown[i].$2,
-              memory: _memory,
-              onFocused: (_) {},
-              onItemTap: widget.onItemTap,
-              onSeeAll: () => setState(() => _kind = shown[i].$1),
-              rowIndex: i,
-            ),
+            rowFor(shown[i].$1, shown[i].$2, i),
+        if (_people.isNotEmpty)
+          _SearchPeopleRow(
+            key: const ValueKey<String>('search-group-people'),
+            people: _people,
+            onPersonTap: widget.onPersonTap,
+          ),
       ],
     );
   }
@@ -784,4 +848,262 @@ final class _SearchFailure extends AppFailure {
         message: cause is AppFailure ? cause.message : 'Search is unavailable',
         cause: cause ?? StateError('search failed'),
       );
+}
+
+/// Horizontal search result row that overlays subtle non-feature badges
+/// (`Short`, `Special`, `Compilation`) ONLY on non-feature entries while
+/// leaving normal feature films and series visually untouched (Phase 05 S13).
+class _SearchBadgedMediaRow extends StatelessWidget {
+  const _SearchBadgedMediaRow({
+    required this.title,
+    required this.items,
+    required this.metadata,
+    required this.memory,
+    required this.rowIndex,
+    this.onItemTap,
+    super.key,
+  });
+
+  final String title;
+  final List<MediaItem> items;
+  final Map<String, TitleMetadata> metadata;
+  final FocusMemory memory;
+  final int rowIndex;
+  final ValueChanged<MediaItem>? onItemTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = RivuletTokens.of(context);
+    final strings = AppStrings.of(context);
+    final formFactor = AdaptiveBehavior.formFactorOf(context);
+    final metrics = RowMetrics.of(context, continueRow: false);
+    final header = rowHeaderHeight(context);
+    return SizedBox(
+      height: header + RivuletSpacing.headerGap(formFactor) + metrics.height,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          SizedBox(
+            height: header,
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: metrics.gutter),
+              child: AppText(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: tokens.typeStyles.headline,
+              ),
+            ),
+          ),
+          SizedBox(height: RivuletSpacing.headerGap(formFactor)),
+          Expanded(
+            child: ListView.builder(
+              scrollDirection: Axis.horizontal,
+              itemCount: items.length,
+              itemExtent: metrics.pitch,
+              padding: EdgeInsets.symmetric(horizontal: metrics.gutter),
+              itemBuilder: (context, index) {
+                final item = items[index];
+                final badge = searchContentClassBadge(
+                  strings,
+                  metadata[item.id]?.contentClass,
+                );
+                return Padding(
+                  padding: EdgeInsets.only(right: metrics.gap),
+                  child: Align(
+                    alignment: Alignment.topLeft,
+                    child: FocusableCard(
+                      surfaceId: title,
+                      itemId: item.id,
+                      memory: memory,
+                      focusKey: ValueKey<String>('row-$rowIndex-item-$index'),
+                      semanticLabel: item.title,
+                      width: metrics.width,
+                      height: metrics.height,
+                      onFocused: () {},
+                      onTap: () => onItemTap?.call(item),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: <Widget>[
+                          PosterCard(item: item),
+                          if (badge != null)
+                            Positioned(
+                              top: RivuletSpacing.s8,
+                              left: RivuletSpacing.s8,
+                              child: DecoratedBox(
+                                key: ValueKey<String>(
+                                  'content-class-badge-${item.id}',
+                                ),
+                                decoration: BoxDecoration(
+                                  color: tokens.colors.bgBase.withValues(
+                                    alpha: 0.78,
+                                  ),
+                                  borderRadius: BorderRadius.circular(
+                                    RivuletRadius.xs,
+                                  ),
+                                  border: Border.all(
+                                    color: tokens.colors.hairline,
+                                  ),
+                                ),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: RivuletSpacing.s8,
+                                    vertical: RivuletSpacing.s4,
+                                  ),
+                                  child: AppText(
+                                    badge,
+                                    style: tokens.typeStyles.caption.copyWith(
+                                      color: tokens.colors.textSecondary,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Cast / people search shelf rendering `profile_path` photos through
+/// [RoutedNetworkImage] with a crisp initials avatar fallback (Phase 05 S13).
+class _SearchPeopleRow extends StatelessWidget {
+  const _SearchPeopleRow({
+    required this.people,
+    this.onPersonTap,
+    super.key,
+  });
+
+  final List<UiPerson> people;
+  final ValueChanged<UiPerson>? onPersonTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = RivuletTokens.of(context);
+    final gutter = RivuletSpacing.gutterOf(context);
+    final formFactor = AdaptiveBehavior.formFactorOf(context);
+    return Padding(
+      padding: EdgeInsets.only(top: RivuletSpacing.rowGap(formFactor)),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Padding(
+            padding: EdgeInsets.symmetric(horizontal: gutter),
+            child: AppText(
+              AppStrings.of(context).search_people,
+              style: tokens.typeStyles.headline,
+            ),
+          ),
+          const SizedBox(height: RivuletSpacing.s12),
+          SizedBox(
+            height: 136,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              padding: EdgeInsets.symmetric(horizontal: gutter),
+              itemCount: people.length,
+              separatorBuilder: (_, _) =>
+                  const SizedBox(width: RivuletSpacing.s12),
+              itemBuilder: (context, index) {
+                final person = people[index];
+                final photoUrl = person.photoUrl?.trim();
+                final hasPhoto = photoUrl != null && photoUrl.isNotEmpty;
+                return FocusableAction(
+                  key: ValueKey<String>('search-person-${person.id}'),
+                  semanticLabel: person.name,
+                  focusRadius: BorderRadius.circular(RivuletRadius.medium),
+                  onActivate: onPersonTap == null
+                      ? null
+                      : () => onPersonTap!(person),
+                  child: SizedBox(
+                    width: 88,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        SizedBox.square(
+                          dimension: 72,
+                          child: ClipOval(
+                            child: hasPhoto
+                                ? Image(
+                                    key: ValueKey<String>(
+                                      'search-person-photo-${person.id}',
+                                    ),
+                                    image: RoutedNetworkImage(photoUrl),
+                                    width: 72,
+                                    height: 72,
+                                    fit: BoxFit.cover,
+                                    alignment: Alignment.topCenter,
+                                    errorBuilder: (_, _, _) =>
+                                        _PersonInitialsAvatar(person: person),
+                                  )
+                                : _PersonInitialsAvatar(person: person),
+                          ),
+                        ),
+                        const SizedBox(height: RivuletSpacing.s8),
+                        AppText.content(
+                          person.name,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.center,
+                          style: tokens.typeStyles.caption.copyWith(
+                            color: tokens.colors.textPrimary,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PersonInitialsAvatar extends StatelessWidget {
+  const _PersonInitialsAvatar({required this.person});
+
+  final UiPerson person;
+
+  static String initialsOf(String name) {
+    final parts = name
+        .trim()
+        .split(RegExp(r'\s+'))
+        .where((p) => p.isNotEmpty)
+        .toList();
+    if (parts.isEmpty) return '?';
+    if (parts.length == 1) {
+      return parts.first.characters.take(2).toString().toUpperCase();
+    }
+    return '${parts.first.characters.first}${parts.last.characters.first}'
+        .toUpperCase();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = RivuletTokens.of(context);
+    return TintedSurface(
+      key: ValueKey<String>('search-person-initials-${person.id}'),
+      radius: RivuletRadius.full,
+      child: Center(
+        child: AppText.content(
+          initialsOf(person.name),
+          style: tokens.typeStyles.headline.copyWith(
+            color: tokens.colors.textSecondary,
+          ),
+        ),
+      ),
+    );
+  }
 }

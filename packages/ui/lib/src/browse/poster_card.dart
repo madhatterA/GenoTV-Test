@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import '../components/artwork.dart';
 import '../components/media_badges.dart';
+import '../components/routed_network_image.dart';
 import '../l10n/app_text.dart';
 import '../platform/adaptive_behavior.dart';
 import '../platform/form_factor.dart';
@@ -19,6 +20,7 @@ class PosterCard extends StatelessWidget {
     this.progress,
     this.watched = false,
     this.unwatchedCount,
+    this.heroTag,
     super.key,
   });
 
@@ -26,6 +28,9 @@ class PosterCard extends StatelessWidget {
   final PlaybackProgress? progress;
   final bool watched;
   final int? unwatchedCount;
+
+  /// Optional unique route-scoped Hero tag; omitted on TV and reduced motion.
+  final String? heroTag;
 
   /// Height of the text block under the art: the gap plus one `caption` line.
   /// A card is its art height plus this.
@@ -55,40 +60,58 @@ class PosterCard extends StatelessWidget {
     // TV: titles always show, one line; the focused card keeps two.
     final lines = tv && !(Focus.maybeOf(context)?.hasFocus ?? false) ? 1 : 2;
     final artwork = item.artwork;
+    final useHero =
+        heroTag != null && !tv && !MediaQuery.disableAnimationsOf(context);
+    final art = DecoratedBox(
+      position: DecorationPosition.foreground,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(RivuletRadius.medium),
+        border: Border.all(color: tokens.colors.artworkOutline),
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(RivuletRadius.medium),
+        child: LayoutBuilder(
+          builder: (context, constraints) => Stack(
+            fit: StackFit.expand,
+            children: <Widget>[
+              // The card's own label already names the title.
+              ExcludeSemantics(
+                child: ArtworkView(
+                  requestId: artwork?.toString() ?? 'no-artwork',
+                  provider: artwork == null
+                      ? null
+                      : ArtworkResolverScope.of(context)(
+                          artwork.toString(),
+                        ),
+                  aspect: constraints.maxWidth / constraints.maxHeight,
+                  decodeWidthPx: RoutedNetworkImage.decodeDimension(
+                    constraints.maxWidth,
+                    MediaQuery.devicePixelRatioOf(context),
+                  ),
+                  decodeHeightPx: RoutedNetworkImage.decodeDimension(
+                    constraints.maxHeight,
+                    MediaQuery.devicePixelRatioOf(context),
+                  ),
+                  fallbackKind: item.kind,
+                ),
+              ),
+              ProgressOverlay(
+                watched: watched,
+                unwatchedCount: unwatchedCount,
+              ),
+              if (fraction != null) ProgressBar(fraction: fraction),
+            ],
+          ),
+        ),
+      ),
+    );
     return RepaintBoundary(
       key: ValueKey<String>('title-card-${item.id}'),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           Expanded(
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(RivuletRadius.medium),
-              child: LayoutBuilder(
-                builder: (context, constraints) => Stack(
-                  fit: StackFit.expand,
-                  children: <Widget>[
-                    // The card's own label already names the title.
-                    ExcludeSemantics(
-                      child: ArtworkView(
-                        requestId: artwork?.toString() ?? 'no-artwork',
-                        provider: artwork == null
-                            ? null
-                            : ArtworkResolverScope.of(context)(
-                                artwork.toString(),
-                              ),
-                        aspect: constraints.maxWidth / constraints.maxHeight,
-                        fallbackKind: item.kind,
-                      ),
-                    ),
-                    ProgressOverlay(
-                      watched: watched,
-                      unwatchedCount: unwatchedCount,
-                    ),
-                    if (fraction != null) ProgressBar(fraction: fraction),
-                  ],
-                ),
-              ),
-            ),
+            child: useHero ? Hero(tag: heroTag!, child: art) : art,
           ),
           SizedBox(
             width: double.infinity,
@@ -120,19 +143,32 @@ class PosterCard extends StatelessWidget {
 
 /// The 3 px `accent` bar along the bottom of a card's art (DESIGN_SPEC §9.5).
 class ProgressBar extends StatelessWidget {
-  const ProgressBar({required this.fraction, super.key});
+  const ProgressBar({required this.fraction, this.showTrack = true, super.key});
 
   final double fraction;
+  final bool showTrack;
 
   @override
-  Widget build(BuildContext context) => Align(
-    alignment: Alignment.bottomLeft,
-    child: FractionallySizedBox(
-      widthFactor: fraction,
+  Widget build(BuildContext context) {
+    final colors = RivuletTokens.of(context).colors;
+    return Align(
+      alignment: Alignment.bottomLeft,
       child: SizedBox(
+        width: double.infinity,
         height: 3,
-        child: ColoredBox(color: RivuletTokens.of(context).colors.accent),
+        child: Stack(
+          fit: StackFit.expand,
+          children: <Widget>[
+            if (showTrack)
+              ColoredBox(color: colors.scrim.withValues(alpha: 0.65)),
+            FractionallySizedBox(
+              alignment: AlignmentDirectional.centerStart,
+              widthFactor: fraction,
+              child: ColoredBox(color: colors.accent),
+            ),
+          ],
+        ),
       ),
-    ),
-  );
+    );
+  }
 }

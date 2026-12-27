@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:drift/drift.dart' show Uint8List, Value;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:persistence/src/database/app_database.dart';
@@ -76,5 +77,89 @@ void main() {
 
     await dbA.close();
     await dbB.close();
+  });
+
+  test('runIdleMaintenance prunes only stale orphan cache rows and keeps user tables', () async {
+    final now = DateTime.utc(2026, 12, 20);
+    final oldMs = now.subtract(const Duration(days: 45)).millisecondsSinceEpoch;
+    final freshMs = now.subtract(const Duration(days: 5)).millisecondsSinceEpoch;
+
+    await database.into(database.favourites).insert(
+          FavouritesCompanion.insert(mediaId: 'fav-1', addedAt: oldMs),
+        );
+    await database.into(database.playbackProgress).insert(
+          PlaybackProgressCompanion.insert(
+            mediaId: 'movie-1',
+            positionMs: 1000,
+            durationMs: 2000,
+            updatedAt: oldMs,
+            completed: false,
+            lastPlayedSourceKey: const Value('active-source'),
+          ),
+        );
+    await database.into(database.streamLibrary).insert(
+          StreamLibraryCompanion.insert(
+            cacheKey: 'cache-1',
+            mediaId: 'movie-2',
+            title: 'Referenced',
+            sourceKey: 'library-source-deadbeef',
+            updatedAt: oldMs,
+          ),
+        );
+    await database.into(database.downloadRecords).insert(
+          DownloadRecordsCompanion.insert(
+            sourceKey: 'orphan-old',
+            kind: 'http',
+            lastUsedAt: oldMs,
+          ),
+        );
+    await database.into(database.downloadRecords).insert(
+          DownloadRecordsCompanion.insert(
+            sourceKey: 'orphan-fresh',
+            kind: 'http',
+            lastUsedAt: freshMs,
+          ),
+        );
+    await database.into(database.downloadRecords).insert(
+          DownloadRecordsCompanion.insert(
+            sourceKey: 'active-source',
+            kind: 'http',
+            lastUsedAt: oldMs,
+          ),
+        );
+    await database.into(database.downloadRecords).insert(
+          DownloadRecordsCompanion.insert(
+            sourceKey: 'library-source-deadbeef',
+            kind: 'http',
+            lastUsedAt: oldMs,
+          ),
+        );
+    await database.into(database.torrentResume).insert(
+          TorrentResumeCompanion.insert(
+            infoHash: '0123456789abcdef',
+            data: Uint8List.fromList([1, 2, 3]),
+            updatedAt: oldMs,
+          ),
+        );
+    await database.into(database.torrentResume).insert(
+          TorrentResumeCompanion.insert(
+            infoHash: 'deadbeef',
+            data: Uint8List.fromList([4, 5, 6]),
+            updatedAt: oldMs,
+          ),
+        );
+
+    final deleted = await runIdleMaintenance(database, now: () => now);
+    expect(deleted, 2); // orphan-old + 0123456789abcdef
+
+    final downloads = await database.select(database.downloadRecords).get();
+    expect(
+      downloads.map((r) => r.sourceKey).toSet(),
+      {'orphan-fresh', 'active-source', 'library-source-deadbeef'},
+    );
+    final resumes = await database.select(database.torrentResume).get();
+    expect(resumes.map((r) => r.infoHash).toList(), ['deadbeef']);
+    expect(await database.select(database.favourites).get(), hasLength(1));
+    expect(await database.select(database.playbackProgress).get(), hasLength(1));
   });
 }

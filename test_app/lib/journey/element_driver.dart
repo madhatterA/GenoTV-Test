@@ -225,6 +225,24 @@ class ElementDriver implements JourneyDriver {
     return msg.isEmpty ? null : msg;
   }
 
+  /// True when the topmost detail screen has finished loading and
+  /// `detail-play-action`, when present, has an active callback.
+  bool isDetailSettled() {
+    final movies = _all((e) => e.widget is MovieDetailScreen);
+    if (movies.isNotEmpty && (movies.last.widget as MovieDetailScreen).loading) {
+      return false;
+    }
+    final series = _all((e) => e.widget is SeriesDetailScreen);
+    if (series.isNotEmpty && (series.last.widget as SeriesDetailScreen).loading) {
+      return false;
+    }
+    final play = _find(const Target.key('detail-play-action'));
+    if (play.isNotEmpty && play.last.widget is AppButton) {
+      if ((play.last.widget as AppButton).onActivate == null) return false;
+    }
+    return true;
+  }
+
   /// Every on-screen PlayerScreen's controller (diagnosis: more than one means a player is left under another).
   List<PlaybackController> get players =>
       [for (final e in _all((e) => e.widget is PlayerScreen)) (e.widget as PlayerScreen).controller];

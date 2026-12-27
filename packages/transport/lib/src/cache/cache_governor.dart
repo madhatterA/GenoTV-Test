@@ -104,7 +104,15 @@ class CacheGovernor implements CacheClient {
     _anchorSustained = false;
   }
 
-  int get _limit => _ram?.limit ?? math.min(budget.limit, diskWindow ?? budget.limit);
+  int get _limit {
+    final ram = _ram;
+    if (ram != null) return ram.limit;
+    if (_keepFull) {
+      final total = totalBytes();
+      return total != null && total > budget.limit ? total : budget.limit;
+    }
+    return math.min(budget.limit, diskWindow ?? budget.limit);
+  }
   int get _backWindow =>
       _ram?.backWindow ??
       (backWindowBytes == null
@@ -116,6 +124,7 @@ class CacheGovernor implements CacheClient {
   Future<int> aheadFor(int? total) async {
     final ram = _ram;
     if (ram == null) {
+      if (_keepFull && total != null && total > 0) return total;
       final shared = await budget.aheadFor(this, total: total);
       if (maxAheadBytes != null) {
         if (total != null && total <= _limit && shared >= total) return total;
@@ -166,8 +175,9 @@ class CacheGovernor implements CacheClient {
   /// The first and last bytes of a file that window mode keeps (container index regions).
   static const int _pinned = 16 * 1024 * 1024;
 
-  final Map<Object, ({int start, int pos})> _readers = {};
+  final Map<Object, ({int start, int pos, int gen})> _readers = {};
   int _head = 0;
+  int _headGeneration = 0;
   int? _pendingSeekHead;
 
   /// Where playback really is: the file start until a reader has sustained a
@@ -180,7 +190,19 @@ class CacheGovernor implements CacheClient {
   bool _rerun = false;
   bool _closed = false;
   bool _warnedOverCap = false;
+  bool _keepFull = false;
   final Stopwatch _sinceEvaluation = Stopwatch()..start();
+
+  /// When true on a disk-backed stream, disables the streaming playback window
+  /// cap and sliding-window eviction so a kept download fetches the full file.
+  bool get keepFull => _keepFull;
+
+  void setKeepFull(bool value) {
+    if (_keepFull == value) return;
+    _keepFull = value;
+    if (value) _warnedOverCap = false;
+    _schedule();
+  }
   Future<void>? _inflight;
 
   // Availability read once per evaluation (a torrent builds it from a bitfield).
@@ -195,43 +217,67 @@ class CacheGovernor implements CacheClient {
 
   /// A reader delivered bytes up to [position].
   void readAt(Object reader, int position) {
-    final start = _readers[reader]?.start ?? position;
-    _readers[reader] = (start: start, pos: position);
+    final existing = _readers[reader];
+    final start = existing?.start ?? position;
+    final gen = existing?.gen ?? _headGeneration;
+    _readers[reader] = (start: start, pos: position, gen: gen);
     final delivered = position - start;
     final pendingSeek = _pendingSeekHead;
-    if (pendingSeek != null &&
-        delivered >= _seekReanchorAfter &&
-        position >= pendingSeek - _seekReanchorBehind &&
-        position <= pendingSeek + _seekReanchorAhead &&
-        (position - _head).abs() >= _step) {
-      _head = position;
-      _pendingSeekHead = null;
-      httpWindow?.seek(position, held: false);
-      httpWindow?.read(position);
-    } else if (delivered >= _primaryAfter) {
-      _head = position;
-      _pendingSeekHead = null;
-      httpWindow?.read(position);
-    }
-    // Sustained reading (not an index probe at the file end) is real playback.
-    if (delivered >= _readerAhead) {
-      _anchor = position;
-      _anchorSustained = true;
+    if (pendingSeek != null) {
+      // While a control-plane seek is pending, only reads near the target (or
+      // readers started after the seek) may update [_head] or [_anchor]; a
+      // dying pre-seek reader must never drag the window back to the old offset.
+      final nearSeek =
+          position >= pendingSeek - _seekReanchorBehind &&
+          position <= pendingSeek + _seekReanchorAhead;
+      final postSeekReader = gen == _headGeneration;
+      if (delivered >= _seekReanchorAfter && nearSeek) {
+        if ((position - _head).abs() >= _step) {
+          _head = position;
+          _headGeneration++;
+          httpWindow?.seek(position, held: false);
+          httpWindow?.read(position);
+        }
+        _pendingSeekHead = null;
+      } else if (postSeekReader && delivered >= _primaryAfter) {
+        _head = position;
+        _pendingSeekHead = null;
+        httpWindow?.read(position);
+      }
+      if (delivered >= _readerAhead && (nearSeek || postSeekReader)) {
+        _anchor = position;
+        _anchorSustained = true;
+      }
+    } else {
+      if (delivered >= _primaryAfter) {
+        _head = position;
+        httpWindow?.read(position);
+      }
+      // Sustained reading (not an index probe at the file end) is real playback.
+      if (delivered >= _readerAhead) {
+        _anchor = position;
+        _anchorSustained = true;
+      }
     }
     if ((_head - _evaluatedHead).abs() >= _step) _schedule();
   }
 
   void readDone(Object reader) => _readers.remove(reader);
 
-  /// Playback moved to [offset] (control-plane seek).
-  Future<void> seekTo(int offset) async {
+  /// Playback moved to [offset] (control-plane seek or authoritative post-seek
+  /// range read). When [authoritative] is true, any speculative pending seek
+  /// window is immediately superseded.
+  Future<void> seekTo(int offset, {bool authoritative = false}) async {
     _head = offset;
-    _pendingSeekHead = offset;
+    _headGeneration++;
+    _pendingSeekHead = authoritative ? null : offset;
     if (httpWindow != null && inRam) {
       // The old anchor must not pin an abandoned seek window. Readers
       // still using that position keep their own pins.
       _anchor = offset;
       _anchorSustained = false;
+    } else if (authoritative && !_anchorSustained) {
+      _anchor = offset;
     }
     _schedule();
     await _inflight;
@@ -299,15 +345,25 @@ class CacheGovernor implements CacheClient {
     final snapshot = wholeChunks ? _chunks(held, expand: true) : held;
     final capacity = critical ? 0 : await aheadFor(total);
     final head = _head;
+    final headGen = _headGeneration;
     final ahead = critical
         ? 0
         : capacity >= total
         ? capacity
         : httpWindow?.ahead(head, capacity, disk: !inRam) ?? capacity;
+    if (_keepFull && _ram == null) {
+      // Kept full-file download: ignore playback window cap and never evict.
+      // Pause only on critical memory pressure so the origin stops piling up RAM.
+      _snapshot = null;
+      if (_closed || headGen != _headGeneration) return;
+      await limitAhead(head, critical ? 0 : total);
+      return;
+    }
     if (!effectivePressure && ahead >= total) {
       // The whole file fits: download it all, evict nothing.
       _snapshot = null;
       if (_ram == null) await budget.makeRoom();
+      if (_closed || headGen != _headGeneration) return;
       await limitAhead(head, ahead);
       return;
     }
@@ -426,16 +482,19 @@ class CacheGovernor implements CacheClient {
                 projectedUsed >= _limit - evictBatchBytes ||
                 actualUsed >= ceilingEvictThreshold)) ||
         (atCeiling && outsideBytes > 0);
+    if (_closed || headGen != _headGeneration) return;
     if (shouldEvict) {
       _logger.info(
         'Cache limit: evicting $outsideBytes bytes '
-        'outside the window at $_head',
+        'outside the window at $head',
       );
       await evict(outside.ranges.toList());
+      if (_closed || headGen != _headGeneration) return;
       if (enforceAllocatedCeiling && _ram == null) {
         actualUsed = await usedBytes;
       }
     }
+    if (_closed || headGen != _headGeneration) return;
     // Enforce allocatedBytes <= diskWindow: pause prefetch near 90% until
     // rolling eviction + hole-punching frees blocks below the threshold.
     final effectiveAhead =

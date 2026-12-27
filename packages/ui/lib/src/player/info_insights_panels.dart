@@ -5,6 +5,7 @@ import 'package:contracts/contracts.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:phosphor_flutter/phosphor_flutter.dart';
 
 import '../focus/focusable_action.dart';
 import '../states/loading_view.dart';
@@ -24,6 +25,7 @@ class InfoPanel extends StatefulWidget {
     required this.info,
     required this.tracks,
     this.audioOutput,
+    this.onOpenStats,
     super.key,
   });
 
@@ -33,6 +35,9 @@ class InfoPanel extends StatefulWidget {
 
   /// Plain-text audio path for the playing track; null/empty hides the row.
   final ValueListenable<String?>? audioOutput;
+
+  /// Opens the "Stats for nerds" overlay; null hides the button.
+  final VoidCallback? onOpenStats;
 
   @override
   State<InfoPanel> createState() => _InfoPanelState();
@@ -150,6 +155,20 @@ class _InfoPanelState extends State<InfoPanel> {
               label: AppStrings.of(context).player_subtitles,
               tracks: widget.tracks.subtitle,
             ),
+            if (widget.onOpenStats != null) ...<Widget>[
+              const SizedBox(height: RivuletSpacing.s16),
+              Align(
+                alignment: Alignment.centerRight,
+                child: FocusRing(
+                  child: TextButton.icon(
+                    key: const ValueKey<String>('info-open-stats'),
+                    onPressed: widget.onOpenStats,
+                    icon: const Icon(PhosphorIconsRegular.chartBar, size: 18),
+                    label: AppText(AppStrings.of(context).player_statsTitle),
+                  ),
+                ),
+              ),
+            ],
           ],
         ),
       ),

@@ -74,15 +74,18 @@ class ProgressOverlay extends StatelessWidget {
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: RivuletSpacing.s8, vertical: RivuletSpacing.s4),
               decoration: BoxDecoration(
-                color: colors.accent,
+                color: colors.primaryFill,
                 borderRadius: BorderRadius.circular(RivuletRadius.xs),
               ),
               child: AppText(
                 formatCount(context, unwatched),
-                style: TextStyle(
-                  color: colors.onAccent,
-                  fontSize: 12,
+                opticalCenter: true,
+                style: tokens.typeStyles.caption.copyWith(
+                  color: colors.onPrimary,
                   fontWeight: FontWeight.bold,
+                  fontFeatures: const <FontFeature>[
+                    FontFeature.tabularFigures(),
+                  ],
                 ),
               ),
             ),
@@ -142,9 +145,10 @@ class ProgressOverlay extends StatelessWidget {
                 alignment: Alignment.centerLeft,
                 child: FractionallySizedBox(
                   widthFactor: fraction,
+                  heightFactor: 1,
                   child: DecoratedBox(
                     decoration: BoxDecoration(
-                      color: colors.textPrimary,
+                      color: colors.accent,
                       borderRadius: BorderRadius.circular(RivuletRadius.full),
                     ),
                   ),
@@ -155,10 +159,13 @@ class ProgressOverlay extends StatelessWidget {
                 // `MediaProgressInfoBar.swift:65-66`: 20pt medium info text.
                 AppText(
                   infoText!,
-                  style: TextStyle(
+                  opticalCenter: true,
+                  style: tokens.typeStyles.label.copyWith(
                     color: colors.textPrimary,
-                    fontSize: 20,
                     fontWeight: FontWeight.w500,
+                    fontFeatures: const <FontFeature>[
+                      FontFeature.tabularFigures(),
+                    ],
                   ),
                 ),
               ],

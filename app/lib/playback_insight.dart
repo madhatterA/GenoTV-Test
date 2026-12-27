@@ -15,7 +15,18 @@ final class PlaybackInsight {
 
   void update(Map<String, String> raw) {
     diagnostics.value = raw;
-    rows.value = diagnosticRows(raw);
+    rows.value = diagnosticRows(raw, fallbackReason: decodeFallbackReason.value);
+  }
+
+  /// Explicit reason for an automatic hardware-decode fallback (e.g. 4K60 HEVC
+  /// `mediacodec` -> `mediacodec-copy`), null when running on the primary path.
+  final ValueNotifier<String?> decodeFallbackReason = ValueNotifier<String?>(
+    null,
+  );
+
+  void setDecodeFallbackReason(String? reason) {
+    decodeFallbackReason.value = reason;
+    rows.value = diagnosticRows(diagnostics.value, fallbackReason: reason);
   }
 
   /// Custom mpv option lines the engine rejected, null when all were taken.
@@ -70,10 +81,17 @@ String shownDiagnostic(String property, String raw) {
 }
 
 /// The rows of the diagnostics page for [raw] (empty = not playing).
-Map<String, String> diagnosticRows(Map<String, String> raw) => raw.isEmpty
-    ? const {'Playback': 'Not playing'}
+Map<String, String> diagnosticRows(
+  Map<String, String> raw, {
+  String? fallbackReason,
+}) => raw.isEmpty
+    ? {
+        'Playback': 'Not playing',
+        'Decode fallback': ?fallbackReason,
+      }
     : {
         for (final entry in diagnosticLabels.entries)
           if (raw.containsKey(entry.key))
             entry.value: shownDiagnostic(entry.key, raw[entry.key]!),
+        'Decode fallback': ?fallbackReason,
       };

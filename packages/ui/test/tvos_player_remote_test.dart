@@ -101,6 +101,7 @@ void main() {
     await tester.pump(const Duration(seconds: 6)); // controls auto-hide
     await padClick(tester, drift: -0.2);
     await key(tester, LogicalKeyboardKey.arrowLeft);
+    await tester.pump(kSkipTapCoalesceWindow);
     expect(controller.recordedSeeks, <Duration>[
       const Duration(seconds: 70),
       const Duration(seconds: 60),

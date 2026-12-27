@@ -194,12 +194,18 @@ extern "C" transport_lt_session transport_lt_session_create_with_state(uint8_t c
         | libtorrent::alert_category::storage
         | libtorrent::alert_category::tracker
         | libtorrent::alert_category::piece_progress)));
-    // Native playback uses explicit trackers/peers and TCP piece exchange.
-    // Disable unsolicited UDP discovery/port mapping so teardown cannot race
-    // a late DHT routing-table packet after the last torrent is removed.
-    p.set_bool(libtorrent::settings_pack::enable_dht, false);
+    // Enable DHT by default so persisted routing tables bootstrap immediately
+    // across desktop, Android, iOS, and tvOS (callers may still disable DHT
+    // explicitly via applySettings({'enable_dht': '0'})).
+    p.set_bool(libtorrent::settings_pack::enable_dht, true);
     // a streaming window is "finished" between moves; keep seeds
     p.set_bool(libtorrent::settings_pack::close_redundant_connections, false);
+    p.set_bool(libtorrent::settings_pack::announce_to_all_trackers, true);
+    p.set_bool(libtorrent::settings_pack::announce_to_all_tiers, true);
+    p.set_int(libtorrent::settings_pack::peer_connect_timeout, 5);
+    p.set_int(libtorrent::settings_pack::request_timeout, 10);
+    p.set_int(libtorrent::settings_pack::peer_timeout, 20);
+    p.set_int(libtorrent::settings_pack::min_reconnect_time, 10);
     p.set_bool(libtorrent::settings_pack::enable_lsd, false);
     p.set_bool(libtorrent::settings_pack::enable_upnp, false);
     p.set_bool(libtorrent::settings_pack::enable_natpmp, false);

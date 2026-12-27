@@ -213,7 +213,7 @@ void settingsComponentTests() {
         checked.color,
         RivuletTokens.of(tester.element(find.byType(GlassSurface)))
             .colors
-            .accent,
+            .accentHighlight,
       );
       await tester.sendKeyEvent(LogicalKeyboardKey.tab);
       await tester.pump();

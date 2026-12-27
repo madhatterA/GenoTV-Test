@@ -95,8 +95,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
             _search.text.trim().toLowerCase(),
           ) &&
           _query.genreIds.every((id) => d?.genreIds.contains(id) ?? false) &&
-          (_query.countryCode == null ||
-              (d?.countryCodes.contains(_query.countryCode) ?? false)) &&
+          (_query.countryCodes.isEmpty ||
+              _query.countryCodes.any(
+                (code) => d?.countryCodes.contains(code) ?? false,
+              )) &&
           (_query.yearFrom == null ||
               (year != null && year >= _query.yearFrom!)) &&
           (_query.yearTo == null || (year != null && year <= _query.yearTo!));

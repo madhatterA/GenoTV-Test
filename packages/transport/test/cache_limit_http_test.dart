@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:contracts/fakes/fake_repositories.dart';
 import 'package:core/core.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transport/transport.dart';
@@ -111,6 +112,110 @@ void main() {
       await read(3 * _mib, 5 * _mib - 1, sampleDisk: false);
       await handle.dispose();
       await source.dispose();
+    },
+    timeout: const Timeout(Duration(seconds: 60)),
+  );
+
+  test(
+    'distinct-size mirrors under shared cacheKey keep separate partial caches with zero drop warnings',
+    () async {
+      final cache = await Directory.systemTemp.createTemp('cache-multi-size-');
+      addTearDown(() => cache.delete(recursive: true));
+      final state = FakeTransportStateRepository();
+      final log = MemoryLogger();
+      const sizeA = 4 * _mib;
+      const sizeB = 6 * _mib;
+      final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => origin.close(force: true));
+      origin.listen((req) async {
+        final total = req.uri.path.contains('mirrorB') ? sizeB : sizeA;
+        final m = RegExp(r'bytes=(\d+)-(\d*)')
+            .firstMatch(req.headers.value('range') ?? '');
+        final start = m == null ? 0 : int.parse(m[1]!);
+        final end = m == null || m[2]!.isEmpty ? total - 1 : int.parse(m[2]!);
+        req.response.headers
+          ..set('accept-ranges', 'bytes')
+          ..set('etag', total == sizeB ? '"etag-b"' : '"etag-a"');
+        if (m != null) {
+          req.response.statusCode = HttpStatus.partialContent;
+          req.response.headers.set(
+            'content-range',
+            'bytes $start-$end/$total',
+          );
+        }
+        req.response.contentLength = end - start + 1;
+        if (req.method != 'HEAD') {
+          req.response.add(_bytes(start, end - start + 1));
+        }
+        await req.response.close().catchError((Object _) => req.response);
+      });
+
+      final source = StreamSourceImpl(
+        exactCacheLimit: true,
+        measureDiskSpeed: false,
+        logger: log,
+        cacheDir: cache,
+        state: state,
+      );
+      addTearDown(source.dispose);
+      final client = HttpClient();
+      addTearDown(() => client.close(force: true));
+
+      Future<void> openAndRead(SourceSpec spec) async {
+        final handle = await source.open(
+          spec,
+          options: const TransportOptions(cacheLimitBytes: 32 * _mib),
+        );
+        final req = await client.getUrl(handle.playbackUri);
+        req.headers.set('range', 'bytes=0-${512 * 1024 - 1}');
+        final res = await req.close();
+        final got = await res.fold<List<int>>(<int>[], (a, c) => a..addAll(c));
+        expect(got, _bytes(0, 512 * 1024));
+        await handle.dispose();
+      }
+
+      // Open mirror A (4 MiB) with rotating signed query token -> shares 1 record.
+      await openAndRead(
+        SourceSpec(
+          kind: SourceKind.httpUrl,
+          uri: Uri.parse('http://127.0.0.1:${origin.port}/mirrorA.mkv?sig=1'),
+          cacheKey: 'prov|ep1|720p',
+          expectedBytes: sizeA,
+        ),
+      );
+      await openAndRead(
+        SourceSpec(
+          kind: SourceKind.httpUrl,
+          uri: Uri.parse('http://127.0.0.1:${origin.port}/mirrorA.mkv?sig=2'),
+          cacheKey: 'prov|ep1|720p',
+          expectedBytes: sizeA,
+        ),
+      );
+      final afterA = await state.all();
+      expect(afterA, hasLength(1));
+      final pathA = afterA.single.filePath!;
+      expect(File(pathA).existsSync(), isTrue);
+
+      // Switch to mirror B (6 MiB) sharing the same base cacheKey -> keeps A and stores B separately.
+      await openAndRead(
+        SourceSpec(
+          kind: SourceKind.httpUrl,
+          uri: Uri.parse('http://127.0.0.1:${origin.port}/mirrorB.mkv?sig=3'),
+          cacheKey: 'prov|ep1|720p',
+          expectedBytes: sizeB,
+        ),
+      );
+      final afterB = await state.all();
+      expect(afterB, hasLength(2));
+      expect(File(pathA).existsSync(), isTrue);
+      expect(
+        afterB.map((r) => r.totalBytes).toSet(),
+        equals({sizeA, sizeB}),
+      );
+      expect(
+        log.records.where((r) => r.message.contains('partial is dropped')),
+        isEmpty,
+      );
     },
     timeout: const Timeout(Duration(seconds: 60)),
   );

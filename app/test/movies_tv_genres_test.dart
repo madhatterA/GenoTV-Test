@@ -1,10 +1,8 @@
-import 'dart:io';
-
 import 'package:contracts/fakes.dart';
 
 import 'package:content_sources/content_sources.dart';
 import 'package:core/core.dart' show RequestCancelToken;
-import 'package:contracts/contracts.dart';
+import 'package:contracts/contracts.dart' hide PlatformCapabilities;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ui/ui.dart';
@@ -29,7 +27,11 @@ class _Client extends TmdbClient {
     List<int> genreIds = const [],
     List<int> keywordIds = const [],
     String? keywordName,
+    String? contentClass,
+    bool? isReleased,
+    String? tag,
     String? countryCode,
+    List<String> countryCodes = const [],
     int? yearFrom,
     int? yearTo,
     String sort = 'popularity',
@@ -160,4 +162,96 @@ void main() {
     final shell = tester.state<AppShellState>(find.byType(AppShell));
     expect(shell.activeId, 'movies');
   });
+
+  testWidgets('S24: TmdbGenresView recovers from initial empty-cache response without focus nudge', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final client = _ColdStartGenresClient();
+    final catalogue = _Catalogue(client);
+    addTearDown(catalogue.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: const [AppStrings.delegate],
+        theme: AppTheme.dark(tv: true),
+        home: AdaptiveBehavior(
+          capabilities: const PlatformCapabilities.directionalPad(),
+          child: TmdbGenresView(
+            catalogue: catalogue,
+            onItemTap: (_, _) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byType(GenresPage), findsOneWidget);
+    expect(find.byType(FocusableCard), findsWidgets);
+    expect(client.movieGenreCalls, greaterThanOrEqualTo(2));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('S24: GenresPage exposes Retry button when empty and populates on retry', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    var refreshed = false;
+    var genresByKind = const <TitleKind, List<TitleFilterOption<int>>>{
+      TitleKind.movie: <TitleFilterOption<int>>[],
+      TitleKind.tv: <TitleFilterOption<int>>[],
+    };
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: const [AppStrings.delegate],
+        theme: AppTheme.dark(tv: true),
+        home: AdaptiveBehavior(
+          capabilities: const PlatformCapabilities.directionalPad(),
+          child: StatefulBuilder(
+            builder: (context, setState) => GenresPage(
+              genresByKind: genresByKind,
+              onRefresh: () async {
+                if (!refreshed) {
+                  refreshed = true;
+                  return;
+                }
+                setState(() {
+                  genresByKind = const {
+                    TitleKind.movie: [TitleFilterOption(28, 'Action')],
+                    TitleKind.tv: [TitleFilterOption(18, 'Drama')],
+                  };
+                });
+              },
+              onSeeAll: (_, _) {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('genres-empty')), findsOneWidget);
+    expect(find.text('Retry'), findsOneWidget);
+
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('genre-tile-Action')), findsOneWidget);
+  });
+}
+
+class _ColdStartGenresClient extends _Client {
+  int movieGenreCalls = 0;
+
+  @override
+  Future<List<TmdbNamedId>> genres({required bool isTv}) async {
+    if (!isTv) movieGenreCalls++;
+    // First cold-cache read returns empty; automatic retry returns populated list.
+    if (movieGenreCalls <= 1) return const [];
+    return super.genres(isTv: isTv);
+  }
 }

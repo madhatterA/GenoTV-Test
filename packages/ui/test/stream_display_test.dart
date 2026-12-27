@@ -94,7 +94,7 @@ void main() {
         ),
         providerName: 'Source B',
       );
-      expect(display.badges, ['4K', 'HDR', '10-bit', 'H.265', 'CC']);
+      expect(display.badges, ['4K', 'HDR', '10-bit', 'H.265', 'SoftSub']);
       expect(display.name, 'Pahe');
     },
   );
@@ -227,5 +227,53 @@ void main() {
     ]) {
       expect(badges(file), isNot(contains('Dubbed')), reason: file);
     }
+  });
+
+  test('separate HardSub, SoftSub, Dubbed, Original, and Audio badges', () {
+    List<String> badges(String file, {String? quality, String? label}) =>
+        parseStreamDisplay(
+          _spec(file, quality: quality, label: label),
+          providerName: 'ValaMovie',
+        ).badges;
+
+    expect(
+      badges(
+        'The.Unknown.2026.1080p.WEB-DL.HardSub.mp4',
+        quality: '1080p',
+        label: '1080p · WEB-DL · HardSub',
+      ),
+      ['1080p', 'HardSub'],
+    );
+    expect(
+      badges(
+        'The.Unknown.2026.1080p.WEB-DL.SoftSub.mkv',
+        quality: '1080p',
+        label: '1080p · WEB-DL · SoftSub',
+      ),
+      ['1080p', 'SoftSub'],
+    );
+    expect(
+      badges(
+        'The.Matrix.1999.2160p.HDR.x265.mkv',
+        quality: '2160p',
+        label: '2160p · BluRay · HDR · H.265 · Original',
+      ),
+      ['4K', 'HDR', 'H.265', 'Original'],
+    );
+    expect(
+      badges(
+        'The.Original.2020.1080p.mkv',
+        quality: '1080p',
+        label: '1080p · SoftSub',
+      ),
+      isNot(contains('Original')),
+    );
+    expect(
+      badges('Matrix.Farsi.mka', label: 'Dub Audio'),
+      ['Audio'],
+    );
+    expect(badges('x.mkv', label: '720p · هاردساب'), ['720p', 'HardSub']);
+    expect(badges('x.mkv', label: '720p · سافت‌ساب'), ['720p', 'SoftSub']);
+    expect(badges('x.mkv', label: '720p · زیرنویس چسبیده'), ['720p', 'SoftSub']);
   });
 }

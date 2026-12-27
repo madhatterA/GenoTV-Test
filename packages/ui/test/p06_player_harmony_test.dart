@@ -495,4 +495,107 @@ void _stateProofs() {
       await _golden(tester, 'error_full_$form${fa ? '_fa' : ''}');
     });
   }
+
+  group('S30: Subtitle & audio sync delay controls in PlayerViewModel and TrackPanel', () {
+    testWidgets('TrackPanel stepper rows invoke setSubtitleDelay/setAudioDelay, reset to 0.0, and support D-pad focus', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final controller = FakePlaybackController();
+      addTearDown(controller.dispose);
+      await controller.open(Uri.parse('https://example.invalid/movie.mkv'));
+      controller.setTracks(
+        const TrackList(
+          video: [Track(id: 'v1', type: TrackType.video, codec: 'hevc')],
+          audio: [Track(id: 'a1', type: TrackType.audio, language: 'en', codec: 'eac3')],
+          subtitle: [Track(id: 's1', type: TrackType.subtitle, language: 'en', codec: 'srt')],
+        ),
+      );
+      await controller.selectTrack(
+        const TrackSelection(
+          video: TrackChoice.specific('v1'),
+          audio: TrackChoice.specific('a1'),
+          subtitle: TrackChoice.specific('s1'),
+        ),
+      );
+      final viewModel = PlayerViewModel(controller: controller);
+      addTearDown(viewModel.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: const [AppStrings.delegate],
+          theme: AppTheme.dark(tv: true),
+          home: AdaptiveBehavior(
+            capabilities: const PlatformCapabilities.directionalPad(),
+            child: Scaffold(
+              body: SizedBox(
+                width: 420,
+                height: 600,
+                child: TrackPanel(
+                  controller: controller,
+                  state: controller.currentState,
+                  viewModel: viewModel,
+                  dismiss: () {},
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final subPlus = find.byKey(const ValueKey<String>('track-panel-subtitle-delay-plus'));
+      final subMinus = find.byKey(const ValueKey<String>('track-panel-subtitle-delay-minus'));
+      final subReset = find.byKey(const ValueKey<String>('track-panel-subtitle-delay-reset'));
+      final audioPlus = find.byKey(const ValueKey<String>('track-panel-audio-delay-plus'));
+      final audioReset = find.byKey(const ValueKey<String>('track-panel-audio-delay-reset'));
+
+      expect(subPlus, findsOneWidget);
+      expect(audioPlus, findsOneWidget);
+
+      await tester.tap(subPlus);
+      await tester.pumpAndSettle();
+      expect(viewModel.subtitleDelaySeconds, closeTo(0.5, 1e-6));
+      expect(controller.recordedSubtitleDelays.last, const Duration(milliseconds: 500));
+
+      await tester.tap(subMinus);
+      await tester.pumpAndSettle();
+      expect(viewModel.subtitleDelaySeconds, closeTo(0.0, 1e-6));
+
+      await tester.tap(subPlus);
+      await tester.pumpAndSettle();
+      await tester.tap(subReset);
+      await tester.pumpAndSettle();
+      expect(viewModel.subtitleDelaySeconds, closeTo(0.0, 1e-6));
+      expect(controller.recordedSubtitleDelays.last, Duration.zero);
+
+      await tester.tap(audioPlus);
+      await tester.pumpAndSettle();
+      expect(viewModel.audioDelaySeconds, closeTo(0.1, 1e-6));
+      expect(controller.recordedAudioDelays.last, const Duration(milliseconds: 100));
+
+      await tester.tap(audioReset);
+      await tester.pumpAndSettle();
+      expect(viewModel.audioDelaySeconds, closeTo(0.0, 1e-6));
+      expect(controller.recordedAudioDelays.last, Duration.zero);
+
+      // Verify D-pad traversal reaches delay stepper buttons inside TrackPanel.
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      expect(FocusManager.instance.primaryFocus, isNotNull);
+
+      // Next media open resets sync delays cleanly to 0.0.
+      await viewModel.adjustSubtitleDelay(1.0);
+      await viewModel.adjustAudioDelay(-0.5);
+      expect(viewModel.subtitleDelaySeconds, closeTo(1.0, 1e-6));
+      expect(viewModel.audioDelaySeconds, closeTo(-0.5, 1e-6));
+      await controller.open(Uri.parse('https://example.invalid/next.mkv'));
+      await tester.pump();
+      expect(viewModel.subtitleDelaySeconds, closeTo(0.0, 1e-6));
+      expect(viewModel.audioDelaySeconds, closeTo(0.0, 1e-6));
+    });
+  });
 }

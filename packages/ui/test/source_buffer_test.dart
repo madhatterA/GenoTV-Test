@@ -56,4 +56,37 @@ void main() {
     );
     expect(ahead, Duration.zero);
   });
+
+  group('S32: downloadedFractionsFromSource (RangeSet distinct from bufferedAhead)', () {
+    test('normalizes multi-segment RangeSet over totalBytes into [0, 1] spans', () {
+      final ranges = RangeSet.empty()
+          .add(const ByteRange(0, 99))
+          .add(const ByteRange(500, 749))
+          .add(const ByteRange(900, 999));
+      final spans = downloadedFractionsFromSource(_status(ranges, 1000));
+      expect(spans, hasLength(3));
+      expect(spans[0].start, closeTo(0.0, 1e-6));
+      expect(spans[0].end, closeTo(0.1, 1e-6));
+      expect(spans[1].start, closeTo(0.5, 1e-6));
+      expect(spans[1].end, closeTo(0.75, 1e-6));
+      expect(spans[2].start, closeTo(0.9, 1e-6));
+      expect(spans[2].end, closeTo(1.0, 1e-6));
+    });
+
+    test('returns empty list when status or totalBytes is unavailable', () {
+      expect(downloadedFractionsFromSource(null), isEmpty);
+      expect(
+        downloadedFractionsFromSource(
+          SourceStatus(
+            state: SourceState.ready,
+            available: RangeSet.empty().add(const ByteRange(0, 99)),
+            totalBytes: null,
+            bytesPerSecond: 0,
+            peersOrConnections: 0,
+          ),
+        ),
+        isEmpty,
+      );
+    });
+  });
 }

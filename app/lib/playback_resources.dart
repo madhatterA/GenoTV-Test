@@ -8,6 +8,12 @@ import 'package:transport/transport.dart' show PlaybackLedger, StreamSourceImpl;
 
 import 'playback_budget_observation.dart';
 
+/// Lazily warms the transport/torrent/aria2 session after the first
+/// interactive frame (`S34`), never ahead of `runApp`.
+StreamSourceImpl warmTransportSession(
+  StreamSourceImpl Function() ensureStreamSource,
+) => ensureStreamSource();
+
 /// One attempt, including failed opens. Only numeric measurements and known
 /// labels cross this boundary. Raw errors, media metadata and paths stay out.
 final class PlaybackResources {

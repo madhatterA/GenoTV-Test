@@ -75,4 +75,42 @@ void main() {
       expect(r.endInclusive, lessThan(total - 16 * mib), reason: '$r touches the tail');
     }
   });
+
+  test('a dying pre-seek reader never drags playHead back after seekTo', () async {
+    const mib = 1024 * 1024;
+    const total = 500 * mib;
+    final dir = await Directory.systemTemp.createTemp('governor-preseek-');
+    addTearDown(() => dir.delete(recursive: true));
+    final budget = CacheBudget(
+      dir: dir,
+      fs: FsNative(),
+      logger: MemoryLogger(),
+      state: null,
+      openNames: () => {},
+      openKeys: () => {},
+    )..limit = 64 * mib;
+    final limits = <int>[];
+    final governor = CacheGovernor(
+      budget: budget,
+      totalBytes: () => total,
+      available: RangeSet.empty,
+      evictBatchBytes: mib,
+      evict: (_) async {},
+      limitAhead: (head, ahead) async => limits.add(head),
+      logger: MemoryLogger(),
+    );
+    addTearDown(governor.dispose);
+    final oldReader = Object();
+    governor.readAt(oldReader, 333 * mib);
+    governor.readAt(oldReader, 341 * mib);
+    expect(governor.playHead, 341 * mib);
+
+    await governor.seekTo(28 * mib);
+    limits.clear();
+    // Late chunk delivered by the dying pre-seek reader must be ignored.
+    governor.readAt(oldReader, 342 * mib);
+    await Future<void>.delayed(Duration.zero);
+    expect(governor.playHead, 28 * mib);
+    expect(limits.where((h) => h >= 300 * mib), isEmpty);
+  });
 }

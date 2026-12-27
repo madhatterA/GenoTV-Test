@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:intl/intl.dart';
 
 import '../l10n/app_text.dart';
@@ -24,6 +26,8 @@ import 'diagnostics_screen.dart';
 import '../components/app_version_mark.dart';
 import 'settings_catalog.dart';
 import 'settings_controls.dart';
+import 'subtitle_style_preview.dart';
+import '../update/update_dialogs.dart';
 
 import 'package:phosphor_flutter/phosphor_flutter.dart';
 
@@ -55,6 +59,7 @@ class SettingsScreen extends StatefulWidget {
     this.providersPage,
     this.titleApiPage,
     this.networkRoutesPage,
+    this.parentalControlsPage,
     this.readLogTail,
     this.onExportLogs,
     this.appVersion,
@@ -64,6 +69,7 @@ class SettingsScreen extends StatefulWidget {
     this.logDirectory,
     this.previousCrash = false,
     this.crashLogText,
+    this.updateController,
     super.key,
   });
 
@@ -105,6 +111,9 @@ class SettingsScreen extends StatefulWidget {
   /// Settings → Advanced → Network routes; the row is not shown without it.
   final WidgetBuilder? networkRoutesPage;
 
+  /// Settings → Parental controls; the row is not shown without it.
+  final WidgetBuilder? parentalControlsPage;
+
   /// Log tools (Settings → Diagnostics). The tail loader, the export (saves the file and
   /// returns where it went) and the clear.
   final Future<List<String>> Function()? readLogTail;
@@ -114,6 +123,9 @@ class SettingsScreen extends StatefulWidget {
   final String? appVersion;
   final Future<void> Function()? onClearLogs;
   final int Function()? logSizeBytes;
+
+  /// Optional auto-update controller; strictly hidden when `null` or unsupported.
+  final AppUpdateController? updateController;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -814,6 +826,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
       AppRowGroup(
         children: [
           _languageRow(),
+          if (widget.parentalControlsPage case final page?)
+            _pageRow(
+              'section-parental-controls',
+              AppStrings.of(context).settings_parental_title,
+              PhosphorIconsRegular.shieldCheck,
+              page,
+            ),
           SettingToggleRow(
             key: const ValueKey<String>('advanced-toggle'),
             title: AppStrings.of(context).settings_advancedMode,
@@ -829,6 +848,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ],
       ),
+      if (widget.updateController case final controller?)
+        _UpdateSettingsGroup(
+          key: ObjectKey(controller),
+          controller: controller,
+        ),
     ],
   );
 
@@ -854,7 +878,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget _detail(SettingSection section) {
     final hasNetworkRoutes =
         section == SettingSection.advanced && widget.networkRoutesPage != null;
-    return AppRowGroup(
+    final group = AppRowGroup(
       children: [
         if (hasNetworkRoutes)
           _pageRow(
@@ -869,6 +893,163 @@ class _SettingsScreenState extends State<SettingsScreen> {
           firstFocusNode: hasNetworkRoutes ? null : _firstSetting,
         ),
       ],
+    );
+    if (section != SettingSection.subtitles) return group;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SubtitleStylePreview(values: _settings.values),
+        group,
+      ],
+    );
+  }
+}
+
+/// Standalone Settings subpage hosting [ParentalControlsSection] with matching
+/// chrome, back navigation, and reading-order TV/desktop focus traversal.
+class ParentalControlsPage extends StatelessWidget {
+  const ParentalControlsPage({
+    required this.values,
+    this.onChanged,
+    super.key,
+  });
+
+  final SettingsValues values;
+  final VoidCallback? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final sizes = AdaptiveBehavior.sizesOf(context);
+    final gutter = RivuletSpacing.gutterOf(context);
+    return AmbientBackground(
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: Stack(
+          children: [
+            FocusTraversalGroup(
+              policy: ReadingOrderTraversalPolicy(),
+              child: SingleChildScrollView(
+                key: const ValueKey<String>('detail-parental-controls'),
+                padding: EdgeInsets.fromLTRB(
+                  gutter,
+                  pageTopInsetOf(context),
+                  gutter,
+                  gutter + MediaQuery.paddingOf(context).bottom,
+                ),
+                child: Align(
+                  alignment: Alignment.topLeft,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: sizes.settingsContentMaxWidth,
+                    ),
+                    child: ParentalControlsSection(
+                      values: values,
+                      onChanged: onChanged,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            const PageBackButton(),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Settings rows for the in-app auto-updater. Strictly hidden when
+/// [UpdateState.isSupported] is `false` (iOS, tvOS, unsupported OS).
+class _UpdateSettingsGroup extends StatelessWidget {
+  const _UpdateSettingsGroup({required this.controller, super.key});
+
+  final AppUpdateController controller;
+
+  String _statusDescription(UpdateState state) {
+    final current = formatUpdateVersionLabel(state.currentVersion);
+    return switch (state.status) {
+      UpdateStatus.checking => 'Checking for updates… ($current)',
+      UpdateStatus.upToDate => 'You are up to date ($current)',
+      UpdateStatus.available =>
+        'Update available: ${formatUpdateVersionLabel(state.availableRelease?.tagName ?? '')} (current $current)',
+      UpdateStatus.downloading => () {
+        final pct = state.progress != null
+            ? ' ${(state.progress!.clamp(0.0, 1.0) * 100).round()}%'
+            : '';
+        return 'Downloading update…$pct';
+      }(),
+      UpdateStatus.verifying => 'Verifying update integrity…',
+      UpdateStatus.readyToInstall => 'Update ready to install',
+      UpdateStatus.installing => 'Launching installer…',
+      UpdateStatus.failed => state.errorMessage ?? 'Update check failed.',
+      UpdateStatus.idle => 'Current version: $current',
+    };
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<UpdateState>(
+      initialData: controller.state,
+      stream: controller.stateStream,
+      builder: (context, snapshot) {
+        final state = snapshot.data ?? controller.state;
+        if (!state.isSupported) return const SizedBox.shrink();
+        return Padding(
+          key: const ValueKey<String>('update-settings-group'),
+          padding: const EdgeInsets.only(top: RivuletSpacing.s24),
+          child: AppRowGroup(
+            children: [
+              SettingToggleRow(
+                key: const ValueKey<String>('update-auto-check'),
+                title: 'Auto-check for updates',
+                description: 'Check GitHub Releases automatically on startup',
+                value: state.autoCheckEnabled,
+                onChanged: (value) => controller.setAutoCheckEnabled(value),
+              ),
+              AppRow(
+                key: const ValueKey<String>('update-check-now'),
+                label: 'Check for Updates',
+                icon: PhosphorIconsRegular.arrowClockwise,
+                description: _statusDescription(state),
+                onActivate: state.status == UpdateStatus.checking
+                    ? null
+                    : () {
+                        if (state.status == UpdateStatus.readyToInstall) {
+                          unawaited(
+                            showUpdateReadyToInstallDialog(
+                              context,
+                              state: state,
+                              onInstall: () =>
+                                  unawaited(controller.installAndReopen()),
+                              onLater: controller.dismissForSession,
+                              onOpenPermissionSettings: () => unawaited(
+                                controller.openInstallPermissionSettings(),
+                              ),
+                            ),
+                          );
+                        } else if (state.status == UpdateStatus.available &&
+                            state.availableRelease != null) {
+                          unawaited(
+                            showUpdateAvailableDialog(
+                              context,
+                              state: state,
+                              onUpdate: () =>
+                                  unawaited(controller.startDownload()),
+                              onLater: controller.dismissForSession,
+                              onSkip: () =>
+                                  unawaited(controller.skipCurrentVersion()),
+                            ),
+                          );
+                        } else {
+                          unawaited(controller.checkForUpdates(manual: true));
+                        }
+                      },
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }

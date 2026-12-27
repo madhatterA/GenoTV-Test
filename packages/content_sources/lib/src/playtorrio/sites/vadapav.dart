@@ -84,10 +84,8 @@ class VadapavScraper extends StreamScraper {
 
             if (res.statusCode == 200) {
               final body = res.body;
-              Future<Object?> decodeBody(String payload) =>
-                  Isolate.run(() => jsonDecode(payload));
               final data = body.length > 50 * 1024
-                  ? await decodeBody(body)
+                  ? await _decodeJsonInIsolate(body)
                   : jsonDecode(body);
               if (data is Map && data['streams'] is List) {
                 final streams = data['streams'] as List;
@@ -147,3 +145,6 @@ class VadapavScraper extends StreamScraper {
     return controller.stream;
   }
 }
+
+Future<Object?> _decodeJsonInIsolate(String payload) =>
+    Isolate.run(() => jsonDecode(payload));

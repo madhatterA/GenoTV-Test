@@ -71,6 +71,7 @@ class FocusableCard extends StatefulWidget {
     this.autofocus = false,
     this.enabled = true,
     this.onFocused,
+    this.onHovered,
     this.revealAncestors = true,
     this.onFixedFocus,
     this.onTap,
@@ -91,6 +92,11 @@ class FocusableCard extends StatefulWidget {
   final bool autofocus;
   final bool enabled;
   final VoidCallback? onFocused;
+
+  /// Fired with `true` when pointer enters/hovers the card and `false` on exit
+  /// (drives low-concurrency predictive metadata prefetch on desktop without
+  /// stealing keyboard/TV focus).
+  final ValueChanged<bool>? onHovered;
 
   /// Rows reveal their header separately from the horizontal card viewport.
   final bool revealAncestors;
@@ -247,16 +253,19 @@ class _FocusableCardState extends State<FocusableCard>
             onEnter: (_) {
               setState(() => _hovered = true);
               _syncScale();
+              widget.onHovered?.call(true);
             },
             onHover: (_) {
               if (!_hovered) {
                 setState(() => _hovered = true);
                 _syncScale();
+                widget.onHovered?.call(true);
               }
             },
             onExit: (_) {
               setState(() => _hovered = false);
               _syncScale();
+              widget.onHovered?.call(false);
             },
             child: Focus(
               key: widget.focusKey,
@@ -297,44 +306,68 @@ class _FocusableCardState extends State<FocusableCard>
                   }
                 }
               },
-              child: ScaleTransition(
-                scale: _scale,
-                child: CustomPaint(
-                  foregroundPainter: ring
-                      ? FocusRingPainter.of(
-                          context,
-                          radius: radius,
-                          color: colors.accent,
-                        )
-                      : null,
-                  child: DecoratedBox(
-                    position: DecorationPosition.foreground,
-                    decoration: BoxDecoration(
-                      borderRadius: radius,
-                      border: highContrast && _focused
-                          ? Border.all(color: colors.textPrimary, width: 3)
-                          : null,
-                    ),
-                    // No clip: the card's art rounds itself and the text under
-                    // it must not be cut by the corners.
-                    // `.merge`, not the plain constructor: a plain
-                    // `DefaultTextStyle` replaces the ambient default
-                    // outright and drops the fallback font in tests.
-                    child: Stack(
-                      clipBehavior: Clip.none,
-                      fit: StackFit.passthrough,
-                      children: <Widget>[
-                        DefaultTextStyle.merge(
-                          style: styles.label,
-                          child: widget.child,
+              child: RepaintBoundary(
+                key: ValueKey<String>('focus-ring-boundary-${widget.itemId}'),
+                child: ScaleTransition(
+                  scale: _scale,
+                  child: CustomPaint(
+                    foregroundPainter: ring
+                        ? FocusRingPainter.of(
+                            context,
+                            radius: radius,
+                            color: colors.focusRingColor(
+                              highContrast: highContrast,
+                            ),
+                          )
+                        : null,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        borderRadius: radius,
+                        boxShadow:
+                            ring &&
+                                !highContrast &&
+                                profile.formFactor != FormFactor.tv
+                            ? <BoxShadow>[
+                                BoxShadow(
+                                  color: colors.playerScrim.withValues(
+                                    alpha: 0.45,
+                                  ),
+                                  blurRadius: 18,
+                                  offset: const Offset(0, 6),
+                                ),
+                              ]
+                            : null,
+                      ),
+                      child: DecoratedBox(
+                        position: DecorationPosition.foreground,
+                        decoration: BoxDecoration(
+                          borderRadius: radius,
+                          border: highContrast && _focused
+                              ? Border.all(color: colors.textPrimary, width: 3)
+                              : null,
                         ),
-                        if (showMore)
-                          Positioned(
-                            top: RivuletSpacing.s8,
-                            right: RivuletSpacing.s8,
-                            child: _MoreButton(onTap: _openMenu),
-                          ),
-                      ],
+                        // No clip: the card's art rounds itself and the text under
+                        // it must not be cut by the corners.
+                        // `.merge`, not the plain constructor: a plain
+                        // `DefaultTextStyle` replaces the ambient default
+                        // outright and drops the fallback font in tests.
+                        child: Stack(
+                          clipBehavior: Clip.none,
+                          fit: StackFit.passthrough,
+                          children: <Widget>[
+                            DefaultTextStyle.merge(
+                              style: styles.label,
+                              child: widget.child,
+                            ),
+                            if (showMore)
+                              Positioned(
+                                top: RivuletSpacing.s8,
+                                right: RivuletSpacing.s8,
+                                child: _MoreButton(onTap: _openMenu),
+                              ),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
                 ),

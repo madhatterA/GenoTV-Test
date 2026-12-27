@@ -40,10 +40,8 @@ class XDownloaderScraper extends StreamScraper {
       if (searchResponse.statusCode != 200) return sources;
 
       final searchBody = searchResponse.body;
-      Future<Object?> decodeSearchBody(String payload) =>
-          Isolate.run(() => jsonDecode(payload));
       final searchJson = searchBody.length > 50 * 1024
-          ? await decodeSearchBody(searchBody)
+          ? await _decodeJsonInIsolate(searchBody)
           : jsonDecode(searchBody);
       final resultsObj = searchJson['results'];
       if (resultsObj == null) return sources;
@@ -89,10 +87,8 @@ class XDownloaderScraper extends StreamScraper {
       if (detailsResponse.statusCode != 200) return sources;
 
       final detailsBody = detailsResponse.body;
-      Future<Object?> decodeDetailsBody(String payload) =>
-          Isolate.run(() => jsonDecode(payload));
       final detailsJson = detailsBody.length > 50 * 1024
-          ? await decodeDetailsBody(detailsBody)
+          ? await _decodeJsonInIsolate(detailsBody)
           : jsonDecode(detailsBody);
       final data = detailsJson['data'];
       if (data == null) return sources;
@@ -167,3 +163,6 @@ class XDownloaderScraper extends StreamScraper {
     return sources;
   }
 }
+
+Future<Object?> _decodeJsonInIsolate(String payload) =>
+    Isolate.run(() => jsonDecode(payload));

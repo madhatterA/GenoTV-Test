@@ -24,4 +24,44 @@ void main() {
     w.reset();
     expect(w.stalled(t0.add(const Duration(minutes: 5))), isFalse);
   });
+
+  test('S23: stalledAtZeroWithHwdec detects 4 s stall at 0:00 when data ready and hwdec active', () {
+    final w = OpeningWatchdog()..observe('ready', t0);
+    expect(
+      w.stalledAtZeroWithHwdec(
+        now: t0.add(const Duration(seconds: 3)),
+        position: Duration.zero,
+        dataReady: true,
+        hwdecCurrent: 'mediacodec',
+      ),
+      isFalse,
+    );
+    expect(
+      w.stalledAtZeroWithHwdec(
+        now: t0.add(const Duration(seconds: 4)),
+        position: Duration.zero,
+        dataReady: true,
+        hwdecCurrent: 'mediacodec',
+      ),
+      isTrue,
+    );
+    expect(
+      w.stalledAtZeroWithHwdec(
+        now: t0.add(const Duration(seconds: 10)),
+        position: const Duration(milliseconds: 250),
+        dataReady: true,
+        hwdecCurrent: 'mediacodec',
+      ),
+      isFalse,
+    );
+    expect(
+      w.stalledAtZeroWithHwdec(
+        now: t0.add(const Duration(seconds: 10)),
+        position: Duration.zero,
+        dataReady: true,
+        hwdecCurrent: 'no',
+      ),
+      isFalse,
+    );
+  });
 }

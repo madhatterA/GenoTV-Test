@@ -188,6 +188,36 @@ int main() {
             << " " << (error_ok ? "PASS" : "FAIL") << '\n';
   ok &= error_ok;
   transport_lt_session_destroy(s);
+  // Verify production session defaults apply tracker and bounded peer timeouts
+  // while preserving close_redundant_connections = false and enable_dht = true.
+  auto* prod_raw = transport_lt_session_create_with_state(nullptr, 0);
+  auto* prod = static_cast<Session*>(prod_raw);
+  bool settings_ok = prod != nullptr && prod->session != nullptr;
+  if (settings_ok) {
+    auto const pack = prod->session->get_settings();
+    settings_ok =
+        pack.get_bool(lt::settings_pack::enable_dht) &&
+        !pack.get_bool(lt::settings_pack::close_redundant_connections) &&
+        pack.get_bool(lt::settings_pack::announce_to_all_trackers) &&
+        pack.get_bool(lt::settings_pack::announce_to_all_tiers) &&
+        pack.get_int(lt::settings_pack::peer_connect_timeout) == 5 &&
+        pack.get_int(lt::settings_pack::request_timeout) == 10 &&
+        pack.get_int(lt::settings_pack::peer_timeout) == 20 &&
+        pack.get_int(lt::settings_pack::min_reconnect_time) == 10;
+    std::cout << "production session settings: dht=" << pack.get_bool(lt::settings_pack::enable_dht)
+              << " close_redundant=" << pack.get_bool(lt::settings_pack::close_redundant_connections)
+              << " all_trackers=" << pack.get_bool(lt::settings_pack::announce_to_all_trackers)
+              << " all_tiers=" << pack.get_bool(lt::settings_pack::announce_to_all_tiers)
+              << " connect_to=" << pack.get_int(lt::settings_pack::peer_connect_timeout)
+              << " req_to=" << pack.get_int(lt::settings_pack::request_timeout)
+              << " peer_to=" << pack.get_int(lt::settings_pack::peer_timeout)
+              << " min_reconn=" << pack.get_int(lt::settings_pack::min_reconnect_time)
+              << " " << (settings_ok ? "PASS" : "FAIL") << '\n';
+  } else {
+    std::cout << "production session settings: FAIL (null session)\n";
+  }
+  transport_lt_session_destroy(prod_raw);
+  ok &= settings_ok;
   std::filesystem::remove_all(dir);
   return ok ? 0 : 1;
 }

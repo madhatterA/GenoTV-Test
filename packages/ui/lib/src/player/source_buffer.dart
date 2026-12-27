@@ -38,6 +38,30 @@ Duration bufferedAheadFromSource({
   return best > remaining ? remaining : best;
 }
 
+/// Normalizes the transport's downloaded byte ranges (`StreamHandle.available`,
+/// i.e. [SourceStatus.available]) over [SourceStatus.totalBytes] into `[0, 1]`
+/// fractional spans for painting downloaded segments on `ProgressRail`.
+///
+/// Kept strictly distinct from mpv's demuxer cache (`PlaybackState.bufferedAhead`)
+/// per `planning/CONTRACTS.md`.
+List<({double start, double end})> downloadedFractionsFromSource(
+  SourceStatus? status,
+) {
+  final total = status?.totalBytes;
+  if (status == null || total == null || total <= 0) {
+    return const <({double start, double end})>[];
+  }
+  final result = <({double start, double end})>[];
+  for (final range in status.available.ranges) {
+    final start = (range.start / total).clamp(0.0, 1.0);
+    final end = ((range.endInclusive + 1) / total).clamp(0.0, 1.0);
+    if (end > start) {
+      result.add((start: start, end: end));
+    }
+  }
+  return List.unmodifiable(result);
+}
+
 /// The player's current [SourceStatus] for the progress rail.
 class SourceBufferScope extends InheritedWidget {
   const SourceBufferScope({

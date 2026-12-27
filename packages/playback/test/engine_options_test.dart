@@ -628,6 +628,16 @@ void main() {
       expect(controller.currentState.failure, isNull);
     });
 
+    test('mpv missing audio device messages are not fatal failures', () async {
+      backend.errorController.add('There are no playback devices available');
+      backend.errorController.add("Failed to initialize audio driver 'wasapi'");
+      backend.errorController.add(
+        'Could not open/initialize audio device -> no sound.',
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.currentState.failure, isNull);
+    });
+
     test(
       'a rejected video decoder waits for a decoded fallback frame',
       () async {

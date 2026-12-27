@@ -9,8 +9,10 @@ import 'package:core/core.dart' show playerLanguages;
 import 'package:flutter/material.dart';
 import 'package:phosphor_flutter/phosphor_flutter.dart';
 
+import '../focus/focusable_action.dart';
 import '../theme/rivulet_tokens.dart';
 import 'panel_row.dart';
+import 'player_view_model.dart';
 
 /// Normalizes a language tag for comparison: `en`/`eng`/`ENG` all compare
 /// equal. Only the common ISO 639-1/639-2 pairing the phase names is
@@ -170,6 +172,8 @@ class TrackPanel extends StatefulWidget {
     this.showHeadings = true,
     this.closeOnSelection = false,
     this.embedded = false,
+    this.showSyncControls,
+    this.viewModel,
     this.onAddSubtitleFiles,
     super.key,
   });
@@ -187,6 +191,8 @@ class TrackPanel extends StatefulWidget {
   final bool showHeadings;
   final bool closeOnSelection;
   final bool embedded;
+  final bool? showSyncControls;
+  final PlayerViewModel? viewModel;
 
   @override
   State<TrackPanel> createState() => _TrackPanelState();
@@ -197,6 +203,9 @@ class _TrackPanelState extends State<TrackPanel> {
   TrackSelection? _pendingRevert;
   String? _failure;
   String? _failedRowKey;
+  double _localSubtitleDelay = 0.0;
+  double _localAudioDelay = 0.0;
+  bool _delayBusy = false;
   StreamSubscription<PlaybackEvent>? _events;
   final FocusNode _initialFocusNode = FocusNode(debugLabel: 'track-initial');
 
@@ -292,6 +301,12 @@ class _TrackPanelState extends State<TrackPanel> {
               focusNode: initialAudioId == track.id ? _initialFocusNode : null,
               onTap: () => _select(track.id, isAudio: true),
             ),
+        if (showAudio && _showSyncControls)
+          _buildSyncDelayRow(
+            context: context,
+            tokens: tokens,
+            subtitle: false,
+          ),
         if (widget.type == null) const SizedBox(height: RivuletSpacing.s12),
         if (showSubtitle && widget.showHeadings)
           _SectionHeader(
@@ -361,8 +376,198 @@ class _TrackPanelState extends State<TrackPanel> {
                   initialSubtitleId == track.id ? _initialFocusNode : null,
               onTap: () => _select(track.id, isAudio: false),
             ),
+        if (showSubtitle && _showSyncControls)
+          _buildSyncDelayRow(
+            context: context,
+            tokens: tokens,
+            subtitle: true,
+          ),
       ],
     );
+  }
+
+  bool get _showSyncControls =>
+      widget.showSyncControls ??
+      (widget.viewModel != null && !widget.compact && !widget.embedded);
+
+  double _currentDelay({required bool subtitle}) {
+    final vm = widget.viewModel;
+    if (vm != null) {
+      return subtitle ? vm.subtitleDelaySeconds : vm.audioDelaySeconds;
+    }
+    return subtitle ? _localSubtitleDelay : _localAudioDelay;
+  }
+
+  Future<void> _stepDelay({required bool subtitle, required double delta}) async {
+    if (_delayBusy) return;
+    setState(() {
+      _delayBusy = true;
+      _failure = null;
+    });
+    try {
+      final vm = widget.viewModel;
+      if (vm != null) {
+        if (subtitle) {
+          await vm.adjustSubtitleDelay(delta);
+        } else {
+          await vm.adjustAudioDelay(delta);
+        }
+      } else {
+        final limit = subtitle
+            ? PlayerViewModel.maxSubtitleDelaySeconds
+            : PlayerViewModel.maxAudioDelaySeconds;
+        final current = subtitle ? _localSubtitleDelay : _localAudioDelay;
+        final next = (((current + delta).clamp(-limit, limit)) * 100).round() / 100;
+        final duration = Duration(milliseconds: (next * 1000).round());
+        if (subtitle) {
+          await widget.controller.setSubtitleDelay(duration);
+          _localSubtitleDelay = next;
+        } else {
+          await widget.controller.setAudioDelay(duration);
+          _localAudioDelay = next;
+        }
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(
+          () => _failure = error is PlaybackFailure
+              ? playerFailureMessage(error, AppStrings.of(context))
+              : error.toString(),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _delayBusy = false);
+    }
+  }
+
+  Future<void> _resetDelay({required bool subtitle}) async {
+    if (_delayBusy) return;
+    setState(() {
+      _delayBusy = true;
+      _failure = null;
+    });
+    try {
+      final vm = widget.viewModel;
+      if (vm != null) {
+        if (subtitle) {
+          await vm.setSubtitleDelaySeconds(0.0);
+        } else {
+          await vm.setAudioDelaySeconds(0.0);
+        }
+      } else {
+        if (subtitle) {
+          await widget.controller.setSubtitleDelay(Duration.zero);
+          _localSubtitleDelay = 0.0;
+        } else {
+          await widget.controller.setAudioDelay(Duration.zero);
+          _localAudioDelay = 0.0;
+        }
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(
+          () => _failure = error is PlaybackFailure
+              ? playerFailureMessage(error, AppStrings.of(context))
+              : error.toString(),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _delayBusy = false);
+    }
+  }
+
+  Widget _buildSyncDelayRow({
+    required BuildContext context,
+    required RivuletTokens tokens,
+    required bool subtitle,
+  }) {
+    final strings = AppStrings.of(context);
+    final vm = widget.viewModel;
+    final listenable = vm == null
+        ? null
+        : (subtitle ? vm.subtitleDelay : vm.audioDelay);
+    final step = subtitle ? 0.5 : 0.1;
+    final limit = subtitle
+        ? PlayerViewModel.maxSubtitleDelaySeconds
+        : PlayerViewModel.maxAudioDelaySeconds;
+    final prefix = subtitle ? 'track-panel-subtitle-delay' : 'track-panel-audio-delay';
+    final label = subtitle
+        ? strings.player_subtitleSyncDelay
+        : strings.player_audioSyncDelay;
+    final stepLabel = subtitle ? '0.5s' : '0.1s';
+
+    Widget buildRow(double value) {
+      final sign = value > 0 ? '+' : '';
+      final formatted = '$sign${value.toStringAsFixed(1)}';
+      return Padding(
+        key: ValueKey<String>(prefix),
+        padding: const EdgeInsets.only(top: RivuletSpacing.s8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: AppText(
+                    label,
+                    style: tokens.typeStyles.label,
+                  ),
+                ),
+                AppText(
+                  strings.player_syncOffsetSeconds(formatted),
+                  key: ValueKey<String>('$prefix-value'),
+                  style: tokens.typeStyles.panelRowCaption,
+                ),
+              ],
+            ),
+            const SizedBox(height: RivuletSpacing.s4),
+            Wrap(
+              spacing: RivuletSpacing.s8,
+              runSpacing: RivuletSpacing.s4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: <Widget>[
+                FocusRing(
+                  child: OutlinedButton(
+                    key: ValueKey<String>('$prefix-minus'),
+                    onPressed: _delayBusy || value <= -limit
+                        ? null
+                        : () => unawaited(_stepDelay(subtitle: subtitle, delta: -step)),
+                    child: Text('-$stepLabel'),
+                  ),
+                ),
+                FocusRing(
+                  child: OutlinedButton(
+                    key: ValueKey<String>('$prefix-plus'),
+                    onPressed: _delayBusy || value >= limit
+                        ? null
+                        : () => unawaited(_stepDelay(subtitle: subtitle, delta: step)),
+                    child: Text('+$stepLabel'),
+                  ),
+                ),
+                FocusRing(
+                  child: TextButton(
+                    key: ValueKey<String>('$prefix-reset'),
+                    onPressed: _delayBusy
+                        ? null
+                        : () => unawaited(_resetDelay(subtitle: subtitle)),
+                    child: AppText(strings.player_reset),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (listenable != null) {
+      return ValueListenableBuilder<double>(
+        valueListenable: listenable,
+        builder: (_, value, _) => buildRow(value),
+      );
+    }
+    return buildRow(_currentDelay(subtitle: subtitle));
   }
 
   bool _adding = false;
@@ -497,7 +702,15 @@ class _SubtitleOffRow extends StatelessWidget {
         children: <Widget>[
           SizedBox(
             width: 28,
-            child: selected ? Icon(PhosphorIconsRegular.check, color: fg, size: 22) : null,
+            child: selected
+                ? Icon(
+                    PhosphorIconsRegular.check,
+                    color: MediaQuery.highContrastOf(context)
+                        ? fg
+                        : tokens.colors.accentHighlight,
+                    size: 22,
+                  )
+                : null,
           ),
           Expanded(
             child: AppText(
@@ -552,7 +765,15 @@ class _TrackRow extends StatelessWidget {
         children: <Widget>[
           SizedBox(
             width: 28,
-            child: selected ? Icon(PhosphorIconsRegular.check, color: fg, size: 22) : null,
+            child: selected
+                ? Icon(
+                    PhosphorIconsRegular.check,
+                    color: failed || MediaQuery.highContrastOf(context)
+                        ? fg
+                        : tokens.colors.accentHighlight,
+                    size: 22,
+                  )
+                : null,
           ),
           Expanded(
             // Compact rows (the player's menus) keep the detail on the title's

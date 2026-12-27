@@ -33,6 +33,13 @@ class DigiMoviezProvider implements SourceProvider {
       rebase(_siteRoot, Uri.parse(_siteRoot.origin), domain?.call());
   Uri get apiRoot =>
       rebase(_apiRoot, Uri.parse(_apiRoot.origin), domain?.call());
+
+  /// Route check for the DigiMoviez site host (public home page; no user
+  /// credentials sent).
+  List<RouteCheck> routeChecks() => hostChecks(
+    siteRoot.resolve('/'),
+    (r) => r.text.trim().isNotEmpty,
+  );
   @override
   String get id => 'digimoviez';
   @override
@@ -272,6 +279,11 @@ class DigiMoviezProvider implements SourceProvider {
       return false;
     }
   }
+
+  /// Fast synchronous local check for whether a saved auth token or cookie exists.
+  bool get hasSessionSync =>
+      hasSessionTokenSync(sessionFile, 'auth_token') ||
+      hasSessionTokenSync(sessionFile, 'cookie');
 
   Uri get _ajax => siteRoot.replace(path: '/wp-admin/admin-ajax.php');
   String? _qrNonce;

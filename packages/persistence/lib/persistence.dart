@@ -13,7 +13,8 @@
 /// are the only persistence surface).
 library;
 
-export 'src/database/app_database.dart' show openDatabase, recoverByRenaming;
+export 'src/database/app_database.dart'
+    show openDatabase, recoverByRenaming, runIdleMaintenance;
 export 'src/database/memory_database.dart' show openInMemoryDatabase;
 export 'src/database/mirror.dart' show exportMirror, importMirror;
 export 'src/repositories/drift_favourites_repository.dart' show createFavouritesRepository;

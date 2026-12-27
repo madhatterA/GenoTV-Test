@@ -1,4 +1,4 @@
-import 'package:intl/intl.dart';
+import 'package:intl/intl.dart' show NumberFormat;
 
 import '../l10n_gen/app_strings.dart';
 
@@ -33,11 +33,12 @@ class RatingMark extends StatelessWidget {
   final String? tmdb;
   final double scale;
 
-  /// Score text style; null keeps the legacy 24 pt bold white score.
+  /// Score text style; null falls back to the tokenized title style.
   final TextStyle? textStyle;
 
   @override
   Widget build(BuildContext context) {
+    final tokens = RivuletTokens.of(context);
     final isImdb = imdb != null;
     final score = imdb ?? tmdb ?? rottenTomatoes!;
     final percent = int.tryParse(score.replaceAll(RegExp(r'[^0-9]'), ''));
@@ -89,10 +90,11 @@ class RatingMark extends StatelessWidget {
           SizedBox(width: 7 * scale),
           AppText(
             displayScore,
+            opticalCenter: true,
             style:
                 textStyle ??
-                TextStyle(
-                  fontSize: 24 * scale,
+                tokens.typeStyles.title.copyWith(
+                  fontSize: (tokens.typeStyles.title.fontSize ?? 24) * scale,
                   fontWeight: FontWeight.w700,
                   color: RatingBrandPalette.score,
                 ),
@@ -128,9 +130,12 @@ class _PlateLogo extends StatelessWidget {
     ),
     child: AppText(
       text,
+      opticalCenter: true,
+      textDirection: TextDirection.ltr,
       style: TextStyle(
         fontSize: height * .68,
         height: 1,
+        leadingDistribution: TextLeadingDistribution.even,
         fontWeight: FontWeight.w900,
         color: ink,
       ),

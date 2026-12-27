@@ -394,18 +394,18 @@ void main() {
       return cat.ratings(await cat.details(item));
     }
 
-    test('OMDb full: IMDb and RT, no TMDB', () async {
+    test('OMDb full: IMDb, RT, and TMDB are kept together', () async {
       final r = await ratingsWith(omdbFull, vote: 7.01);
-      expect((r.imdb, r.rottenTomatoes, r.tmdb), ('8.8', '87%', null));
+      expect((r.imdb, r.rottenTomatoes, r.tmdb), ('8.8', '87%', '7.0'));
     });
 
-    test('OMDb IMDb only: just IMDb, no TMDB', () async {
+    test('OMDb IMDb only: IMDb and TMDB are kept together', () async {
       final r = await ratingsWith({
         'Response': 'True',
         'imdbRating': '6.2',
         'Ratings': [],
       }, vote: 7.01);
-      expect((r.imdb, r.rottenTomatoes, r.tmdb), ('6.2', null, null));
+      expect((r.imdb, r.rottenTomatoes, r.tmdb), ('6.2', null, '7.0'));
     });
 
     test('OMDb N/A falls back to TMDB vote, one decimal', () async {
@@ -477,4 +477,336 @@ void main() {
     expect(item.title, 'Avatar Aang: The Last Airbender');
     expect(item.year, 2026);
   });
+
+  test(
+    'T03: all 5 image roles enforce img.genotv.net and strip legacy/origin hosts',
+    () {
+      final roles = <(String, String, String)>[
+        (TmdbImageSize.card, '/poster.jpg', 'https://img.genotv.net/t/p/w342/poster.jpg'),
+        (
+          TmdbImageSize.backdrop,
+          'https://image.tmdb.org/t/p/original/backdrop.jpg',
+          'https://img.genotv.net/t/p/w1280/backdrop.jpg',
+        ),
+        (
+          TmdbImageSize.still,
+          'https://img.legacy.example/t/p/w300/still.jpg',
+          'https://img.genotv.net/t/p/w300/still.jpg',
+        ),
+        (
+          TmdbImageSize.profile,
+          'actor.jpg',
+          'https://img.genotv.net/t/p/w185/actor.jpg',
+        ),
+        (
+          TmdbImageSize.logo,
+          'http://image.tmdb.org/t/p/w500/logo.png?v=1',
+          'https://img.genotv.net/t/p/w500/logo.png',
+        ),
+      ];
+      final cat = catalogue();
+      for (final (size, input, expected) in roles) {
+        final uri = cat.imageUrl(input, size);
+        expect(uri.toString(), expected);
+        expect(uri!.scheme, 'https');
+        expect(uri.host, 'img.genotv.net');
+      }
+      expect(cat.imageUrl('', TmdbImageSize.card), isNull);
+      expect(cat.imageUrl(null, TmdbImageSize.card), isNull);
+    },
+  );
+
+  test(
+    'S44: GenoMeta uses 1-call /api/title/{kind}/{id} with inline ratings/Persian plot and falls back on 404 or direct TMDB',
+    () async {
+      final hitPaths = <String>[];
+      var serveAggregate = true;
+      var omdbHits = 0;
+      final srv = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => srv.close(force: true));
+      srv.listen((req) async {
+        hitPaths.add(req.uri.path);
+        req.response.headers.contentType = ContentType.json;
+        if (req.uri.path == '/api/title/movie/603') {
+          if (!serveAggregate) {
+            req.response.statusCode = 404;
+            await req.response.close();
+            return;
+          }
+          req.response.write(
+            jsonEncode({
+              'tmdb_id': 603,
+              'kind': 'movie',
+              'imdb_id': 'tt0133093',
+              'title': 'The Matrix',
+              'release_year': 1999,
+              'runtime_minutes': 136,
+              'poster_path': '/poster.jpg',
+              'backdrop_path': '/backdrop.jpg',
+              'logo_path': '/logo.png',
+              'overview': 'English synopsis.',
+              'overview_fa': 'خلاصه فارسی ماتریکس.',
+              'original_language': 'en',
+              'genres': [
+                {'id': 28, 'name': 'Action'},
+              ],
+              'tags': ['Biography', 'Cyberpunk'],
+              'content_class': 'feature_film',
+              'collection_id': 2344,
+              'collection_name': 'The Matrix Collection',
+              'ratings': {'imdb_rating': 8.7, 'rt': 83},
+              'cast': [
+                {
+                  'tmdb_person_id': 6384,
+                  'person_id': 'nm0000206',
+                  'name': 'Keanu Reeves',
+                  'character': 'Neo',
+                  'profile_path': '/keanu.jpg',
+                },
+              ],
+            }),
+          );
+          await req.response.close();
+          return;
+        }
+        if (req.uri.path == '$cataloguePath/movie/603' ||
+            req.uri.path == '/movie/603') {
+          req.response.write(_fixture('movie_27205'));
+          await req.response.close();
+          return;
+        }
+        if (req.uri.path == '/api/collection/2344') {
+          req.response.write(
+            jsonEncode({
+              'id': 2344,
+              'name': 'The Matrix Collection',
+              'items': [
+                {
+                  'tmdb_id': 603,
+                  'media_type': 'movie',
+                  'title': 'The Matrix',
+                  'release_year': 1999,
+                  'poster_path': '/m1.jpg',
+                  'backdrop_path': '/b1.jpg',
+                },
+                {
+                  'tmdb_id': 604,
+                  'media_type': 'movie',
+                  'title': 'The Matrix Reloaded',
+                  'release_year': 2003,
+                  'poster_path': '/m2.jpg',
+                },
+              ],
+            }),
+          );
+          await req.response.close();
+          return;
+        }
+        if (req.uri.path == '/omdb/') {
+          omdbHits++;
+          req.response.write(
+            jsonEncode({'Response': 'True', 'imdbRating': '8.8', 'Ratings': []}),
+          );
+          await req.response.close();
+          return;
+        }
+        req.response.statusCode = 404;
+        await req.response.close();
+      });
+
+      final genoCat = TmdbCatalogue(
+        client: TmdbClient(
+          http: ProviderHttp(),
+          baseUrl: Uri.parse('http://127.0.0.1:${srv.port}$cataloguePath'),
+          locale: () => 'fa-IR',
+        ),
+        omdb: OmdbRatings(
+          http: ProviderHttp(),
+          logger: MemoryLogger(),
+          baseUrl: Uri.parse('http://127.0.0.1:${srv.port}/omdb/'),
+        ),
+      );
+      addTearDown(genoCat.client.close);
+
+      const item = MediaItem(
+        id: 'tmdb:movie:603',
+        title: 'The Matrix',
+        kind: MediaKind.movie,
+      );
+      final agg = await genoCat.details(item);
+      expect(hitPaths, ['/api/title/movie/603']);
+      expect(agg.item.imdbId, 'tt0133093');
+      expect(agg.overviewFa, 'خلاصه فارسی ماتریکس.');
+      expect(agg.tags, ['Biography', 'Cyberpunk']);
+      expect(agg.collectionId, 2344);
+      expect(agg.collectionName, 'The Matrix Collection');
+      expect(agg.logo.toString(), 'https://img.genotv.net/t/p/w500/logo.png');
+      final ratings = await genoCat.ratings(agg);
+      expect(ratings.imdb, '8.7');
+      expect(ratings.rottenTomatoes, '83%');
+      expect(omdbHits, 0, reason: 'Inline ratings avoid extra OMDb round trip');
+
+      // S11 collection fetch & backdrop hydration
+      final col = await genoCat.collection(2344);
+      expect(col, isNotNull);
+      expect(col!.name, 'The Matrix Collection');
+      expect(col.items.map((i) => i.id), ['tmdb:movie:603', 'tmdb:movie:604']);
+      expect(
+        genoCat.backdrops['tmdb:movie:603'].toString(),
+        'https://img.genotv.net/t/p/w1280/b1.jpg',
+      );
+      expect(await genoCat.collection(999999), isNull);
+
+      // 404 on /api/title/{kind}/{id} automatically falls back to legacy /movie/{id}.
+      hitPaths.clear();
+      serveAggregate = false;
+      final fallbackCat = TmdbCatalogue(
+        client: TmdbClient(
+          http: ProviderHttp(),
+          baseUrl: Uri.parse('http://127.0.0.1:${srv.port}$cataloguePath'),
+        ),
+      );
+      addTearDown(fallbackCat.client.close);
+      final legacy = await fallbackCat.details(item);
+      expect(hitPaths, ['/api/title/movie/603', '$cataloguePath/movie/603']);
+      expect(legacy.item.imdbId, 'tt1375666');
+
+      // Non-GenoMeta (direct TMDB) skips /api/title altogether.
+      hitPaths.clear();
+      final directCat = TmdbCatalogue(
+        client: TmdbClient(
+          http: ProviderHttp(),
+          baseUrl: Uri.parse('http://127.0.0.1:${srv.port}'),
+        ),
+      );
+      addTearDown(directCat.client.close);
+      await directCat.details(item);
+      expect(hitPaths, ['/movie/603']);
+    },
+  );
+
+  test(
+    'partial inline ratings keep TMDB and still enrich missing RT or IMDb from OMDb',
+    () async {
+      var omdbHits = 0;
+      Map<String, dynamic> aggregatePayload = {};
+      Map<String, dynamic> omdbPayload = {};
+      final srv = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => srv.close(force: true));
+      srv.listen((req) async {
+        req.response.headers.contentType = ContentType.json;
+        if (req.uri.path.startsWith('/api/title/movie/')) {
+          req.response.write(jsonEncode(aggregatePayload));
+          await req.response.close();
+          return;
+        }
+        if (req.uri.path == '/omdb/') {
+          omdbHits++;
+          req.response.write(jsonEncode(omdbPayload));
+          await req.response.close();
+          return;
+        }
+        req.response.statusCode = 404;
+        await req.response.close();
+      });
+
+      final cat = TmdbCatalogue(
+        client: TmdbClient(
+          http: ProviderHttp(),
+          baseUrl: Uri.parse('http://127.0.0.1:${srv.port}$cataloguePath'),
+        ),
+        omdb: OmdbRatings(
+          http: ProviderHttp(),
+          logger: MemoryLogger(),
+          baseUrl: Uri.parse('http://127.0.0.1:${srv.port}/omdb/'),
+        ),
+      );
+      addTearDown(cat.client.close);
+
+      // Case 1: Inline IMDb + TMDB, missing RT -> enriches RT from OMDb.
+      aggregatePayload = {
+        'tmdb_id': 1368337,
+        'kind': 'movie',
+        'imdb_id': 'tt33764258',
+        'title': 'The Odyssey',
+        'ratings': {'imdb_rating': 8.3, 'tmdb_rating': 8.04},
+      };
+      omdbPayload = {
+        'Response': 'True',
+        'imdbRating': '8.3',
+        'Ratings': [
+          {'Source': 'Rotten Tomatoes', 'Value': '91%'},
+        ],
+      };
+      final partial = await cat.details(
+        const MediaItem(
+          id: 'tmdb:movie:1368337',
+          title: 'The Odyssey',
+          kind: MediaKind.movie,
+        ),
+      );
+      expect(partial.ratings.imdb, '8.3');
+      expect(partial.ratings.tmdb, '8.0');
+      expect(partial.ratings.rottenTomatoes, isNull);
+      final enriched = await cat.ratings(partial);
+      expect(omdbHits, 1);
+      expect(
+        (enriched.imdb, enriched.rottenTomatoes, enriched.tmdb),
+        ('8.3', '91%', '8.0'),
+      );
+
+      // Case 2: Only TMDB rating in /api/title/* -> enriches IMDb + RT, keeps TMDB.
+      omdbHits = 0;
+      aggregatePayload = {
+        'tmdb_id': 1368338,
+        'kind': 'movie',
+        'imdb_id': 'tt9999999',
+        'title': 'TMDB Only Film',
+        'ratings': {'tmdb_rating': 7.5},
+      };
+      omdbPayload = {
+        'Response': 'True',
+        'imdbRating': '7.9',
+        'Ratings': [
+          {'Source': 'Rotten Tomatoes', 'Value': '84%'},
+        ],
+      };
+      final tmdbOnly = await cat.details(
+        const MediaItem(
+          id: 'tmdb:movie:1368338',
+          title: 'TMDB Only Film',
+          kind: MediaKind.movie,
+        ),
+      );
+      final merged = await cat.ratings(tmdbOnly);
+      expect(omdbHits, 1);
+      expect(
+        (merged.imdb, merged.rottenTomatoes, merged.tmdb),
+        ('7.9', '84%', '7.5'),
+      );
+
+      // Case 3: Inline IMDb + RT + TMDB all present -> 0 OMDb calls.
+      omdbHits = 0;
+      aggregatePayload = {
+        'tmdb_id': 550,
+        'kind': 'movie',
+        'imdb_id': 'tt0137523',
+        'title': 'Fight Club',
+        'ratings': {'imdb_rating': 8.8, 'rt_score': 81, 'tmdb_rating': 8.4},
+      };
+      final full = await cat.details(
+        const MediaItem(
+          id: 'tmdb:movie:550',
+          title: 'Fight Club',
+          kind: MediaKind.movie,
+        ),
+      );
+      final fullRatings = await cat.ratings(full);
+      expect(omdbHits, 0);
+      expect(
+        (fullRatings.imdb, fullRatings.rottenTomatoes, fullRatings.tmdb),
+        ('8.8', '81%', '8.4'),
+      );
+    },
+  );
 }

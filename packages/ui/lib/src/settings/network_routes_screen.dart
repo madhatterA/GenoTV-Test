@@ -83,7 +83,8 @@ class _NetworkRoutesScreenState extends State<NetworkRoutesScreen> {
 
   String _route(String label, AppStrings s) => switch (label) {
     'direct' => s.routes_direct,
-    'proxy' || 'directProxy' => s.routes_proxy,
+    'proxy' => s.routes_proxy,
+    'directProxy' => s.routes_directProxy,
     _ => label,
   };
 

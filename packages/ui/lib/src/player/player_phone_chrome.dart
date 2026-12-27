@@ -22,16 +22,18 @@ class PlayerPhonePrimaryTransport extends StatelessWidget {
   final PlaybackState state;
 
   @override
-  Widget build(BuildContext context) => PlayerPrimaryTransport(
-    controller: controller,
-    state: state,
-    // Tier M skip buttons, tier XL play/pause (Part 07 p02).
-    diameter: RivuletControlSize.m.height(FormFactor.phone),
-    playDiameter: RivuletControlSize.xl.height(FormFactor.phone),
-    glyph: RivuletControlSize.m.glyph(FormFactor.phone),
-    playGlyph: RivuletControlSize.xl.glyph(FormFactor.phone),
-    gap: 40,
-    autofocus: true,
+  Widget build(BuildContext context) => RepaintBoundary(
+    child: PlayerPrimaryTransport(
+      controller: controller,
+      state: state,
+      // Tier M skip buttons, tier XL play/pause (Part 07 p02).
+      diameter: RivuletControlSize.m.height(FormFactor.phone),
+      playDiameter: RivuletControlSize.xl.height(FormFactor.phone),
+      glyph: RivuletControlSize.m.glyph(FormFactor.phone),
+      playGlyph: RivuletControlSize.xl.glyph(FormFactor.phone),
+      gap: 40,
+      autofocus: true,
+    ),
   );
 }
 

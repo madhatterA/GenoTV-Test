@@ -13,6 +13,7 @@ final class AudioOutputServiceImpl implements AudioOutputService {
     this.outputDeviceId,
     this.passthroughDevice,
     this.exclusiveAudio,
+    this.probeTimeout = const Duration(seconds: 2),
   }) {
     _eventsSubscription = channel.events.listen(_handleEvent);
   }
@@ -26,9 +27,15 @@ final class AudioOutputServiceImpl implements AudioOutputService {
   /// Windows only: whether `audio.exclusiveMode` is on. Decides which PCM
   /// channel maximum the platform reports (exclusive probe vs mixer layout).
   final bool Function()? exclusiveAudio;
+
+  /// Maximum time to wait for a single sink passthrough probe before falling
+  /// back to PCM with an explicit [AudioNegotiation.fallbackReason].
+  final Duration probeTimeout;
   late final StreamSubscription<Object?> _eventsSubscription;
   String? _diagnostic;
   final List<String> _negotiationLog = [];
+  final Map<String, List<AudioDevice>> _deviceCache = {};
+  final Map<String, AudioNegotiation> _negotiationCache = {};
   int _routeGeneration = 0;
   bool _disposed = false;
 
@@ -66,22 +73,33 @@ final class AudioOutputServiceImpl implements AudioOutputService {
   @override
   Future<List<AudioDevice>> devices({String? passthroughDeviceId}) async {
     if (_disposed) return const [];
+    final exclusive = exclusiveAudio;
+    final exclusiveValue = exclusive?.call();
+    final deviceKey = outputDeviceId?.call() ?? 'auto';
+    final passthroughKey =
+        passthroughDeviceId ?? passthroughDevice?.call() ?? 'auto';
+    if (passthroughDeviceId != null) {
+      _negotiationCache.clear();
+    }
+    final cacheKey =
+        '$_routeGeneration|$exclusiveValue|$deviceKey|$passthroughKey';
+    final cached = _deviceCache[cacheKey];
+    if (cached != null) return cached;
+    final generation = _routeGeneration;
     try {
-      final exclusive = exclusiveAudio;
       final raw = asMap(
-        await channel.invoke(
-          PlatformMethods.audioDevices,
-          exclusive == null
-              ? null
-              : {
-                  'exclusive': exclusive(),
-                  'deviceId': outputDeviceId?.call() ?? 'auto',
-                  'passthroughDeviceId':
-                      passthroughDeviceId ??
-                      passthroughDevice?.call() ??
-                      'auto',
-                },
-        ),
+        await channel
+            .invoke(
+              PlatformMethods.audioDevices,
+              exclusive == null
+                  ? null
+                  : {
+                      'exclusive': exclusiveValue,
+                      'deviceId': deviceKey,
+                      'passthroughDeviceId': passthroughKey,
+                    },
+            )
+            .timeout(probeTimeout),
       );
       _usesAudioTrack = raw['os'] == 'android';
       _probesSink = _usesAudioTrack || raw['os'] == 'windows';
@@ -95,6 +113,9 @@ final class AudioOutputServiceImpl implements AudioOutputService {
       _diagnostic = result.isEmpty && raw['supported'] == false
           ? stringValue(raw['reason']) ?? 'platform.unsupported: audio devices'
           : stringValue(raw['diagnostic']);
+      if (generation == _routeGeneration && result.isNotEmpty) {
+        _deviceCache[cacheKey] = result;
+      }
       return result;
     } catch (error) {
       _diagnostic = 'platform.unsupported: audio device enumeration';
@@ -136,17 +157,24 @@ final class AudioOutputServiceImpl implements AudioOutputService {
         deviceId: 'unknown',
       );
     }
+    final resolvedDeviceId = deviceId ?? outputDeviceId?.call() ?? 'auto';
+    final cacheKey =
+        '$_routeGeneration|$resolvedDeviceId|${spec.codec}|${spec.channels}|${spec.sampleRate}|${spec.bitDepth}|${spec.requestedPassthrough}';
+    final cached = _negotiationCache[cacheKey];
+    if (cached != null) return cached;
     final generation = _routeGeneration;
     try {
       final raw = asMap(
-        await channel.invoke(PlatformMethods.audioNegotiate, {
-          'deviceId': deviceId ?? outputDeviceId?.call() ?? 'auto',
-          'codec': spec.codec,
-          'channels': spec.channels,
-          'sampleRate': spec.sampleRate,
-          'bitDepth': spec.bitDepth,
-          'requestedPassthrough': spec.requestedPassthrough,
-        }),
+        await channel
+            .invoke(PlatformMethods.audioNegotiate, {
+              'deviceId': resolvedDeviceId,
+              'codec': spec.codec,
+              'channels': spec.channels,
+              'sampleRate': spec.sampleRate,
+              'bitDepth': spec.bitDepth,
+              'requestedPassthrough': spec.requestedPassthrough,
+            })
+            .timeout(probeTimeout),
       );
       final passthrough =
           boolValue(raw['passthrough']) && spec.requestedPassthrough;
@@ -159,11 +187,24 @@ final class AudioOutputServiceImpl implements AudioOutputService {
       final staleReason = generation == _routeGeneration
           ? reason
           : 'audio route changed during negotiation';
-      return AudioNegotiation(
+      final result = AudioNegotiation(
         passthrough: passthrough,
         requestedPassthrough: spec.requestedPassthrough,
         fallbackReason: staleReason,
         deviceId: stringValue(raw['deviceId']) ?? 'unknown',
+      );
+      if (generation == _routeGeneration) {
+        _negotiationCache[cacheKey] = result;
+      }
+      return result;
+    } on TimeoutException {
+      return AudioNegotiation(
+        passthrough: false,
+        requestedPassthrough: spec.requestedPassthrough,
+        fallbackReason: spec.requestedPassthrough
+            ? 'audio sink probe timed out for ${spec.codec}; falling back to PCM'
+            : null,
+        deviceId: resolvedDeviceId,
       );
     } catch (error) {
       return AudioNegotiation(
@@ -188,6 +229,8 @@ final class AudioOutputServiceImpl implements AudioOutputService {
         name == 'audio.route.changed' ||
         name == 'routeChanged') {
       _routeGeneration++;
+      _deviceCache.clear();
+      _negotiationCache.clear();
       _maxOutputChannels = intValue(map['maxOutputChannels']);
       onRouteChanged?.call();
     }

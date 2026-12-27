@@ -69,6 +69,17 @@ void main() {
       await tester.tapAt(const Offset(195, 40));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey<String>('sheet-body')), findsNothing);
+
+      // Reopen and tap late in entrance (past 85% of 260 ms, still forward):
+      // must NOT dismiss the sheet after a slow first frame.
+      await tester.tapAt(playCenter);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 230));
+      await tester.tapAt(playCenter);
+      await tester.pump();
+      await tester.pumpAndSettle();
+      expect(playTaps, 2);
+      expect(find.byKey(const ValueKey<String>('sheet-body')), findsOneWidget);
     },
   );
 }

@@ -308,6 +308,7 @@ class PlayerBoxOptions extends StatefulWidget {
     this.onAddSubtitleFiles,
     this.onSearchSubtitles,
     this.onFetchSubtitle,
+    this.onOpenStats,
     super.key,
   });
   final Future<List<({String name, Uri uri})>> Function()? onAddSubtitleFiles;
@@ -324,6 +325,7 @@ class PlayerBoxOptions extends StatefulWidget {
   final MediaInfo mediaInfo;
   final ValueListenable<String?>? audioOutput;
   final List<SubtitleSource> subtitleSources;
+  final VoidCallback? onOpenStats;
   @override
   State<PlayerBoxOptions> createState() => _PlayerBoxOptionsState();
 }
@@ -775,6 +777,7 @@ class _PlayerBoxOptionsState extends State<PlayerBoxOptions> {
                 info: widget.mediaInfo,
                 tracks: widget.state.tracks,
                 audioOutput: widget.audioOutput,
+                onOpenStats: widget.onOpenStats,
               ),
             },
           ),

@@ -81,6 +81,42 @@ class TorrentSparseSource implements SparseSource, TransportStatsProvider {
     }
     _alertSubscription = torrent.session.alerts.listen(onAlert);
   }
+
+  /// Schedules immediate top-priority deadlines (`priority 7`, `0, 50, 100 ms`)
+  /// on the selected media file's leading container pieces (`0..2`) and lower-
+  /// priority deferred deadlines (`priority 6`, `>= 1500 ms`) on speculative
+  /// trailing metadata/cue pieces (`last ~1–2 MiB`) as soon as metadata is
+  /// available, so piece 0 never starves behind tail pieces on disk torrents.
+  void prioritizeContainerHeaders({
+    bool includeTail = true,
+    int headBytes = containerHeaderBytes,
+    int tailBytes = containerTailBytes,
+  }) {
+    final native = _nativeTorrent;
+    if (native == null ||
+        _disposed ||
+        _router.state == SourceState.failed ||
+        !native.metadataReady) {
+      return;
+    }
+    final ops = PieceScheduler.planContainerHeaders(
+      mapper: mapper,
+      available: available,
+      headBytes: headBytes,
+      tailBytes: tailBytes,
+      includeTail: includeTail && !inRam,
+    );
+    try {
+      for (final op in ops) {
+        if (_evictedPieces.contains(op.piece)) continue;
+        native.setPiecePriority(op.piece, op.priority);
+        final ms = op.deadlineMs;
+        if (ms != null) native.setPieceDeadline(op.piece, ms);
+      }
+    } on LtNativeException catch (error) {
+      _fail(error);
+    }
+  }
   final File file;
   final PieceMapper mapper;
   final int fileIndex;
@@ -275,6 +311,10 @@ class TorrentSparseSource implements SparseSource, TransportStatsProvider {
     );
     native.initializeDownload(fileIndex, mapper.firstPiece, boundary);
     _dormantStart = boundary;
+    prioritizeContainerHeaders(
+      includeTail: _pinnedTailFirstPiece != null,
+      tailBytes: tailPinBytes > 0 ? tailPinBytes : containerTailBytes,
+    );
     await _governor!.seekTo(0);
   }
 
@@ -526,16 +566,29 @@ class TorrentSparseSource implements SparseSource, TransportStatsProvider {
                     _aheadBytes ?? torrentRequestWindowBytes,
                     _windowPieces * mapper.pieceLength,
                   ),
+            prioritizeContainerTail:
+                offset == 0 && !critical && !inRam && _pinnedTailFirstPiece != null,
           )
           .apply(
             clear: native.clearPieceDeadlines,
-            prioritize: (piece, priority) => native.setPiecePriority(
-              piece,
-              _evictedPieces.contains(piece) ||
-                      (piece >= _dormantStart && priority < 7)
-                  ? 0
-                  : priority,
-            ),
+            prioritize: (piece, priority) {
+              final isSpeculativeTail =
+                  !critical &&
+                  !inRam &&
+                  (_aheadBytes == null || _aheadBytes! > 0) &&
+                  _pinnedTailFirstPiece != null &&
+                  piece >= _pinnedTailFirstPiece! &&
+                  priority >= 6;
+              return native.setPiecePriority(
+                piece,
+                _evictedPieces.contains(piece) ||
+                        (piece >= _dormantStart &&
+                            priority < 7 &&
+                            !isSpeculativeTail)
+                    ? 0
+                    : priority,
+              );
+            },
             deadline: native.setPieceDeadline,
             demandedPieces: _demandedPieces.where(
               (p) => !native.pieceAvailable(p),
@@ -718,6 +771,9 @@ class TorrentSparseSource implements SparseSource, TransportStatsProvider {
       ),
     );
     _changes.add(null);
+    if (kind == TorrentAlertKind.metadataReceived) {
+      prioritizeContainerHeaders(includeTail: !inRam);
+    }
     if (kind == TorrentAlertKind.pieceFinished) {
       if (!inRam) _ensureSparse();
       // The window's last piece slides it on at once; poke() may skip it (200 ms throttle).

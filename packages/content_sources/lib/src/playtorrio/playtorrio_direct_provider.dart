@@ -274,7 +274,16 @@ class PlaytorrioDirectProvider implements SourceProvider {
       MediaPage(items: [], total: 0, hasMore: false);
 
   @override
-  Future<List<SourceSpec>> resolve(MediaItem item) async {
+  Future<List<SourceSpec>> resolve(MediaItem item) => resolveIncremental(item);
+
+  /// Resolves [item] and optionally emits incremental batches to [onPartial]
+  /// as fast scrapers complete. Supports cooperative cancellation via [cancel].
+  Future<List<SourceSpec>> resolveIncremental(
+    MediaItem item, {
+    void Function(List<SourceSpec> partial)? onPartial,
+    RequestCancelToken? cancel,
+  }) async {
+    final clock = Stopwatch()..start();
     final isEpisode = item.kind == MediaKind.episode;
     if (isEpisode &&
         (item.seasonNumber == null || item.episodeNumber == null)) {
@@ -282,44 +291,63 @@ class PlaytorrioDirectProvider implements SourceProvider {
     }
     _progress.value = 0;
     final cancelled = _cancelled = Completer<void>();
-    // Every scraper builds its http.Client inside the scrape, so this one
-    // zone gives all of them the direct-first / backup-proxy routing.
-    final scrape = http.runWithClient(
-      () => ScraperManager.instance
-          .scrapeAll(
-            type: isEpisode ? 'series' : 'movie',
-            title: item.title,
-            year: item.year,
-            season: item.seasonNumber,
-            episode: item.episodeNumber,
-            imdbId: item.imdbId,
-            onProgress: (done, total) => _progress.value = done / total,
-            scraperTimeout: scraperTimeout,
-          )
-          .map((source) {
-            if (_spec(source) case final spec? when _arrivals.hasListener) {
-              _arrivals.add(spec);
-            }
-            return source;
-          })
-          .toList(),
-      RoutedHttpClient.new,
-    );
-    final sources = await Future.any(<Future<List<StreamSource>?>>[
-      scrape,
-      cancelled.future.then((_) => null),
-    ]);
-    if (sources == null) {
-      logger.info('Resolve $id ${item.id}: cancelled');
-      throw const ContentSourceFailure.unavailable('cancelled');
+    final unlink = cancel?.onCancel(this.cancel);
+    try {
+      // Every scraper builds its http.Client inside the scrape, so this one
+      // zone gives all of them the direct-first / backup-proxy routing.
+      final scrape = http.runWithClient(
+        () => ScraperManager.instance
+            .scrapeAll(
+              type: isEpisode ? 'series' : 'movie',
+              title: item.title,
+              year: item.year,
+              season: item.seasonNumber,
+              episode: item.episodeNumber,
+              imdbId: item.imdbId,
+              onProgress: (done, total) => _progress.value = done / total,
+              scraperTimeout: scraperTimeout,
+            )
+            .map((source) {
+              if (_spec(source) case final spec?) {
+                if (_arrivals.hasListener) _arrivals.add(spec);
+                onPartial?.call(<SourceSpec>[spec]);
+              }
+              return source;
+            })
+            .toList(),
+        RoutedHttpClient.new,
+      );
+      final sources = await Future.any(<Future<List<StreamSource>?>>[
+        scrape,
+        cancelled.future.then((_) => null),
+      ]);
+      if (sources == null) {
+        logger.info(
+          'Resolve $id ${item.id}: cancelled in ${clock.elapsedMilliseconds} ms',
+        );
+        throw const ContentSourceFailure.unavailable('cancelled');
+      }
+      final specs = orderStreams(sources.map(_spec).whereType<SourceSpec>());
+      if (specs.isEmpty) {
+        logger.warn(
+          'Resolve $id ${item.id}: provider.not_found in ${clock.elapsedMilliseconds} ms',
+        );
+        throw const ContentSourceFailure.notFound();
+      }
+      logger.info(
+        'Resolved $id ${item.id}: ${specs.length} streams in ${clock.elapsedMilliseconds} ms',
+        data: <String, Object?>{
+          'provider': id,
+          'mediaId': item.id,
+          'streams': specs.length,
+          'durationMs': clock.elapsedMilliseconds,
+          'outcome': 'ok',
+        },
+      );
+      return specs;
+    } finally {
+      unlink?.call();
     }
-    final specs = orderStreams(sources.map(_spec).whereType<SourceSpec>());
-    if (specs.isEmpty) {
-      logger.warn('Resolve $id ${item.id}: provider.not_found');
-      throw const ContentSourceFailure.notFound();
-    }
-    logger.info('Resolved $id ${item.id}: ${specs.length} streams');
-    return specs;
   }
 
   SourceSpec? _spec(StreamSource source) {

@@ -1,6 +1,84 @@
 /// How to obtain a [MediaItem]'s bytes.
 enum SourceKind { httpUrl, torrentMagnet, torrentFile, localFile, hlsUrl }
 
+/// A selectable mirror/edge server for a single resolved [SourceSpec].
+class ServerVariant {
+  const ServerVariant({
+    required this.id,
+    required this.label,
+    required this.uri,
+    this.role,
+  });
+
+  /// Stable server identifier (e.g. `'de'`, `'nl'`, `'us'`).
+  final String id;
+
+  /// Human-readable server name (e.g. `'Germany Server'`).
+  final String label;
+
+  /// URL to resolve or play for this server.
+  final Uri uri;
+
+  /// Optional role tag (e.g. `'Primary'`, `'Relay'`).
+  final String? role;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is ServerVariant &&
+          other.id == id &&
+          other.label == label &&
+          other.uri == uri &&
+          other.role == role);
+
+  @override
+  int get hashCode => Object.hash(id, label, uri, role);
+}
+
+/// A direct subtitle track bundled by a provider for a specific [SourceSpec].
+class ProviderSubtitleSpec {
+  const ProviderSubtitleSpec({
+    required this.id,
+    required this.language,
+    required this.label,
+    required this.uri,
+    this.providerId,
+    this.aiGenerated = false,
+  });
+
+  final String id;
+
+  /// Normalized language code (e.g. `'fa'`, `'en'`).
+  final String language;
+
+  /// Display label shown in the player subtitle menu (e.g. `'Persian'`).
+  final String label;
+
+  /// Direct subtitle download URI (may require the owning provider's session).
+  final Uri uri;
+
+  /// Owning provider ID used to enforce login-gated fetching.
+  final String? providerId;
+
+  /// True when the provider marks this track as AI/machine-translated.
+  final bool aiGenerated;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is ProviderSubtitleSpec &&
+          other.id == id &&
+          other.language == language &&
+          other.label == label &&
+          other.uri == uri &&
+          other.providerId == providerId &&
+          other.aiGenerated == aiGenerated);
+
+  @override
+  int get hashCode =>
+      Object.hash(id, language, label, uri, providerId, aiGenerated);
+}
+
 /// How to obtain the bytes. See `planning/CONTRACTS.md` §1.
 class SourceSpec {
   SourceSpec({
@@ -15,7 +93,13 @@ class SourceSpec {
     this.episodeNumber,
     this.episodeTitle,
     this.cacheKey,
-  }) : headers = Map<String, String>.unmodifiable(headers);
+    List<ServerVariant> serverVariants = const <ServerVariant>[],
+    List<ProviderSubtitleSpec> providerSubtitles =
+        const <ProviderSubtitleSpec>[],
+  }) : headers = Map<String, String>.unmodifiable(headers),
+       serverVariants = List<ServerVariant>.unmodifiable(serverVariants),
+       providerSubtitles =
+           List<ProviderSubtitleSpec>.unmodifiable(providerSubtitles);
 
   final SourceKind kind;
   final Uri uri;
@@ -49,6 +133,12 @@ class SourceSpec {
   /// [deriveSourceKey] uses it instead of the URL.
   final String? cacheKey;
 
+  /// Optional selectable mirror servers for this file (e.g. Germany / Netherlands / US).
+  final List<ServerVariant> serverVariants;
+
+  /// Optional direct subtitle tracks provided alongside this media item.
+  final List<ProviderSubtitleSpec> providerSubtitles;
+
   /// This spec with [cacheKey] set.
   SourceSpec withCacheKey(String key) => SourceSpec(
     kind: kind,
@@ -62,6 +152,31 @@ class SourceSpec {
     episodeNumber: episodeNumber,
     episodeTitle: episodeTitle,
     cacheKey: key,
+    serverVariants: serverVariants,
+    providerSubtitles: providerSubtitles,
+  );
+
+  /// Returns a copy targeting [nextUri] while preserving metadata and subtitles.
+  SourceSpec withUri(
+    Uri nextUri, {
+    Map<String, String>? headers,
+    String? cacheKey,
+    List<ServerVariant>? serverVariants,
+    List<ProviderSubtitleSpec>? providerSubtitles,
+  }) => SourceSpec(
+    kind: kind,
+    uri: nextUri,
+    headers: headers ?? this.headers,
+    fileHint: fileHint,
+    expectedBytes: expectedBytes,
+    label: label,
+    quality: quality,
+    seasonNumber: seasonNumber,
+    episodeNumber: episodeNumber,
+    episodeTitle: episodeTitle,
+    cacheKey: cacheKey ?? this.cacheKey,
+    serverVariants: serverVariants ?? this.serverVariants,
+    providerSubtitles: providerSubtitles ?? this.providerSubtitles,
   );
 
   @override
@@ -78,7 +193,9 @@ class SourceSpec {
           other.episodeNumber == episodeNumber &&
           other.episodeTitle == episodeTitle &&
           other.cacheKey == cacheKey &&
-          _mapEquals(other.headers, headers));
+          _mapEquals(other.headers, headers) &&
+          _listEquals(other.serverVariants, serverVariants) &&
+          _listEquals(other.providerSubtitles, providerSubtitles));
 
   @override
   int get hashCode => Object.hash(
@@ -93,10 +210,21 @@ class SourceSpec {
     episodeTitle,
     cacheKey,
     _mapHash(headers),
+    Object.hashAll(serverVariants),
+    Object.hashAll(providerSubtitles),
   );
 
   @override
   String toString() => 'SourceSpec($kind, $uri)';
+}
+
+bool _listEquals<T>(List<T> a, List<T> b) {
+  if (identical(a, b)) return true;
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
 }
 
 bool _mapEquals(Map<String, String> a, Map<String, String> b) {

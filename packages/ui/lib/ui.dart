@@ -63,6 +63,7 @@ export 'src/components/orb_loader.dart';
 export 'src/browse/hero_backdrop.dart';
 export 'src/browse/home_screen.dart';
 export 'src/browse/home_view_model.dart';
+export 'src/browse/lookahead_precacher.dart';
 export 'src/browse/media_row.dart';
 export 'src/browse/media_shelf.dart';
 export 'src/browse/poster_card.dart';
@@ -72,6 +73,7 @@ export 'src/browse/media_context_menu.dart';
 export 'src/browse/progress_format.dart';
 export 'src/browse/browse_scope.dart';
 export 'src/browse/filter_bar.dart';
+export 'src/browse/filter_panel.dart';
 export 'src/browse/title_query.dart';
 export 'src/browse/paged_title_grid.dart';
 export 'src/browse/genres_page.dart';
@@ -102,6 +104,7 @@ export 'src/player/player_view_model.dart';
 export 'src/play_flow/play_flow_models.dart';
 export 'src/play_flow/play_scope.dart';
 export 'src/play_flow/play_source_screen.dart';
+export 'src/play_flow/server_chooser_screen.dart';
 export 'src/player/captions/caption_layer.dart';
 export 'src/player/captions/caption_layout.dart';
 export 'src/player/captions/caption_style.dart';
@@ -120,6 +123,7 @@ export 'src/player/player_box_options.dart'
     show UiSubtitleResult, UiSubtitleSearch, subtitleFailureMessage;
 export 'src/player/info_insights_panels.dart';
 export 'src/player/up_next_panel.dart';
+export 'src/player/up_next_corner_card.dart';
 export 'src/player/source_picker_panel.dart';
 export 'src/player/seek_controller.dart';
 export 'src/player/shuttle_controller.dart';
@@ -132,6 +136,13 @@ export 'src/player/subtitle_replay_controller.dart';
 export 'src/player/post_video_overlay.dart';
 export 'src/player/player_gesture_surface.dart';
 export 'src/settings/settings_screen.dart';
+export 'src/settings/subtitle_style_preview.dart';
+export 'src/settings/settings_controls.dart'
+    show
+        ParentalControlsSection,
+        showParentalPinDialog,
+        hashParentalPin,
+        verifyParentalPin;
 export 'src/settings/diagnostics_screen.dart';
 export 'src/settings/providers_screen.dart';
 export 'src/states/connection_outage.dart';
@@ -143,3 +154,5 @@ export 'src/states/error_view.dart';
 export 'src/states/failure_messages.dart';
 export 'src/settings/title_api_screen.dart';
 export 'src/settings/network_routes_screen.dart';
+export 'src/update/update_dialogs.dart';
+export 'src/update/update_download_overlay.dart';

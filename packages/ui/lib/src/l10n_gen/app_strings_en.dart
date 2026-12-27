@@ -317,7 +317,7 @@ class AppStringsEn extends AppStrings {
   String get sort_popularity => 'Popularity';
 
   @override
-  String get sort_rating => 'TMDB rating';
+  String get sort_rating => 'IMDb score';
 
   @override
   String get sort_releaseDate => 'Release date';
@@ -521,6 +521,11 @@ class AppStringsEn extends AppStrings {
   @override
   String detail_resumeAt(String time) {
     return 'Resume $time';
+  }
+
+  @override
+  String episode_seasonEpisodeTag(String season, String episode) {
+    return 'S$season • E$episode';
   }
 
   @override
@@ -979,6 +984,24 @@ class AppStringsEn extends AppStrings {
 
   @override
   String get settings_streaming_tls_label => 'TLS options';
+
+  @override
+  String get settings_downloads_retention_label => 'Download retention';
+
+  @override
+  String get settings_downloads_retention_choice_3_days => '3 days';
+
+  @override
+  String get settings_downloads_retention_choice_7_days => '7 days';
+
+  @override
+  String get settings_downloads_retention_choice_14_days => '14 days';
+
+  @override
+  String get settings_downloads_retention_choice_30_days => '30 days';
+
+  @override
+  String get settings_downloads_retention_choice_Indefinite => 'Indefinite';
 
   @override
   String get settings_downloads_bandwidthLimit_label => 'Bandwidth limit';
@@ -1634,6 +1657,9 @@ class AppStringsEn extends AppStrings {
 
   @override
   String get providers_signingIn => 'Signing in…';
+
+  @override
+  String get providers_loggingInPleaseWait => 'Logging you in, please wait...';
 
   @override
   String get providers_newCode => 'New code';
@@ -2883,6 +2909,10 @@ class AppStringsEn extends AppStrings {
       'Security options for encrypted connections.';
 
   @override
+  String get settings_desc_downloads_retention =>
+      'Automatically deletes completed downloads older than this period. Choose Indefinite to keep them forever.';
+
+  @override
   String get settings_desc_downloads_bandwidthLimit =>
       'The fastest speed downloads may use, so the network stays free.';
 
@@ -3060,6 +3090,40 @@ class AppStringsEn extends AppStrings {
   }
 
   @override
+  String downloads_downloadingDetail(
+    String percent,
+    String have,
+    String total,
+  ) {
+    return 'Downloading $percent · $have of $total';
+  }
+
+  @override
+  String downloads_downloadingSpeed(
+    String percent,
+    String have,
+    String total,
+    String speed,
+  ) {
+    return 'Downloading $percent · $have of $total · $speed';
+  }
+
+  @override
+  String get downloads_failed => 'Download failed';
+
+  @override
+  String get downloads_noSpace =>
+      'Not enough free disk space to download this file.';
+
+  @override
+  String get downloads_lowDiskWarning =>
+      'Storage space is low. Consider deleting some downloads to free up space.';
+
+  @override
+  String get downloads_fileMissing =>
+      'This downloaded file is no longer on disk and was removed from Downloads.';
+
+  @override
   String get routes_title => 'Network routes';
 
   @override
@@ -3076,7 +3140,10 @@ class AppStringsEn extends AppStrings {
   String get routes_direct => 'Direct';
 
   @override
-  String get routes_proxy => 'Through backup proxy';
+  String get routes_proxy => 'Backup proxy (Cloudflare)';
+
+  @override
+  String get routes_directProxy => 'Backup proxy (Direct)';
 
   @override
   String get routes_untested => 'Not tested';
@@ -3130,4 +3197,231 @@ class AppStringsEn extends AppStrings {
   @override
   String get settings_tmdbCredit =>
       'This product uses the TMDB API but is not endorsed or certified by TMDB.';
+
+  @override
+  String get providers_healthHealthy => 'Healthy';
+
+  @override
+  String get providers_healthViaProxy => 'Via Proxy';
+
+  @override
+  String get providers_healthRateLimited => 'Rate-Limited (429)';
+
+  @override
+  String get providers_healthSignInNeeded => 'Sign-in Needed';
+
+  @override
+  String get providers_healthUnreachable => 'Unreachable';
+
+  @override
+  String get providers_routeDirect => 'Direct';
+
+  @override
+  String get providers_routeProxy => 'Proxy';
+
+  @override
+  String providers_latencyMs(String ms) {
+    return '$ms ms';
+  }
+
+  @override
+  String providers_cacheHits(String count) {
+    return 'Cache hits: $count';
+  }
+
+  @override
+  String get providers_captchaLoadFailed =>
+      'Could not load CAPTCHA. Try again.';
+
+  @override
+  String get providers_captchaMissingFields =>
+      'Enter your username, password, and CAPTCHA.';
+
+  @override
+  String get providers_captchaSignInFailed =>
+      'Sign-in failed. Refresh the CAPTCHA and try again.';
+
+  @override
+  String get providers_usingBuiltInKey => 'Using built-in key';
+
+  @override
+  String get diagnostics_providers => 'Providers';
+
+  @override
+  String get filter_shorts => 'Shorts';
+
+  @override
+  String get filter_upcoming => 'Upcoming';
+
+  @override
+  String get filter_realityTalkDocs => 'Reality / Talk / Docs';
+
+  @override
+  String get detail_collection => 'Collection';
+
+  @override
+  String get detail_tags => 'Tags';
+
+  @override
+  String get search_badgeShort => 'Short';
+
+  @override
+  String get search_badgeSpecial => 'Special';
+
+  @override
+  String get search_badgeCompilation => 'Compilation';
+
+  @override
+  String get search_people => 'People';
+
+  @override
+  String get settings_parental_title => 'Parental controls';
+
+  @override
+  String get settings_safety_hideAdult_label => 'Hide adult titles';
+
+  @override
+  String get settings_desc_safety_hideAdult =>
+      'Keep adult-rated movies and shows hidden in search and browse.';
+
+  @override
+  String get settings_safety_hideSoftcore_label => 'Hide mature titles';
+
+  @override
+  String get settings_desc_safety_hideSoftcore =>
+      'Keep softcore and suggestive titles hidden in search and browse.';
+
+  @override
+  String get settings_safety_pinHash_label => 'Parental PIN lock';
+
+  @override
+  String get settings_desc_safety_pinHash =>
+      'Require a 4-digit PIN before turning off family safety filters.';
+
+  @override
+  String get settings_parental_setPin => 'Set 4-digit PIN';
+
+  @override
+  String get settings_parental_changePin => 'Change or remove PIN';
+
+  @override
+  String get settings_parental_removePin => 'Remove PIN';
+
+  @override
+  String get settings_parental_pinEnterTitle => 'Enter parental PIN';
+
+  @override
+  String get settings_parental_pinNewTitle => 'Choose a 4-digit PIN';
+
+  @override
+  String get settings_parental_pinConfirmTitle => 'Confirm 4-digit PIN';
+
+  @override
+  String get settings_parental_pinWrong => 'Incorrect PIN. Try again.';
+
+  @override
+  String get settings_parental_pinMismatch => 'PINs did not match. Try again.';
+
+  @override
+  String get settings_parental_pinActive => 'PIN enabled';
+
+  @override
+  String get settings_parental_pinOff => 'Off';
+
+  @override
+  String get player_subtitleSyncDelay => 'Subtitle timing';
+
+  @override
+  String get player_audioSyncDelay => 'Audio lip-sync';
+
+  @override
+  String player_syncOffsetSeconds(String value) {
+    return '$value s';
+  }
+
+  @override
+  String get player_decodeStallWarning =>
+      'Hardware decoding is struggling with this 4K60 stream. Try a lower-resolution source.';
+
+  @override
+  String get play_badgePersianSub => 'Persian Sub';
+
+  @override
+  String get play_badgeHardSub => 'HardSub';
+
+  @override
+  String get play_badgeSoftSub => 'SoftSub';
+
+  @override
+  String get play_badgeOriginal => 'Original';
+
+  @override
+  String get play_badgeAudio => 'Dub Audio';
+
+  @override
+  String get play_badgeFast => 'Fast';
+
+  @override
+  String get menu_markWatched => 'Mark as Watched';
+
+  @override
+  String get menu_markUnwatched => 'Mark Unwatched';
+
+  @override
+  String get detail_markSeasonWatched => 'Mark Season as Watched';
+
+  @override
+  String get player_episodes => 'Episodes';
+
+  @override
+  String player_upNextIn(int seconds) {
+    return 'Next in ${seconds}s';
+  }
+
+  @override
+  String get settings_subtitlePreviewSample =>
+      'The quick brown fox jumps over the lazy dog.';
+
+  @override
+  String get failure_transportHttpExpired =>
+      'This link has expired or access was denied. Try switching sources.';
+
+  @override
+  String get failure_transportHttpConnectionLost =>
+      'The connection was lost while streaming. Check your internet and try again.';
+
+  @override
+  String get filter_filters => 'Filters';
+
+  @override
+  String filter_filtersCount(int count) {
+    return 'Filters ($count)';
+  }
+
+  @override
+  String get filter_apply => 'Apply';
+
+  @override
+  String get filter_clearAll => 'Clear all';
+
+  @override
+  String get filter_minImdb => 'Minimum IMDb rating';
+
+  @override
+  String get filter_anyRating => 'Any';
+
+  @override
+  String get filter_decade => 'Decade';
+
+  @override
+  String get filter_decadeClassic => 'Classic';
+
+  @override
+  String get filter_genres => 'Genres';
+
+  @override
+  String get filter_content => 'Content';
+
+  @override
+  String get state_switchSource => 'Switch source';
 }

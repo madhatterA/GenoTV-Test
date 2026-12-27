@@ -3,7 +3,6 @@ import '../l10n_gen/app_strings.dart';
 import 'package:flutter/material.dart';
 
 import '../components/glass_surface.dart';
-import '../components/tinted_surface.dart';
 import '../focus/focusable_action.dart';
 import '../l10n/app_text.dart';
 import '../platform/adaptive_behavior.dart';
@@ -355,6 +354,7 @@ class _MenuPill extends StatelessWidget {
                 destination.labelIn(context),
                 maxLines: 1,
                 softWrap: false,
+                opticalCenter: true,
                 style: tokens.typeStyles.label,
               ),
             ],
@@ -384,6 +384,7 @@ class _BrandHeading extends StatelessWidget {
             AppStrings.of(context).app_title,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
+            opticalCenter: true,
             style: RivuletTokens.of(context).typeStyles.title,
           ),
         ),
@@ -424,6 +425,7 @@ class _MenuPanel extends StatelessWidget {
     final pinned = destinations.where((d) => d.id == _pinnedId);
     return GlassSurface(
       radius: RivuletRadius.large,
+      fillColor: tokens.colors.sidebarGlassFill,
       // The left corners sit off-screen; this keeps content in view.
       padding: const EdgeInsets.only(left: RivuletRadius.large),
       child: Column(
@@ -506,13 +508,13 @@ class _MenuRow extends StatelessWidget {
         focusNode: focusNode,
         semanticLabel: destination.labelIn(context),
         minSize: height,
-        focusRadius: BorderRadius.circular(RivuletRadius.medium),
+        focusRadius: BorderRadius.circular(RivuletRadius.control),
         child: DecoratedBox(
           decoration: BoxDecoration(
             color: current
                 ? tokens.colors.tintFillSelected
                 : Colors.transparent,
-            borderRadius: BorderRadius.circular(RivuletRadius.medium),
+            borderRadius: BorderRadius.circular(RivuletRadius.control),
           ),
           child: SizedBox(
             height: height,
@@ -526,7 +528,7 @@ class _MenuRow extends StatelessWidget {
                     destination: destination,
                     current: current,
                     color: current
-                        ? tokens.colors.accent
+                        ? tokens.colors.accentHighlight
                         : tokens.colors.textPrimary,
                     size: sizes.iconGlyph,
                   ),
@@ -536,6 +538,7 @@ class _MenuRow extends StatelessWidget {
                       destination.labelIn(context),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
+                      opticalCenter: true,
                       style: tokens.typeStyles.label,
                     ),
                   ),
@@ -549,9 +552,8 @@ class _MenuRow extends StatelessWidget {
   }
 }
 
-/// Persistent slim sidebar for wide desktop windows (Part 07 p10): the menu
-/// panel's rows on a [TintedSurface], laid over the background. Settings is
-/// pinned at the bottom. No collapse toggle.
+/// Persistent detached floating Velvet glass sidebar for wide desktop windows
+/// (`14 px` radius, `10 px` inset margin). Settings is pinned at the bottom.
 class DesktopSidebar extends StatefulWidget {
   const DesktopSidebar({
     this.logoAsset,
@@ -599,40 +601,52 @@ class DesktopSidebarState extends State<DesktopSidebar> {
     return SizedBox(
       key: const ValueKey<String>('desktop-sidebar'),
       width: RivuletSpacing.sidebarWidth,
-      child: TintedSurface(
-        radius: 0,
-        child: SafeArea(
-          right: false,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              Padding(
-                padding: const EdgeInsets.all(RivuletSpacing.s24),
-                child: _BrandHeading(logoAsset: widget.logoAsset),
-              ),
-              Expanded(
-                child: ListView(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: RivuletSpacing.s8,
+      child: Padding(
+        padding: const EdgeInsets.all(RivuletSpacing.s8),
+        child: GlassSurface(
+          radius: RivuletRadius.large,
+          fillColor: tokens.colors.sidebarGlassFill,
+          child: SafeArea(
+            top: false,
+            bottom: false,
+            right: false,
+            left: false,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    RivuletSpacing.s20,
+                    RivuletSpacing.s20,
+                    RivuletSpacing.s20,
+                    RivuletSpacing.s16,
                   ),
-                  children: <Widget>[
-                    for (final d in widget.destinations)
-                      if (d.id != _pinnedId) row(d),
-                  ],
+                  child: _BrandHeading(logoAsset: widget.logoAsset),
                 ),
-              ),
-              Divider(height: 1, thickness: 1, color: tokens.colors.hairline),
-              Padding(
-                padding: const EdgeInsets.all(RivuletSpacing.s8),
-                child: Column(
-                  children: <Widget>[
-                    for (final d in widget.destinations)
-                      if (d.id == _pinnedId) row(d),
-                    const AppVersionMark(),
-                  ],
+                Expanded(
+                  child: ListView(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: RivuletSpacing.s8,
+                    ),
+                    children: <Widget>[
+                      for (final d in widget.destinations)
+                        if (d.id != _pinnedId) row(d),
+                    ],
+                  ),
                 ),
-              ),
-            ],
+                Divider(height: 1, thickness: 1, color: tokens.colors.hairline),
+                Padding(
+                  padding: const EdgeInsets.all(RivuletSpacing.s8),
+                  child: Column(
+                    children: <Widget>[
+                      for (final d in widget.destinations)
+                        if (d.id == _pinnedId) row(d),
+                      const AppVersionMark(),
+                    ],
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),

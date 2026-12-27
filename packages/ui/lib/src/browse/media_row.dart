@@ -14,7 +14,6 @@ import 'package:flutter/services.dart';
 import 'package:phosphor_flutter/phosphor_flutter.dart';
 
 import '../components/app_icon_button.dart';
-import '../components/artwork.dart';
 import '../components/app_text_button.dart';
 import '../components/tinted_surface.dart';
 import '../focus/focus_memory.dart';
@@ -26,6 +25,7 @@ import '../platform/adaptive_behavior.dart';
 import '../platform/form_factor.dart';
 import '../theme/rivulet_tokens.dart';
 import 'continue_card.dart';
+import 'lookahead_precacher.dart';
 import 'media_actions.dart';
 import 'poster_card.dart';
 
@@ -86,6 +86,7 @@ class MediaRow extends StatefulWidget {
     required this.items,
     required this.memory,
     required this.onFocused,
+    this.onHovered,
     this.progress = const <String, PlaybackProgress>{},
     this.onBuild,
     this.onItemTap,
@@ -101,6 +102,7 @@ class MediaRow extends StatefulWidget {
   final List<MediaItem> items;
   final FocusMemory memory;
   final ValueChanged<MediaItem> onFocused;
+  final ValueChanged<MediaItem>? onHovered;
   final Map<String, PlaybackProgress> progress;
   final VoidCallback? onBuild;
   final ValueChanged<MediaItem>? onItemTap;
@@ -126,13 +128,9 @@ class MediaRow extends StatefulWidget {
 class _MediaRowState extends State<MediaRow>
     with AutomaticKeepAliveClientMixin {
   final ScrollController _scroll = ScrollController();
+  final LookaheadPrecacher _precacher = LookaheadPrecacher();
   bool _hovered = false;
-  double _lastOffset = 0;
-  int? _lastFirst;
   RowMetrics? _metrics;
-
-  /// Posters ahead of the scroll direction that are fetched before they show.
-  static const int _prefetchCount = 4;
 
   /// A scrolled-away row keeps its cards, so Up/Down can land on the item it
   /// last had focused (DESIGN_SPEC §6.4 rule 2).
@@ -148,39 +146,32 @@ class _MediaRowState extends State<MediaRow>
     _scroll.addListener(_prefetch);
   }
 
-  /// Desktop and phone only: loads the next [_prefetchCount] posters in the
-  /// direction the row is scrolling; TV skips it to save memory.
+  /// Loads up to 6 upcoming posters in the active scroll direction with at most
+  /// 2 concurrent precache futures (`S38`).
   void _prefetch() {
     final metrics = _metrics;
-    if (metrics == null || !_scroll.hasClients) return;
+    if (metrics == null || !_scroll.hasClients || items.isEmpty) return;
     final offset = _scroll.offset;
-    final forward = offset >= _lastOffset;
-    _lastOffset = offset;
-    if (AdaptiveBehavior.formFactorOf(context) == FormFactor.tv) return;
     final first = ((offset - metrics.gutter) / metrics.pitch).floor();
     final last =
         ((offset + _scroll.position.viewportDimension - metrics.gutter) /
                 metrics.pitch)
             .floor();
-    // Only when a new card comes into view, not on every scroll frame.
-    if (first == _lastFirst) return;
-    _lastFirst = first;
-    final resolve = ArtworkResolverScope.of(context);
-    final dpr = MediaQuery.devicePixelRatioOf(context);
-    for (var i = 1; i <= _prefetchCount; i++) {
-      final index = forward ? last + i : first - i;
-      if (index < 0 || index >= items.length) continue;
-      final url = items[index].artwork;
-      if (url == null) continue;
-      precacheImage(
-        ArtworkView.sized(resolve(url.toString()), metrics.width, dpr),
-        context,
-      );
-    }
+    _precacher.update(
+      context,
+      offset: offset,
+      firstVisible: first,
+      lastVisible: last,
+      itemCount: items.length,
+      urlForIndex: (index) => items[index].artwork,
+      logicalWidth: metrics.width,
+      logicalHeight: metrics.artHeight,
+    );
   }
 
   @override
   void dispose() {
+    _precacher.dispose();
     _scroll.dispose();
     super.dispose();
   }
@@ -318,6 +309,11 @@ class _MediaRowState extends State<MediaRow>
           !(AdaptiveBehavior.formFactorOf(context) == FormFactor.tv),
       onFixedFocus: _fixedFocus(item.id, metrics.pitch),
       onFocused: () => widget.onFocused(item),
+      onHovered: widget.onHovered == null
+          ? null
+          : (hovered) {
+              if (hovered) widget.onHovered!(item);
+            },
       onTap: () => widget.onItemTap?.call(item),
       onSecondaryTap: widget.onItemTap == null
           ? null

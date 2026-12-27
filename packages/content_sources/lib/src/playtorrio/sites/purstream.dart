@@ -54,10 +54,8 @@ class PurstreamScraper extends StreamScraper {
 
         if (searchRes.statusCode != 200) return;
         final searchBody = searchRes.body;
-        Future<Object?> decodeSearchBody(String payload) =>
-            Isolate.run(() => jsonDecode(payload));
         final searchData = searchBody.length > 50 * 1024
-            ? await decodeSearchBody(searchBody)
+            ? await _decodeJsonInIsolate(searchBody)
             : jsonDecode(searchBody);
         if (searchData is! Map) return;
 
@@ -100,10 +98,8 @@ class PurstreamScraper extends StreamScraper {
 
         if (streamRes.statusCode != 200) return;
         final streamBody = streamRes.body;
-        Future<Object?> decodeStreamBody(String payload) =>
-            Isolate.run(() => jsonDecode(payload));
         final sJson = streamBody.length > 50 * 1024
-            ? await decodeStreamBody(streamBody)
+            ? await _decodeJsonInIsolate(streamBody)
             : jsonDecode(streamBody);
         if (sJson is! Map || sJson['type'] != 'success') return;
 
@@ -154,3 +150,6 @@ class PurstreamScraper extends StreamScraper {
     }
   }
 }
+
+Future<Object?> _decodeJsonInIsolate(String payload) =>
+    Isolate.run(() => jsonDecode(payload));

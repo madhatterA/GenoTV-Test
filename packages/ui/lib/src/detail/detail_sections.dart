@@ -4,31 +4,36 @@ import 'package:contracts/contracts.dart';
 import 'package:flutter/material.dart';
 import 'package:phosphor_flutter/phosphor_flutter.dart';
 
+import '../browse/media_row.dart';
 import '../browse/media_shelf.dart';
 import '../components/app_chip.dart';
 import '../components/app_row.dart';
 import '../components/artwork.dart';
+import '../components/routed_network_image.dart';
 import '../components/tinted_surface.dart';
 import '../focus/focus_memory.dart';
 import '../focus/focusable_action.dart';
 import '../focus/focusable_card.dart';
 import '../l10n/app_text.dart';
+import '../l10n/genre_labels.dart';
 import '../platform/adaptive_behavior.dart';
 import '../theme/rivulet_tokens.dart';
 import 'movie_detail_presentation.dart';
 
 /// Below-the-hero sections (DESIGN_SPEC §8.5), each omitted when empty:
-/// People, "More like this", Trailers, tags, About, then the library actions
-/// (Watched, Watchlist, Info) that used to sit in the hero's action row.
-/// Reuses [MediaShelf] for the two title rows.
+/// Collection, People, "More like this", Trailers, tags, About, then the
+/// library actions (Watched, Watchlist, Info) that used to sit in the hero's
+/// action row. Reuses [MediaRow] / [MediaShelf] for horizontal title rows.
 
 class DetailSections extends StatelessWidget {
   const DetailSections({
     required this.presentation,
     required this.memory,
+    this.onCollectionTap,
     this.onRelatedTap,
     this.onTrailerTap,
     this.onLinkTap,
+    this.onTagTap,
     this.onCastTap,
     this.onToggleWatched,
     this.onToggleWatchlist,
@@ -38,9 +43,11 @@ class DetailSections extends StatelessWidget {
 
   final MovieDetailPresentation presentation;
   final FocusMemory memory;
+  final ValueChanged<MediaItem>? onCollectionTap;
   final ValueChanged<MediaItem>? onRelatedTap;
   final ValueChanged<MediaItem>? onTrailerTap;
   final ValueChanged<DetailLink>? onLinkTap;
+  final ValueChanged<String>? onTagTap;
   final ValueChanged<CastMember>? onCastTap;
   final VoidCallback? onToggleWatched;
   final VoidCallback? onToggleWatchlist;
@@ -49,7 +56,24 @@ class DetailSections extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final formFactor = AdaptiveBehavior.formFactorOf(context);
+    final hasTags =
+        presentation.tags.isNotEmpty ||
+        presentation.links.any((l) => l.isTag);
     final sections = <Widget>[
+      if (presentation.collectionItems.isNotEmpty)
+        MediaRow(
+          key: const ValueKey<String>('detail-section-collection'),
+          title:
+              (presentation.collectionName != null &&
+                  presentation.collectionName!.trim().isNotEmpty)
+              ? presentation.collectionName!.trim()
+              : AppStrings.of(context).detail_collection,
+          items: presentation.collectionItems,
+          memory: memory,
+          onFocused: (_) {},
+          onItemTap: onCollectionTap ?? onRelatedTap,
+          rowIndex: 0,
+        ),
       if (presentation.cast.isNotEmpty)
         _PeopleSection(
           key: const ValueKey<String>('detail-section-cast'),
@@ -78,8 +102,13 @@ class DetailSections extends StatelessWidget {
           onItemTap: onTrailerTap,
           autofocus: false,
         ),
-      if (presentation.links.any((l) => l.isTag))
-        _TagsSection(links: presentation.links, onTap: onLinkTap),
+      if (hasTags)
+        _TagsSection(
+          links: presentation.links,
+          preservedTags: presentation.tags,
+          onTap: onLinkTap,
+          onTagTap: onTagTap,
+        ),
       if (presentation.about.isNotEmpty)
         _AboutSection(
           key: const ValueKey<String>('detail-section-about'),
@@ -145,36 +174,90 @@ class _SectionTitle extends StatelessWidget {
   );
 }
 
-/// At most [maxTags] compact chips: genres first, then keywords.
+/// At most [maxTags] compact chips: genres, preserved tags, then keywords.
 const int maxTags = 7;
 
 class _TagsSection extends StatelessWidget {
-  const _TagsSection({required this.links, required this.onTap});
+  const _TagsSection({
+    required this.links,
+    required this.preservedTags,
+    required this.onTap,
+    required this.onTagTap,
+  });
 
   final List<DetailLink> links;
+  final List<String> preservedTags;
   final ValueChanged<DetailLink>? onTap;
+  final ValueChanged<String>? onTagTap;
 
   @override
   Widget build(BuildContext context) {
-    final tags = <DetailLink>[
-      ...links.where((l) => l.filter == 'with_genres'),
-      ...links.where((l) => l.filter == 'with_keywords'),
-    ].take(maxTags);
+    final seenKeys = <String>{};
+    final items = <({Key key, String label, VoidCallback? onActivate})>[];
+
+    for (final link in links.where((l) => l.filter == 'with_genres')) {
+      final canonical = canonicalGenreKey(link.label);
+      if (!seenKeys.add(canonical)) continue;
+      final label = genreLabel(
+        context,
+        link.label,
+        id: int.tryParse(link.value),
+      );
+      items.add((
+        key: ValueKey<String>('detail-link-${link.filter}-${link.value}'),
+        label: label,
+        onActivate: onTap == null ? null : () => onTap!(link),
+      ));
+    }
+
+    final tagValues = <String>[
+      ...preservedTags,
+      for (final link in links.where((l) => l.filter == 'with_tags'))
+        link.value,
+    ];
+    for (final rawTag in tagValues) {
+      final trimmed = rawTag.trim();
+      if (trimmed.isEmpty) continue;
+      final canonical = canonicalGenreKey(trimmed);
+      if (!seenKeys.add(canonical)) continue;
+      final display = tagLabel(context, trimmed);
+      items.add((
+        key: ValueKey<String>('detail-tag-$trimmed'),
+        label: display,
+        onActivate: onTagTap != null
+            ? () => onTagTap!(trimmed)
+            : onTap != null
+            ? () => onTap!(DetailLink(display, trimmed, 'with_tags'))
+            : null,
+      ));
+    }
+
+    for (final link in links.where((l) => l.filter == 'with_keywords')) {
+      if (items.length >= maxTags) break;
+      final key = link.label.trim().toLowerCase();
+      if (!seenKeys.add(key)) continue;
+      items.add((
+        key: ValueKey<String>('detail-link-${link.filter}-${link.value}'),
+        label: link.label,
+        onActivate: onTap == null ? null : () => onTap!(link),
+      ));
+    }
+
+    final shown = items.take(maxTags);
     return Padding(
+      key: const ValueKey<String>('detail-section-tags'),
       padding: _gutterOf(context),
       child: Wrap(
         spacing: RivuletSpacing.s8,
         runSpacing: RivuletSpacing.s8,
         children: <Widget>[
-          for (final link in tags)
+          for (final item in shown)
             Tooltip(
-              message: AppStrings.of(context).detail_browse(link.label),
+              message: AppStrings.of(context).detail_browse(item.label),
               child: AppChip(
-                key: ValueKey<String>(
-                  'detail-link-${link.filter}-${link.value}',
-                ),
-                label: link.label,
-                onActivate: onTap == null ? null : () => onTap!(link),
+                key: item.key,
+                label: item.label,
+                onActivate: item.onActivate,
               ),
             ),
         ],
@@ -206,12 +289,25 @@ class _PeopleSectionState extends State<_PeopleSection> {
   Object? _activeKey;
   Object? _restingKey;
 
-  Object _keyOf(CastMember member, int index) => member.id ?? 'index-$index';
+  Object _keyOf(CastMember member, int index, {Set<Object>? used}) {
+    final base = member.id ?? 'index-$index';
+    if (used == null || used.add(base)) return base;
+    final disambiguated = '$base-dup-$index';
+    used.add(disambiguated);
+    return disambiguated;
+  }
 
-  FocusNode _nodeFor(CastMember member, int index) {
-    final key = _keyOf(member, index);
+  List<Object> _keysFor(List<CastMember> cast) {
+    final used = <Object>{};
+    return <Object>[
+      for (var i = 0; i < cast.length; i++) _keyOf(cast[i], i, used: used),
+    ];
+  }
+
+  FocusNode _nodeForKey(Object key, CastMember member, int index) {
     return _nodes.putIfAbsent(key, () {
-      final node = FocusNode(debugLabel: 'cast-${member.id ?? index}');
+      final label = key is int ? 'cast-$key' : 'cast-${member.id ?? index}-$index';
+      final node = FocusNode(debugLabel: label);
       void listener() {
         if (node.hasFocus) _activeKey = key;
       }
@@ -225,9 +321,7 @@ class _PeopleSectionState extends State<_PeopleSection> {
   @override
   void didUpdateWidget(_PeopleSection oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final validKeys = <Object>{
-      for (var i = 0; i < widget.cast.length; i++) _keyOf(widget.cast[i], i),
-    };
+    final validKeys = _keysFor(widget.cast).toSet();
     final removed = _nodes.keys.where((k) => !validKeys.contains(k)).toList();
     for (final key in removed) {
       final node = _nodes.remove(key)!;
@@ -290,6 +384,7 @@ class _PeopleSectionState extends State<_PeopleSection> {
             .ceilToDouble();
     final gutter = RivuletSpacing.gutterOf(context);
     final onTap = widget.onTap;
+    final itemKeys = _keysFor(widget.cast);
     return Focus(
       canRequestFocus: false,
       skipTraversal: true,
@@ -314,8 +409,8 @@ class _PeopleSectionState extends State<_PeopleSection> {
                   const SizedBox(width: RivuletSpacing.s8),
               itemBuilder: (context, index) {
                 final member = widget.cast[index];
-                final key = _keyOf(member, index);
-                final node = _nodeFor(member, index);
+                final key = itemKeys[index];
+                final node = _nodeForKey(key, member, index);
                 final canTap = onTap != null && member.id != null;
                 return FocusableAction(
                   key: ValueKey<String>('people-item-$index'),
@@ -331,7 +426,7 @@ class _PeopleSectionState extends State<_PeopleSection> {
                   semanticLabel: member.name,
                   focusRadius: BorderRadius.circular(RivuletRadius.medium),
                   child: SizedBox(
-                    key: ValueKey<String>('cast-member-${member.id ?? index}'),
+                    key: ValueKey<String>('cast-member-$key'),
                     width: _cardWidth,
                     child: Column(
                       children: <Widget>[
@@ -383,29 +478,44 @@ class _CastThumb extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final photo = member.photo;
+    final tokens = RivuletTokens.of(context);
+    final radius = BorderRadius.circular(RivuletRadius.medium);
+    final dpr = MediaQuery.devicePixelRatioOf(context);
     return SizedBox(
       key: const ValueKey<String>('cast-thumb'),
       width: width,
       height: height,
-      child: photo == null
-          ? TintedSurface(
-              radius: RivuletRadius.medium,
-              child: Icon(
-                PhosphorIconsRegular.user,
-                size: width / 2,
-                color: RivuletTokens.of(context).colors.textTertiary,
+      child: DecoratedBox(
+        position: DecorationPosition.foreground,
+        decoration: BoxDecoration(
+          borderRadius: radius,
+          border: Border.all(color: tokens.colors.artworkOutline),
+        ),
+        child: photo == null
+            ? TintedSurface(
+                radius: RivuletRadius.medium,
+                child: Icon(
+                  PhosphorIconsRegular.user,
+                  size: RivuletSpacing.s32,
+                  color: tokens.colors.textTertiary,
+                ),
+              )
+            : ClipRRect(
+                borderRadius: radius,
+                child: ArtworkView(
+                  requestId: photo.toString(),
+                  provider: ArtworkResolverScope.of(context)(photo.toString()),
+                  aspect: 2 / 3,
+                  decodeWidthPx: RoutedNetworkImage.decodeDimension(width, dpr),
+                  decodeHeightPx: RoutedNetworkImage.decodeDimension(
+                    height,
+                    dpr,
+                  ),
+                  fallbackKind: MediaKind.other,
+                  alignment: Alignment.topCenter,
+                ),
               ),
-            )
-          : ClipRRect(
-              borderRadius: BorderRadius.circular(RivuletRadius.medium),
-              child: ArtworkView(
-                requestId: photo.toString(),
-                provider: ArtworkResolverScope.of(context)(photo.toString()),
-                aspect: 2 / 3,
-                fallbackKind: MediaKind.other,
-                alignment: Alignment.topCenter,
-              ),
-            ),
+      ),
     );
   }
 }

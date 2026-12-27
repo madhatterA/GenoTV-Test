@@ -119,4 +119,28 @@ void main() {
       throwsA(isA<StateError>()),
     );
   });
+
+  test('S52: persisted DHT state round-trips via saveStateToFile and loadState', () async {
+    final dir = await Directory.systemTemp.createTemp('dht-persist-');
+    addTearDown(() => dir.delete(recursive: true));
+    final stateFile = File('${dir.path}/dht_state.bin');
+
+    expect(await LtFfiSession.loadState(stateFile), isNull);
+
+    final first = LtFfiSession();
+    addTearDown(first.dispose);
+    first.applySettings({'enable_dht': '1'});
+    await first.saveStateToFile(stateFile);
+    await first.dispose();
+
+    final loaded = await LtFfiSession.loadState(stateFile);
+    expect(loaded, isNotNull);
+    expect(loaded, isNotEmpty);
+
+    final second = LtFfiSession(state: loaded);
+    addTearDown(second.dispose);
+    expect(second.error, isEmpty);
+    expect(second.setting('enable_dht'), isNotEmpty);
+    await second.dispose();
+  });
 }

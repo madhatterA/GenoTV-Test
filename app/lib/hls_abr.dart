@@ -53,6 +53,14 @@ class BandwidthEstimator {
     _ttfb.sample(math.sqrt2 * math.exp(-math.pow(seconds, 2) / 2), math.max(ms, 5));
   }
 
+  /// Seeds the estimator with a persisted throughput reading (light weight so
+  /// fresh segment samples quickly dominate once playback begins).
+  void seed(double bitsPerSecond, {double weight = 0.5}) {
+    if (!bitsPerSecond.isFinite || bitsPerSecond <= 0) return;
+    _fast.sample(weight, bitsPerSecond);
+    _slow.sample(weight, bitsPerSecond);
+  }
+
   bool get canEstimate => _fast.totalWeight >= 0.001;
   double get estimate => canEstimate ? math.min(_fast.estimate, _slow.estimate) : defaultEstimate;
   double get ttfbMs => _ttfb.totalWeight >= 0.001 ? _ttfb.estimate : defaultTtfbMs;

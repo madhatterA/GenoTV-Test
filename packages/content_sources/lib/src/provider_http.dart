@@ -26,11 +26,25 @@ class ProviderHttp {
   /// Direct first, backup proxy on failure (see [BackupRouter]).
   final BackupRouter _router;
 
+  /// Underlying route table observed by this client's router.
+  RouteTable get routeTable => _router.table;
+
   static HttpClient _newClient() => HttpClient()
     ..connectionTimeout = const Duration(seconds: 30)
     ..userAgent = 'Mozilla/5.0';
 
   HttpClient _client;
+  bool _disposed = false;
+
+  static bool _isClientClosed(Object error) =>
+      error is HttpException &&
+      error.message.toLowerCase().contains('client is closed');
+
+  void _recoverIfClosed(Object error) {
+    if (!_disposed && _isClientClosed(error)) {
+      _client = _newClient();
+    }
+  }
 
   /// Verbose-log builds only: set by the composition, like InputTiming.logger.
   static AppLogger? requestLog;
@@ -106,10 +120,8 @@ class ProviderHttp {
     );
     if (body == null) return null;
     try {
-      Future<Object?> decodeBody(String payload) =>
-          Isolate.run(() => jsonDecode(payload));
       return body.length > 50 * 1024
-          ? await decodeBody(body)
+          ? await _decodeJsonInIsolate(body)
           : jsonDecode(body);
     } catch (error) {
       throw ContentSourceFailure.invalidResponse(error);
@@ -117,12 +129,18 @@ class ProviderHttp {
   }
 
   /// [setCookies], when given, receives the reply's raw Set-Cookie header values.
+  ///
+  /// Set [idempotent] to `true` ONLY for strictly read-only lookup POSTs so
+  /// dead direct routes fail over rapidly to the backup proxy without ever
+  /// retrying mutating/auth POSTs.
   Future<Object?> postForm(
     Uri uri,
     Map<String, String> form, {
     Map<String, String> headers = const {},
     List<String>? setCookies,
     bool redactLastPathSegment = false,
+    bool idempotent = false,
+    RequestCancelToken? cancel,
   }) async {
     final body = await _request(
       'POST',
@@ -139,13 +157,13 @@ class ProviderHttp {
           .join('&'),
       setCookies: setCookies,
       redactLastPathSegment: redactLastPathSegment,
+      idempotent: idempotent,
+      cancel: cancel,
     );
     try {
       final payload = body!;
-      Future<Object?> decodePayload(String payload) =>
-          Isolate.run(() => jsonDecode(payload));
       return payload.length > 50 * 1024
-          ? await decodePayload(payload)
+          ? await _decodeJsonInIsolate(payload)
           : jsonDecode(payload);
     } catch (error) {
       throw ContentSourceFailure.invalidResponse(error);
@@ -156,19 +174,21 @@ class ProviderHttp {
     Uri uri,
     Object body, {
     Map<String, String> headers = const {},
+    bool idempotent = false,
+    RequestCancelToken? cancel,
   }) async {
     final response = await _request(
       'POST',
       uri,
       headers: {'Content-Type': 'application/json', ...headers},
       body: jsonEncode(body),
+      idempotent: idempotent,
+      cancel: cancel,
     );
     try {
       final payload = response!;
-      Future<Object?> decodePayload(String payload) =>
-          Isolate.run(() => jsonDecode(payload));
       return payload.length > 50 * 1024
-          ? await decodePayload(payload)
+          ? await _decodeJsonInIsolate(payload)
           : jsonDecode(payload);
     } catch (error) {
       throw ContentSourceFailure.invalidResponse(error);
@@ -191,6 +211,7 @@ class ProviderHttp {
     List<String>? setCookies,
     RequestCancelToken? cancel,
     bool retryOnNetworkError = true,
+    bool idempotent = false,
   }) async {
     final clock = Stopwatch()..start();
     try {
@@ -204,6 +225,7 @@ class ProviderHttp {
         setCookies: setCookies,
         cancel: cancel,
         retryOnNetworkError: retryOnNetworkError,
+        idempotent: idempotent,
       );
       if (bytes == null) {
         _logRequest(
@@ -255,8 +277,10 @@ class ProviderHttp {
     List<String>? setCookies,
     RequestCancelToken? cancel,
     bool retryOnNetworkError = true,
+    bool idempotent = false,
   }) async {
-    // GET/HEAD are safe to resend once on a fresh connection; POST never.
+    // GET/HEAD and explicitly opted-in idempotent POSTs may retry once on a
+    // fresh connection; non-idempotent POSTs are strictly unretried.
     // Callers running under ResilientHttpScheduler set retryOnNetworkError: false
     // (or set providerHttpNoInternalRetryZoneKey) so retries are owned
     // exclusively by the scheduler's hard cap.
@@ -264,7 +288,9 @@ class ProviderHttp {
         retryOnNetworkError &&
         Zone.current[providerHttpNoInternalRetryZoneKey] != true;
     final attempts =
-        internalRetry && (method == 'GET' || method == 'HEAD') ? 2 : 1;
+        internalRetry && (method == 'GET' || method == 'HEAD' || idempotent)
+        ? 2
+        : 1;
     for (var attempt = 1; ; attempt++) {
       if (cancel?.isCancelled == true) {
         throw const RequestCancelledException();
@@ -279,6 +305,7 @@ class ProviderHttp {
           body: body,
           setCookies: setCookies,
           cancel: cancel,
+          idempotent: idempotent,
         );
       } on RequestCancelledException {
         rethrow;
@@ -343,8 +370,7 @@ class ProviderHttp {
     } on ContentSourceFailure {
       rethrow;
     } on Object catch (error) {
-      _client.close();
-      _client = _newClient();
+      _recoverIfClosed(error);
       throw ContentSourceFailure.network(error);
     }
   }
@@ -357,6 +383,7 @@ class ProviderHttp {
     String? body,
     List<String>? setCookies,
     RequestCancelToken? cancel,
+    bool idempotent = false,
   }) async {
     if (cancel?.isCancelled == true) {
       throw const RequestCancelledException();
@@ -369,6 +396,7 @@ class ProviderHttp {
         {'User-Agent': 'Mozilla/5.0', ...headers},
         body: body == null ? null : utf8.encode(body),
         cancel: cancel,
+        idempotent: idempotent,
       );
       setCookies?.addAll(
         response.headers[HttpHeaders.setCookieHeader] ?? const [],
@@ -425,16 +453,21 @@ class ProviderHttp {
       if (cancel?.isCancelled == true) {
         throw const RequestCancelledException();
       }
-      // After a network switch the pooled keep-alive sockets are dead; drop
-      // them so the next request starts from a fresh connection.
-      _client.close();
-      _client = _newClient();
+      // Keep healthy concurrent keep-alive sockets alive; HttpClient discards
+      // the failed socket itself. Only replace the pool if it was closed.
+      _recoverIfClosed(error);
       throw ContentSourceFailure.network(error);
     }
   }
 
-  void close() => _client.close(force: true);
+  void close() {
+    _disposed = true;
+    _client.close(force: true);
+  }
 }
+
+Future<Object?> _decodeJsonInIsolate(String payload) =>
+    Isolate.run(() => jsonDecode(payload));
 
 /// Response metadata needed by provider-owned, manually validated redirects.
 class ProviderHttpResponse {

@@ -48,17 +48,17 @@ Duration? parseRetryAfter(String? raw, {DateTime? now}) {
 
 /// Hard-capped bounded retry policy shared by artwork and metadata clients.
 ///
-/// Enforces a hard upper bound of [hardMaxRetries] retries (3 total attempts),
+/// Enforces a hard upper bound of [hardMaxRetries] retries (4 total attempts),
 /// exponential backoff (`baseDelay * backoffMultiplier^retryIndex`) with full
 /// jitter, a strict active-request wall cap, and a per-host concurrent retry
 /// cap so transient failures cannot trigger retry storms.
 final class BoundedRetryPolicy {
   BoundedRetryPolicy({
     int maxRetries = hardMaxRetries,
-    this.attemptTimeout = const Duration(seconds: 8),
-    this.wallTimeout = const Duration(seconds: 14),
-    this.baseDelay = const Duration(milliseconds: 250),
-    this.backoffMultiplier = 3.0,
+    this.attemptTimeout = const Duration(milliseconds: 3500),
+    this.wallTimeout = const Duration(seconds: 12),
+    this.baseDelay = const Duration(milliseconds: 200),
+    this.backoffMultiplier = 2.0,
     int maxConcurrentRetriesPerHost = hardMaxConcurrentRetriesPerHost,
   }) : maxRetries = maxRetries.clamp(0, hardMaxRetries),
        maxConcurrentRetriesPerHost = maxConcurrentRetriesPerHost.clamp(
@@ -66,8 +66,8 @@ final class BoundedRetryPolicy {
          hardMaxConcurrentRetriesPerHost,
        );
 
-  /// Hard ceiling on retries regardless of caller configuration (3 attempts).
-  static const int hardMaxRetries = 2;
+  /// Hard ceiling on retries regardless of caller configuration (4 attempts).
+  static const int hardMaxRetries = 3;
 
   /// Hard ceiling on concurrent retries per host to prevent retry storms.
   static const int hardMaxConcurrentRetriesPerHost = 4;
@@ -75,23 +75,23 @@ final class BoundedRetryPolicy {
   /// Transient HTTP status codes eligible for bounded retry.
   static const Set<int> retryableStatusCodes = <int>{429, 502, 503, 504};
 
-  /// Preset for metadata/catalogue HTTP requests (`250ms -> 750ms`, `<= 14s`).
+  /// Preset for metadata/catalogue HTTP requests (`200ms * 2^n`, `3.5s` attempt, `<= 12s`).
   static final BoundedRetryPolicy metadata = BoundedRetryPolicy(
-    maxRetries: 2,
-    attemptTimeout: const Duration(seconds: 8),
-    wallTimeout: const Duration(seconds: 14),
-    baseDelay: const Duration(milliseconds: 250),
-    backoffMultiplier: 3.0,
+    maxRetries: 3,
+    attemptTimeout: const Duration(milliseconds: 3500),
+    wallTimeout: const Duration(seconds: 12),
+    baseDelay: const Duration(milliseconds: 200),
+    backoffMultiplier: 2.0,
     maxConcurrentRetriesPerHost: 4,
   );
 
-  /// Preset for poster/hero artwork fetches (`300ms -> 900ms`, `<= 18s`).
+  /// Preset for poster/hero artwork fetches (`200ms * 2^n`, `2.5s` attempt, `<= 10s`).
   static final BoundedRetryPolicy images = BoundedRetryPolicy(
-    maxRetries: 2,
-    attemptTimeout: const Duration(seconds: 8),
-    wallTimeout: const Duration(seconds: 18),
-    baseDelay: const Duration(milliseconds: 300),
-    backoffMultiplier: 3.0,
+    maxRetries: 3,
+    attemptTimeout: const Duration(milliseconds: 2500),
+    wallTimeout: const Duration(seconds: 10),
+    baseDelay: const Duration(milliseconds: 200),
+    backoffMultiplier: 2.0,
     maxConcurrentRetriesPerHost: 4,
   );
 
@@ -219,9 +219,9 @@ final class ResilientHttpScheduler {
        _random = random ?? Random(),
        _sleep = sleep ?? _defaultSleep;
 
-  /// Shared scheduler preset for metadata requests (`max 4` concurrent/host).
+  /// Shared scheduler preset for metadata requests (`max 6` concurrent/host).
   factory ResilientHttpScheduler.metadata({
-    int maxConcurrentPerHost = 4,
+    int maxConcurrentPerHost = 6,
     BoundedRetryPolicy? policy,
     DateTime Function()? now,
     Random? random,
@@ -234,9 +234,9 @@ final class ResilientHttpScheduler {
     sleep: sleep,
   );
 
-  /// Shared scheduler preset for artwork requests (`max 6` concurrent/host).
+  /// Shared scheduler preset for artwork requests (`max 8` concurrent/host).
   factory ResilientHttpScheduler.images({
-    int maxConcurrentPerHost = 6,
+    int maxConcurrentPerHost = 8,
     BoundedRetryPolicy? policy,
     DateTime Function()? now,
     Random? random,

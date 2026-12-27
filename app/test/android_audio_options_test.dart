@@ -130,4 +130,30 @@ void main() {
       isNull,
     );
   });
+
+  test('S22: Android pre-open never sends unprobed audio-spdif even when passthrough is Enabled', () async {
+    await values.write(settingById('audio.passthrough'), 'Enabled');
+    await values.write(settingById('audio.receiver.dolbyDigital'), 'Enabled');
+    await values.write(settingById('audio.receiver.ddPlus'), 'Enabled');
+    final preOpen = audioEngineOptionsFor(values, os: 'android');
+    expect(preOpen['audio-spdif'], isEmpty);
+
+    final probedPlan = AudioPlan(
+      step: AudioPlanStep.pcmMulti,
+      outputCodec: 'pcm',
+      channels: 6,
+      lost: ['Atmos'],
+      reason: 'eac3 not accepted by the pcmOnly output',
+      audioSpdif: '',
+      audioChannels: '5.1',
+    );
+    final postProbe = audioEngineOptionsFor(
+      values,
+      os: 'android',
+      plan: probedPlan,
+    );
+    expect(postProbe['audio-spdif'], isEmpty);
+    expect(postProbe['audio-channels'], '5.1');
+    expect(probedPlan.reason, isNotNull);
+  });
 }

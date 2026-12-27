@@ -34,18 +34,26 @@ Future<AudioCapabilityModel> detectAudioCapability(
   final audioTrack =
       service is AudioOutputServiceImpl && service.probesSink;
   if (audioTrack || link != AudioLink.pcmOnly) {
-    for (final format in AudioFormat.values) {
-      final spec = AudioStreamSpec(
-        codec: _codecName[format]!,
-        channels: 6,
-        sampleRate: 48000,
-        bitDepth: 16,
-        requestedPassthrough: true,
-      );
-      final n = service is AudioOutputServiceImpl
-          ? await service.negotiate(spec, deviceId: deviceId)
-          : await service.negotiate(spec);
-      if (n.passthrough) found.add(format);
+    // Probe all compressed formats concurrently so AC3/EAC3/DTS/TrueHD/DTS-HD
+    // startup negotiation never pays 5x sequential platform-channel latency.
+    final results = await Future.wait([
+      for (final format in AudioFormat.values)
+        () async {
+          final spec = AudioStreamSpec(
+            codec: _codecName[format]!,
+            channels: 6,
+            sampleRate: 48000,
+            bitDepth: 16,
+            requestedPassthrough: true,
+          );
+          final n = service is AudioOutputServiceImpl
+              ? await service.negotiate(spec, deviceId: deviceId)
+              : await service.negotiate(spec);
+          return (format, n.passthrough);
+        }(),
+    ]);
+    for (final (format, supported) in results) {
+      if (supported) found.add(format);
     }
   }
   // AudioTrack trial results classify the encoded sink capability; this does

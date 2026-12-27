@@ -64,6 +64,7 @@ class PackInfo {
     required this.total,
     required this.finished,
     required this.packed,
+    this.validator,
     this.pieceLength,
     this.fileOffset,
   });
@@ -73,6 +74,7 @@ class PackInfo {
     required String key,
     required int stop,
     required int total,
+    String? validator,
     int? pieceLength,
     int? fileOffset,
   }) => PackInfo(
@@ -81,6 +83,7 @@ class PackInfo {
     total: total,
     finished: stop >= total * finishedFraction,
     packed: false,
+    validator: validator,
     pieceLength: pieceLength,
     fileOffset: fileOffset,
   );
@@ -91,9 +94,17 @@ class PackInfo {
   final bool finished;
   final bool packed;
 
+  /// Optional HTTP validator (`ETag` / `Last-Modified`) for size-scoped cache
+  /// verification.
+  final String? validator;
+
   /// Torrents only: the geometry that maps file bytes to pieces.
   final int? pieceLength;
   final int? fileOffset;
+
+  /// Size-scoped identity so alternate mirrors with different byte sizes do
+  /// not collide on one pack record.
+  String get scopedKey => total > 0 ? '$key|size:$total' : key;
 
   PackInfo asPacked() => PackInfo(
     key: key,
@@ -101,6 +112,7 @@ class PackInfo {
     total: total,
     finished: finished,
     packed: true,
+    validator: validator,
     pieceLength: pieceLength,
     fileOffset: fileOffset,
   );
@@ -111,6 +123,7 @@ class PackInfo {
     'total': total,
     'finished': finished,
     'packed': packed,
+    if (validator != null) 'validator': validator,
     if (pieceLength != null) 'pieceLength': pieceLength,
     if (fileOffset != null) 'fileOffset': fileOffset,
   });
@@ -125,6 +138,7 @@ class PackInfo {
         total: map['total'] as int,
         finished: map['finished'] as bool,
         packed: map['packed'] as bool,
+        validator: map['validator'] as String?,
         pieceLength: map['pieceLength'] as int?,
         fileOffset: map['fileOffset'] as int?,
       );

@@ -64,7 +64,7 @@ class AppToast extends StatelessWidget {
                     actionLabel!,
                     maxLines: 1,
                     style: tokens.typeStyles.label.copyWith(
-                      color: tokens.colors.accent,
+                      color: tokens.colors.accentHighlight,
                     ),
                   ),
                 ),

@@ -94,9 +94,7 @@ class FourKHDHubScraper extends StreamScraper {
 
       debugPrint('[4KHDHub] Fetching detail page: $pageUrl');
       final html = await _fetchText(pageUrl);
-      Future<dom.Document> parseBody(String payload) =>
-          Isolate.run(() => html_parser.parse(payload));
-      final doc = await parseBody(html);
+      final doc = await _parseHtmlInIsolate(html);
 
       if (type == 'series' && season != null && episode != null) {
         final seasonStr = season.toString().padLeft(2, '0');
@@ -146,9 +144,7 @@ class FourKHDHubScraper extends StreamScraper {
       final searchUrl = '$baseUrl/?s=${Uri.encodeComponent(name)}';
       debugPrint('[4KHDHub] Searching $searchUrl');
       final html = await _fetchText(searchUrl);
-      Future<dom.Document> parseBody(String payload) =>
-          Isolate.run(() => html_parser.parse(payload));
-      final doc = await parseBody(html);
+      final doc = await _parseHtmlInIsolate(html);
 
       final formatFilter = isSeries ? 'Series' : 'Movies';
 
@@ -409,3 +405,6 @@ class FourKHDHubScraper extends StreamScraper {
     return response.body;
   }
 }
+
+Future<dom.Document> _parseHtmlInIsolate(String payload) =>
+    Isolate.run(() => html_parser.parse(payload));

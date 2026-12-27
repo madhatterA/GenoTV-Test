@@ -279,6 +279,61 @@ class RouteTable {
     return true;
   }
 
+  /// Demotes a previously confirmed [route] on [target] back to untested when
+  /// an idempotent request times out or hits a network error on that route, so
+  /// a working fallback (such as `proxy`) immediately takes priority on the
+  /// next request without waiting for [failureThreshold] failures.
+  void demoteOnIdempotentFailure(String target, String route) {
+    final current = stateOf(target, route);
+    if (current.result == RouteResult.working) {
+      _states.putIfAbsent(target, () => {})[route] = RouteState(
+        RouteResult.noAnswer,
+        ms: current.ms,
+        checkedAt: _now(),
+      );
+      _notify();
+    }
+  }
+
+  /// Resets transient outage/circuit counters accumulated before or across an
+  /// OS sleep boundary so working routes are not quarantined behind pre-sleep
+  /// cooldowns on resume. Confirmed [RouteResult.working] and explicitly
+  /// [RouteResult.blocked] verdicts remain intact.
+  ///
+  /// Returns the number of transient circuit/failure entries cleared.
+  int resetTransientCircuitsOnResume() {
+    var cleared = 0;
+    final keys = <String>{
+      ..._failures.keys,
+      ..._openUntil.keys,
+      ..._openCount.keys,
+      ..._halfOpenProbeStartedAt.keys,
+    };
+    for (final key in keys) {
+      final parts = key.split('\n');
+      if (parts.length != 2) continue;
+      final target = parts[0];
+      final route = parts[1];
+      final current = stateOf(target, route);
+      if (current.result == RouteResult.blocked) continue;
+      _failures.remove(key);
+      _openUntil.remove(key);
+      _openCount.remove(key);
+      _halfOpenProbeStartedAt.remove(key);
+      if (current.result == RouteResult.noAnswer) {
+        _states[target]?[route] = RouteState.untested;
+      }
+      cleared++;
+    }
+    if (cleared > 0) {
+      logger?.info(
+        'routes: cleared $cleared transient circuit/failure state(s) on resume',
+      );
+      _notify();
+    }
+    return cleared;
+  }
+
   /// Live use: a request over [route] worked. Closes any open/half-open
   /// circuit and resets consecutive failures and exponential cooldown.
   void confirm(String target, String route, {int? ms}) =>

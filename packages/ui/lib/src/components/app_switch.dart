@@ -1,5 +1,7 @@
 import 'package:flutter/widgets.dart';
 
+import '../platform/adaptive_behavior.dart';
+import '../platform/form_factor.dart';
 import '../theme/rivulet_tokens.dart';
 
 /// The visual switch; its containing AppRow owns activation and focus.
@@ -22,15 +24,20 @@ class _AppSwitchState extends State<AppSwitch>
   late final _alignment = AlignmentTween(
     begin: Alignment.centerLeft,
     end: Alignment.centerRight,
-  ).animate(_controller.drive(CurveTween(curve: RivuletMotion.easeOut)));
+  ).animate(_controller.drive(CurveTween(curve: RivuletMotion.spring)));
+
+  bool _instant(BuildContext context) =>
+      AdaptiveBehavior.formFactorOf(context) == FormFactor.tv ||
+      MediaQuery.disableAnimationsOf(context);
 
   @override
   void didUpdateWidget(covariant AppSwitch oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.value != widget.value) {
-      if (MediaQuery.disableAnimationsOf(context)) {
+      if (_instant(context)) {
         _controller.value = widget.value ? 1 : 0;
       } else {
+        _controller.duration = effectiveDuration(context, RivuletMotion.fast);
         widget.value ? _controller.forward() : _controller.reverse();
       }
     }
@@ -45,13 +52,14 @@ class _AppSwitchState extends State<AppSwitch>
   @override
   Widget build(BuildContext context) {
     final colors = RivuletTokens.of(context).colors;
+    final duration = _instant(context)
+        ? Duration.zero
+        : effectiveDuration(context, RivuletMotion.fast);
     return Semantics(
       toggled: widget.value,
       child: AnimatedContainer(
-        duration: MediaQuery.disableAnimationsOf(context)
-            ? RivuletMotion.press
-            : RivuletMotion.fast,
-        curve: RivuletMotion.easeOut,
+        duration: duration,
+        curve: RivuletMotion.spring,
         width: 44,
         height: 28,
         padding: const EdgeInsets.all(RivuletSpacing.s4),

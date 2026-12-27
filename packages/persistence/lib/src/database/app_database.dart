@@ -111,3 +111,48 @@ Future<void> recoverByRenaming({required AppPaths paths}) async {
       '${file.path}.corrupt-${DateTime.now().toUtc().millisecondsSinceEpoch}';
   await file.rename(backupPath);
 }
+
+/// Runs idle SQLite maintenance (`PRAGMA optimize` + pruning orphaned cache
+/// rows older than [maxOrphanAge]). Never deletes user `favourites`,
+/// `playback_progress`, or `next_up` records.
+Future<int> runIdleMaintenance(
+  AppDatabase db, {
+  Duration maxOrphanAge = const Duration(days: 30),
+  DateTime Function()? now,
+}) async {
+  final cutoffMs = (now?.call() ?? DateTime.now())
+      .toUtc()
+      .subtract(maxOrphanAge)
+      .millisecondsSinceEpoch;
+  return db.transaction(() async {
+    final deletedDownloads = await db.customUpdate(
+      'DELETE FROM download_records '
+      'WHERE last_used_at < ? '
+      'AND NOT EXISTS ('
+      '  SELECT 1 FROM stream_library s WHERE s.source_key = download_records.source_key'
+      ') '
+      'AND NOT EXISTS ('
+      '  SELECT 1 FROM playback_progress p WHERE p.last_played_source_key = download_records.source_key'
+      ')',
+      variables: [Variable.withInt(cutoffMs)],
+      updates: {db.downloadRecords},
+      updateKind: UpdateKind.delete,
+    );
+    final deletedResumes = await db.customUpdate(
+      'DELETE FROM torrent_resume '
+      'WHERE updated_at < ? '
+      'AND NOT EXISTS ('
+      '  SELECT 1 FROM stream_library s WHERE instr(lower(s.source_key), lower(torrent_resume.info_hash)) > 0'
+      ') '
+      'AND NOT EXISTS ('
+      '  SELECT 1 FROM playback_progress p WHERE p.last_played_source_key IS NOT NULL '
+      '  AND instr(lower(p.last_played_source_key), lower(torrent_resume.info_hash)) > 0'
+      ')',
+      variables: [Variable.withInt(cutoffMs)],
+      updates: {db.torrentResume},
+      updateKind: UpdateKind.delete,
+    );
+    await db.customStatement('PRAGMA optimize;');
+    return deletedDownloads + deletedResumes;
+  });
+}

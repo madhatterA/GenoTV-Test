@@ -643,5 +643,47 @@ void main() {
         expect(find.byType(PlayerScreen), findsOneWidget);
       },
     );
+
+    testWidgets(
+      'HLS stream shows Info button, source details popover, and Stats for nerds',
+      (tester) async {
+        await setLogicalSize(tester, const Size(1280, 800));
+        final hls = PlayerStatsSource(
+          kind: SourceKind.hlsUrl,
+          uri: Uri.parse('https://cdn.example/master.m3u8'),
+          providerName: 'ExampleHLS',
+        );
+        await tester.pumpWidget(_player(hls));
+        await tester.pump();
+        expect(find.byKey(const ValueKey('player-box-stats')), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('player-box-stats')));
+        await tester.pumpAndSettle(const Duration(milliseconds: 100));
+        expect(find.byKey(const ValueKey('stats-popover')), findsOneWidget);
+        expect(find.text('ExampleHLS'), findsOneWidget);
+        expect(find.text('cdn.example'), findsOneWidget);
+        expect(find.text('HTTPS'), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('stats-advanced')));
+        await tester.pumpAndSettle(const Duration(milliseconds: 100));
+        expect(find.byKey(const ValueKey('stats-overlay')), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Options -> Info tab offers Stats for nerds button even for local files',
+      (tester) async {
+        await setLogicalSize(tester, const Size(1280, 800));
+        await tester.pumpWidget(_player(_source(SourceKind.localFile, null)));
+        await tester.pump();
+        expect(find.byKey(const ValueKey('player-box-stats')), findsNothing);
+        await tester.tap(find.byKey(const ValueKey('player-box-options')));
+        await tester.pumpAndSettle(const Duration(milliseconds: 100));
+        await tester.tap(find.byKey(const ValueKey('options-section-Info')));
+        await tester.pumpAndSettle(const Duration(milliseconds: 100));
+        expect(find.byKey(const ValueKey('info-open-stats')), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('info-open-stats')));
+        await tester.pumpAndSettle(const Duration(milliseconds: 100));
+        expect(find.byKey(const ValueKey('stats-overlay')), findsOneWidget);
+      },
+    );
   });
 }

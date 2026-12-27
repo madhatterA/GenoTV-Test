@@ -1,9 +1,10 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:contracts/contracts.dart';
 import 'package:core/core.dart';
-import 'package:ui/ui.dart' show InputTiming;
+import 'package:ui/ui.dart' show InputTiming, ThumbnailPreviewController;
 import 'package:transport/transport.dart' show HlsThroughputSource, OriginFailureSource, PlaybackLedger, StreamSourceImpl;
 import 'package:platform_services/platform_services.dart'
     show
@@ -12,9 +13,15 @@ import 'package:platform_services/platform_services.dart'
         detectAudioCapability,
         planAudio;
 import 'package:playback/playback.dart'
-    show applyPreferredTracks, engineAudioOutputDriver, engineDecoderCodecs;
+    show
+        applyPreferredTracks,
+        engineAudioOutputDriver,
+        engineDecoderCodecs,
+        warmUpPlaybackController;
 import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier, VoidCallback, visibleForTesting;
+import 'package:flutter/painting.dart' show MemoryImage;
 
+import 'frame_stall_log.dart';
 import 'hls_abr.dart';
 import 'hls_start.dart';
 import 'hls_subtitles.dart';
@@ -64,7 +71,10 @@ final class PlaybackSession {
     required SourceSpec source,
     required this.controllerFactory,
     this.releaseController,
+    this.reclaimIdleEngine,
     this.isReusedController,
+    this.captureTransportWatermark,
+    this.revokeTransportGeneration,
     this.progress,
     this.onProgressSaved,
     this.policy,
@@ -76,9 +86,23 @@ final class PlaybackSession {
     this.playbackLedger,
     this.insight,
     this.subtitleFont = 'DejaVu Sans',
-  }) {
+    this.httpPreflight,
+    @visibleForTesting this.warmUpController,
+    @visibleForTesting this.enableHwDecodeStallRecovery,
+    @visibleForTesting this.clock,
+    @visibleForTesting Duration hwDecodeStallThreshold = const Duration(
+      seconds: 4,
+    ),
+    @visibleForTesting Duration hwDecodeRecoveryTimeout = const Duration(
+      seconds: 6,
+    ),
+  }) : _hwDecodeMonitor = HwDecodeStallMonitor(
+         stallThreshold: hwDecodeStallThreshold,
+         recoveryTimeout: hwDecodeRecoveryTimeout,
+       ) {
     _media = media;
     _source = source;
+    _syncThumbnailPreview();
   }
 
   /// The item now playing; changes when auto-play moves to the next episode.
@@ -87,7 +111,20 @@ final class PlaybackSession {
   final StreamSource streamSource;
   final PlaybackControllerFactory controllerFactory;
   final Future<void> Function(PlaybackController)? releaseController;
+  final Future<bool> Function()? reclaimIdleEngine;
   final bool Function(PlaybackController)? isReusedController;
+
+  /// Captures the monotonic `(hlsGeneration, httpGeneration)` watermark right
+  /// after a transport handle opens so closing this session deterministically
+  /// revokes all leases belonging to generation `<=` this watermark without
+  /// touching newer generations.
+  final ({int hlsGeneration, int httpGeneration}) Function()?
+  captureTransportWatermark;
+
+  /// Revokes all remaining transport leases/sockets belonging to generations
+  /// `<= hlsGeneration` / `<= httpGeneration`.
+  final void Function({required int hlsGeneration, required int httpGeneration})?
+  revokeTransportGeneration;
   final ProgressRepository? progress;
 
   /// Called after the final position is saved on close (Home re-reads Continue watching).
@@ -119,6 +156,42 @@ final class PlaybackSession {
 
   /// Live diagnostics and custom-option notes for the Advanced page.
   final PlaybackInsight? insight;
+
+  /// Optional lightweight HTTP preflight probe returning the HTTP status code
+  /// (or `null` when inconclusive/unsupported). Returning 401/403/404/410 fails
+  /// fast before engine or surface creation; returning 2xx unlocks concurrent
+  /// `StreamSource.open` + engine/surface warm-up.
+  final Future<int?> Function(Uri uri, Map<String, String> headers)?
+  httpPreflight;
+
+  /// Optional engine/surface warm-up hook (defaults to
+  /// [warmUpPlaybackController]).
+  final Future<void> Function(PlaybackController controller)? warmUpController;
+
+  /// Overrides platform detection for 4K60 HEVC hardware decode stall recovery
+  /// (defaults to `Platform.isAndroid`).
+  final bool? enableHwDecodeStallRecovery;
+
+  /// Injectable clock for deterministic stall-recovery testing.
+  final DateTime Function()? clock;
+  final HwDecodeStallMonitor _hwDecodeMonitor;
+  Timer? _hwDecodeTimer;
+  Map<String, String> _latestDiagnostics = const {};
+  Uri? _lastOpenUri;
+  Map<String, String> _lastOpenEngineOptions = const {};
+  bool _hwDecodeRecovering = false;
+  final ValueNotifier<String?> _decodeFallbackReason = ValueNotifier<String?>(
+    null,
+  );
+  final ValueNotifier<bool> _decodeStallWarning = ValueNotifier<bool>(false);
+
+  /// Explicit fallback reason when a struggling hardware decoder steps down
+  /// (e.g. `mediacodec` -> `mediacodec-copy`), or `null` on the primary path.
+  ValueListenable<String?> get decodeFallbackReason => _decodeFallbackReason;
+
+  /// True when playback remained stalled at `0:00` even after bounded decode
+  /// recovery, signaling UI to show a localized lower-resolution banner.
+  ValueListenable<bool> get decodeStallWarning => _decodeStallWarning;
   StreamSubscription<Map<String, String>>? _diagnosticsSubscription;
 
   // Background preload: the next episode and its already opened source.
@@ -128,12 +201,20 @@ final class PlaybackSession {
   bool _preloadTried = false;
   bool _preloadCancelled = false;
   int _generation = 0;
+  static int _nextTransportGeneration = 0;
+  int _transportGeneration = 0;
+  int _openedHlsWatermark = 0;
+  int _openedHttpWatermark = 0;
   bool _hasConfirmedPlayback = false;
   Duration? _confirmedPosition;
   Duration? _confirmedDuration;
   bool _terminalErrorCheckpointed = false;
 
   int get generation => _generation;
+
+  /// Monotonic global session/transport generation counter across all
+  /// [PlaybackSession] instances.
+  int get transportGeneration => _transportGeneration;
 
   final StreamController<PlaybackSessionSnapshot> _updates =
       StreamController<PlaybackSessionSnapshot>.broadcast();
@@ -185,6 +266,48 @@ final class PlaybackSession {
 
   /// Plain-text audio path of the playing track, for the Info tab.
   ValueListenable<String?> get audioOutput => _audioOutput;
+  ThumbnailPreviewController? _thumbnailPreview;
+
+  /// Optional local `.bif` sidecar preview controller (`null` for remote
+  /// streams). Never downloads or generates storyboards.
+  ThumbnailPreviewController? get thumbnailPreview => _thumbnailPreview;
+
+  /// Reads a local `.bif` sidecar beside a [SourceKind.localFile] source;
+  /// returns `null` for non-local streams or missing/unreadable files.
+  static Future<Uint8List?> readLocalBifSidecar(SourceSpec source) async {
+    if (source.kind != SourceKind.localFile) return null;
+    try {
+      final path = source.uri.isScheme('file')
+          ? source.uri.toFilePath()
+          : source.uri.path;
+      if (path.isEmpty) return null;
+      final dot = path.lastIndexOf('.');
+      final stem = dot > path.lastIndexOf(Platform.pathSeparator)
+          ? path.substring(0, dot)
+          : path;
+      for (final candidate in <String>['$stem.bif', '$path.bif']) {
+        final file = File(candidate);
+        if (await file.exists()) return await file.readAsBytes();
+      }
+      return null;
+    } on FileSystemException {
+      return null;
+    }
+  }
+
+  void _syncThumbnailPreview() {
+    if (_source.kind == SourceKind.localFile) {
+      final controller = _thumbnailPreview ??= ThumbnailPreviewController(
+        fetchBifBytes: (_) => readLocalBifSidecar(_source),
+        decodeFrame: (bytes) async => MemoryImage(bytes),
+      );
+      controller.onItemChanged();
+    } else {
+      _thumbnailPreview?.dispose();
+      _thumbnailPreview = null;
+    }
+  }
+
   late SourceSpec _source;
 
   /// Started when [start] begins; the `open-timing` lines for the player's first duration and first playing
@@ -192,6 +315,7 @@ final class PlaybackSession {
   final Stopwatch _openClock = Stopwatch();
   bool _loggedDuration = false;
   bool _loggedPlaying = false;
+  String? _pendingReadaheadRampTarget;
 
   /// Completes when the default track-selection pass for the opened file has
   /// finished (never throws).
@@ -244,6 +368,9 @@ final class PlaybackSession {
     }
 
     final gen = ++_generation;
+    _transportGeneration = ++_nextTransportGeneration;
+    _openedHlsWatermark = 0;
+    _openedHttpWatermark = 0;
     _preloadCancelled = false;
     _hasConfirmedPlayback = false;
     _confirmedPosition = null;
@@ -299,50 +426,219 @@ final class PlaybackSession {
                 def.id: values.read<Object>(def),
           };
     final remember = values == null || rememberPositionOf(values);
-    PlaybackProgress? saved;
-    try {
-      if (remember) saved = await progress?.get(media.id);
-    } catch (error, stack) {
-      _progressFailure = UnexpectedFailure(cause: error, stack: stack);
-      _emit();
+    final isHttpLike =
+        _source.kind == SourceKind.httpUrl || _source.kind == SourceKind.hlsUrl;
+    final preflightHeaders = headers.isEmpty ? _source.headers : headers;
+
+    // Optional injected HTTP preflight (tests/overrides): production HTTP opens
+    // skip any duplicate serial HEAD handshake and let StreamSource.open()
+    // (RangeSupportProbe) validate the origin on a single connection before
+    // instantiating mpv or mounting native VideoSurface.
+    bool httpPreflightCleared = false;
+    if (isHttpLike) {
+      final probe = httpPreflight;
+      if (probe != null) {
+        final status = await probe(_source.uri, preflightHeaders);
+        if (_disposed) throw const PlaybackSessionClosed();
+        if (status != null && const {401, 403, 404, 410}.contains(status)) {
+          throw TransportFailure.httpUnreachable(
+            cause: 'HTTP preflight returned $status for ${_source.uri}',
+          );
+        }
+        if (status != null && status >= 200 && status < 300) {
+          httpPreflightCleared = true;
+        }
+      }
     }
+
     _preloadTried = false;
     final preloaded = _preloadHandle;
-    final StreamHandle handle;
-    if (preloaded != null && identical(_preloadNext?.source, _source)) {
-      handle = preloaded;
+    final usePreloaded =
+        preloaded != null && identical(_preloadNext?.source, _source);
+    if (usePreloaded) {
       _preloadHandle = null;
       _preloadNext = null;
     } else {
       await _dropPreload();
-      handle = await streamSource.open(
-        _source,
-        options: values == null
-            ? const TransportOptions()
-            : transportOptionsFor(values),
-      );
     }
-    InputTiming.flowMark('play', 'handle'); // transport handle ready
-    final terminalFailure = await _terminalHandleFailure(handle);
-    if (terminalFailure != null) {
-      await handle.dispose();
-      throw terminalFailure;
+
+    Future<PlaybackProgress?> loadProgress() async {
+      if (!remember || progress == null) return null;
+      try {
+        return await progress!.get(media.id);
+      } catch (error, stack) {
+        _progressFailure = UnexpectedFailure(cause: error, stack: stack);
+        _emit();
+        return null;
+      }
     }
-    // Two engines must not hold the hardware decoder and audio device at once
-    // (Mi Box: the next clip's MediaCodec and AudioTrack failed while the last
-    // player was still closing, log 2026-11-09 APP-06).
-    await _closing.timeout(
+
+    Future<StreamHandle> openTransport() async {
+      if (usePreloaded) return preloaded;
+      final options = values == null
+          ? const TransportOptions()
+          : transportOptionsFor(values);
+      StreamHandle opened;
+      try {
+        opened = await streamSource.open(_source, options: options);
+      } on TransportFailure catch (error) {
+        if (error.code != 'transport.memory.insufficient' ||
+            reclaimIdleEngine == null) {
+          rethrow;
+        }
+        final reclaimed = await reclaimIdleEngine!();
+        if (!reclaimed) rethrow;
+        logger?.info(
+          'Reclaimed idle retained engine after transport.memory.insufficient; retrying stream open',
+        );
+        // Allow loopback relay teardown to observe client disconnect and release its lease.
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        opened = await streamSource.open(_source, options: options);
+      }
+      final watermark = captureTransportWatermark?.call();
+      if (watermark != null) {
+        if (watermark.hlsGeneration > _openedHlsWatermark) {
+          _openedHlsWatermark = watermark.hlsGeneration;
+        }
+        if (watermark.httpGeneration > _openedHttpWatermark) {
+          _openedHttpWatermark = watermark.httpGeneration;
+        }
+      }
+      return opened;
+    }
+
+    Future<void> waitClosing() => _closing.timeout(
       _closingWait,
       onTimeout: () => logger?.warn(
         'previous player still closing after ${_closingWait.inSeconds} s; opening anyway',
       ),
     );
-    // Closed while the source was opening (Back during opening): nothing else owns this handle.
-    if (_disposed) {
-      await handle.dispose();
-      throw const PlaybackSessionClosed();
+
+    final canOverlapEngineWarmUp = !isHttpLike || httpPreflightCleared;
+    PlaybackProgress? saved;
+    StreamHandle? openedHandle;
+    PlaybackController? warmedController;
+    final warmUp = warmUpController ?? warmUpPlaybackController;
+
+    if (canOverlapEngineWarmUp) {
+      Object? firstError;
+      StackTrace? firstStack;
+      void recordError(Object error, StackTrace stack) {
+        firstError ??= error;
+        firstStack ??= stack;
+      }
+
+      final progressFuture = loadProgress();
+      final audioFuture = policy != null && _pcmAudioModel == null
+          ? _detectAudioModels().then<(AudioCapabilityModel, AudioCapabilityModel)?>(
+              (models) => models,
+              onError: (Object error, StackTrace stack) {
+                recordError(error, stack);
+                return null;
+              },
+            )
+          : Future<(AudioCapabilityModel, AudioCapabilityModel)?>.value(null);
+      final transportFuture = openTransport().then<StreamHandle?>(
+        (h) {
+          openedHandle = h;
+          return h;
+        },
+        onError: (Object error, StackTrace stack) {
+          recordError(error, stack);
+          return null;
+        },
+      );
+      final engineFuture = () async {
+        try {
+          await waitClosing();
+          if (_disposed || firstError != null) return;
+          final c = controllerFactory();
+          warmedController = c;
+          await warmUp(c);
+        } catch (error, stack) {
+          recordError(error, stack);
+        }
+      }();
+
+      final results = await Future.wait<Object?>([
+        progressFuture,
+        audioFuture,
+        transportFuture,
+        engineFuture,
+      ]);
+      saved = results[0] as PlaybackProgress?;
+      final detectedModels =
+          results[1] as (AudioCapabilityModel, AudioCapabilityModel)?;
+      if (detectedModels != null) {
+        _pcmAudioModel = detectedModels.$1;
+        _audioModel = detectedModels.$2;
+      }
+
+      Future<void> teardownOverlap() async {
+        final c = warmedController;
+        warmedController = null;
+        if (c != null) {
+          final release = releaseController;
+          if (release == null) {
+            await c.dispose();
+          } else {
+            await release(c);
+          }
+        }
+        final h = openedHandle;
+        openedHandle = null;
+        if (h != null) await h.dispose();
+      }
+
+      if (firstError != null) {
+        await teardownOverlap();
+        if (_disposed && firstError is! PlaybackSessionClosed) {
+          throw const PlaybackSessionClosed();
+        }
+        Error.throwWithStackTrace(firstError!, firstStack!);
+      }
+      if (_disposed || openedHandle == null || warmedController == null) {
+        await teardownOverlap();
+        throw const PlaybackSessionClosed();
+      }
+      InputTiming.flowMark('play', 'handle'); // transport handle ready
+      final terminalFailure = await _terminalHandleFailure(openedHandle!);
+      if (terminalFailure != null) {
+        await teardownOverlap();
+        throw terminalFailure;
+      }
+    } else {
+      final progressFuture = loadProgress();
+      try {
+        openedHandle = await openTransport();
+      } catch (_) {
+        // loadProgress() swallows its own errors into _progressFailure; wait for
+        // it cleanly so no work leaks, then rethrow the original TransportFailure
+        // directly instead of wrapping it in ParallelWaitError.
+        await progressFuture;
+        rethrow;
+      }
+      saved = await progressFuture;
+      InputTiming.flowMark('play', 'handle'); // transport handle ready
+      final terminalFailure = await _terminalHandleFailure(openedHandle);
+      if (terminalFailure != null) {
+        await openedHandle.dispose();
+        throw terminalFailure;
+      }
+      // Two engines must not hold the hardware decoder and audio device at once
+      // (Mi Box: the next clip's MediaCodec and AudioTrack failed while the last
+      // player was still closing, log 2026-11-09 APP-06).
+      await waitClosing();
+      // Closed while the source was opening (Back during opening): nothing else owns this handle.
+      if (_disposed) {
+        await openedHandle.dispose();
+        throw const PlaybackSessionClosed();
+      }
+      warmedController = controllerFactory();
     }
-    final controller = controllerFactory();
+
+    final handle = openedHandle!;
+    final controller = warmedController!;
     _handle = handle;
     _controller = controller;
     _resources?.mark('handleAcquired');
@@ -414,23 +710,52 @@ final class PlaybackSession {
       _deferredAudioChannels = null;
       _openHeaders = headers.isEmpty ? _source.headers : headers;
       _resources?.route(playUri);
+      final isDirectHttp = _source.kind == SourceKind.httpUrl;
+      final baseOpenEngineOptions = values == null
+          ? const <String, String>{}
+          : <String, String>{
+              ...engineOptionsFor(
+                values,
+                scope: {
+                  ...changedEngineSettings(values),
+                  if (reused) ...renderingEngineSettings(),
+                },
+              ),
+              ...preOpenAudio,
+              ...subtitleEngineOptionsFor(values, defaultFont: subtitleFont),
+            };
+      String? rampTarget;
+      final openEngineOptions = Map<String, String>.of(baseOpenEngineOptions);
+      if (values != null && isDirectHttp) {
+        final preset = values.read<String>(settingById('playback.cachePreset'));
+        final customReadAhead = values.read<double>(
+          settingById('playback.readAhead'),
+        );
+        final target = customReadAhead > 0
+            ? customReadAhead.round()
+            : switch (preset) {
+                'Balanced' => 120,
+                'Large' => 60,
+                _ => 0,
+              };
+        if (preset != 'Low latency' && target > 2) {
+          openEngineOptions['demuxer-readahead-secs'] = '2';
+          rampTarget = '$target';
+        }
+      }
+      _pendingReadaheadRampTarget = rampTarget;
+      _lastOpenUri = playUri;
+      _lastOpenEngineOptions = openEngineOptions;
+      _hwDecodeMonitor.reset();
+      _hwDecodeRecovering = false;
+      _decodeFallbackReason.value = null;
+      _decodeStallWarning.value = false;
+      insight?.setDecodeFallbackReason(null);
       await controller.open(
         playUri,
         headers: _openHeaders,
         startAt: resumeAt ?? await _resumePosition(saved, values),
-        engineOptions: values == null
-            ? const {}
-            : {
-                ...engineOptionsFor(
-                  values,
-                  scope: {
-                    ...changedEngineSettings(values),
-                    if (reused) ...renderingEngineSettings(),
-                  },
-                ),
-                ...preOpenAudio,
-                ...subtitleEngineOptionsFor(values, defaultFont: subtitleFont),
-              },
+        engineOptions: openEngineOptions,
       );
       if (_disposed || gen != _generation) throw const PlaybackSessionClosed();
       if (controller.currentState.failure case final openFailure?) {
@@ -449,10 +774,13 @@ final class PlaybackSession {
       if (hls != null && hls.subtitles.isNotEmpty) unawaited(_loadHlsSubtitles(controller, hls.subtitles));
       _diagnosticsSubscription = controller.diagnostics.listen(
         (raw) {
+          _latestDiagnostics = raw;
           _resources?.video(raw);
           insight?.update(raw);
+          _checkHwDecodeStall();
         },
       );
+      _startHwDecodeWatch();
       if (values != null) await _applyCustomOptions(controller, values);
       if (values != null) await _applyAudioSettings(controller, values);
       if (_disposed) throw const PlaybackSessionClosed();
@@ -970,7 +1298,7 @@ final class PlaybackSession {
         (_pcmAudioModel != null && _pcmAudioModel!.maxPcmChannels > 0
             ? _pcmAudioModel!.maxPcmChannels
             : null);
-    return audioEngineOptionsFor(
+    final options = audioEngineOptionsFor(
       values,
       plan: plan,
       info: info,
@@ -988,6 +1316,13 @@ final class PlaybackSession {
       maxChannels: maxChannels,
       nextVideo: _audioNextVideo,
     );
+    // When Windows has no active audio endpoint, WASAPI fails to open and mpv
+    // deselects the audio track (and aborts audio-only files with reason 4).
+    // Falling back to the null sink keeps audio decoding and tracks intact.
+    if (Platform.isWindows && audio != null && devices.isEmpty) {
+      return {...options, 'ao': 'null', 'audio-spdif': ''};
+    }
+    return options;
   }
 
   Future<void> _applyAudioSettings(
@@ -1056,9 +1391,16 @@ final class PlaybackSession {
   ) async {
     final audio = policy?.audio;
     if (audio == null) return null;
-    final models = await _detectAudioModels();
-    _pcmAudioModel = models.$1;
-    final model = _audioModel = models.$2;
+    final AudioCapabilityModel pcmModel;
+    final AudioCapabilityModel model;
+    if (_pcmAudioModel != null && _audioModel != null) {
+      pcmModel = _pcmAudioModel!;
+      model = _audioModel!;
+    } else {
+      final models = await _detectAudioModels();
+      pcmModel = _pcmAudioModel = models.$1;
+      model = _audioModel = models.$2;
+    }
     final decoders = _decoders = await engineDecoderCodecs(controller);
     final values = settings?.values;
     if (values == null) return audioRankFor(audio, model, decoders);
@@ -1066,7 +1408,7 @@ final class PlaybackSession {
       final plan = planAudio(
         track,
         model,
-        pcmModel: models.$1,
+        pcmModel: pcmModel,
         decoders: decoders,
         overrides: audioPlanOverridesFor(
           values,
@@ -1090,6 +1432,7 @@ final class PlaybackSession {
     await _closeCurrent();
     if (media != null) _media = media;
     _source = next;
+    _syncThumbnailPreview();
     await start(resumeAt: resumeAt);
   }
 
@@ -1117,6 +1460,8 @@ final class PlaybackSession {
       unawaited(_preloadFuture?.catchError((Object _) {}));
       await _dropPreload();
       await _closeCurrent();
+      _thumbnailPreview?.dispose();
+      _thumbnailPreview = null;
       await _updates.close();
     } finally {
       closed.complete();
@@ -1188,6 +1533,14 @@ final class PlaybackSession {
     await _mediaInfoSubscription?.cancel();
     await _diagnosticsSubscription?.cancel();
     _diagnosticsSubscription = null;
+    _hwDecodeTimer?.cancel();
+    _hwDecodeTimer = null;
+    _latestDiagnostics = const {};
+    _hwDecodeRecovering = false;
+    _hwDecodeMonitor.reset();
+    _decodeFallbackReason.value = null;
+    _decodeStallWarning.value = false;
+    insight?.setDecodeFallbackReason(null);
     _abrTimer?.cancel();
     _abrTimer = null;
     await _abrSamples?.cancel();
@@ -1228,6 +1581,16 @@ final class PlaybackSession {
       await handle.dispose();
       resources?.mark('handleReleased');
     }
+    final hlsWatermark = _openedHlsWatermark;
+    final httpWatermark = _openedHttpWatermark;
+    _openedHlsWatermark = 0;
+    _openedHttpWatermark = 0;
+    if (hlsWatermark > 0 || httpWatermark > 0) {
+      revokeTransportGeneration?.call(
+        hlsGeneration: hlsWatermark,
+        httpGeneration: httpWatermark,
+      );
+    }
   }
 
   void _onState(PlaybackState state) {
@@ -1253,6 +1616,25 @@ final class PlaybackSession {
       _resources?.mark('firstPlaying');
       InputTiming.flowMark('play', 'first_frame');
       timing?.info('+${_openClock.elapsedMilliseconds} ms player first frame (playing)');
+      final rampTarget = _pendingReadaheadRampTarget;
+      final activeController = _controller;
+      if (rampTarget != null && activeController != null && !_disposed) {
+        _pendingReadaheadRampTarget = null;
+        final gen = _generation;
+        unawaited(
+          activeController
+              .setEngineOptions({'demuxer-readahead-secs': rampTarget})
+              .catchError((Object error, StackTrace stack) {
+                if (!_disposed && gen == _generation) {
+                  logger?.warn(
+                    'readahead ramp failed',
+                    error: error,
+                    stack: stack,
+                  );
+                }
+              }),
+        );
+      }
     }
     final stopped = _wasPlaying && !state.isPlaying;
     _wasPlaying = state.isPlaying;
@@ -1270,6 +1652,7 @@ final class PlaybackSession {
       _pendingSeek = null;
     }
     _updateAudioLine(state);
+    _checkHwDecodeStall();
     _emit();
     // A reopen resets the state to 0: that is not where the viewer stopped.
     if (stopped && !_switching) unawaited(_saveProgress());
@@ -1375,6 +1758,13 @@ final class PlaybackSession {
             ),
           );
     _audioOutput.value = audioOutputLine(track, plan);
+    if (plan.reason != null || plan.lost.isNotEmpty) {
+      logger?.info(
+        'audio plan step=${plan.step.name} codec=${plan.outputCodec} '
+        'channels=${plan.channels} fallbackReason=${plan.reason ?? '-'} '
+        'lost=${plan.lost.join(',')}',
+      );
+    }
     final controller = _controller;
     if (controller == null) return;
     unawaited(
@@ -1580,6 +1970,127 @@ final class PlaybackSession {
     } catch (error, stack) {
       _progressFailure = UnexpectedFailure(cause: error, stack: stack);
       _emit();
+    }
+  }
+
+  bool get _hwDecodeWatchEnabled =>
+      enableHwDecodeStallRecovery ?? Platform.isAndroid;
+
+  void _startHwDecodeWatch() {
+    _hwDecodeTimer?.cancel();
+    if (!_hwDecodeWatchEnabled) return;
+    _hwDecodeTimer = Timer.periodic(
+      const Duration(seconds: 1),
+      (_) => _checkHwDecodeStall(),
+    );
+  }
+
+  /// Evaluates whether a constrained hardware decoder is stuck at `0:00` with
+  /// buffered data ready and triggers at most one bounded `hwdec` fallback
+  /// reopen before surfacing a lower-resolution warning.
+  @visibleForTesting
+  void checkHwDecodeStallNow() => _checkHwDecodeStall();
+
+  void _checkHwDecodeStall() {
+    if (!_hwDecodeWatchEnabled ||
+        _disposed ||
+        !_engineReady ||
+        _switching ||
+        _hwDecodeRecovering) {
+      return;
+    }
+    final controller = _controller;
+    if (controller == null) return;
+    final state = _playback;
+    if (state.position > Duration.zero) {
+      _hwDecodeMonitor.observe(
+        now: clock?.call() ?? DateTime.now(),
+        position: state.position,
+        isPlaying: state.isPlaying,
+        dataReady: true,
+        hwdecCurrent: _latestDiagnostics['hwdec-current'],
+      );
+      _hwDecodeTimer?.cancel();
+      _hwDecodeTimer = null;
+      return;
+    }
+    final dataReady =
+        state.bufferedAhead > Duration.zero ||
+        (_sourceStatus?.available.ranges.isNotEmpty ?? false) ||
+        (_latestDiagnostics['demuxer-cache-duration'] != null &&
+            (double.tryParse(_latestDiagnostics['demuxer-cache-duration']!) ??
+                    0) >
+                0);
+    final decision = _hwDecodeMonitor.observe(
+      now: clock?.call() ?? DateTime.now(),
+      position: state.position,
+      isPlaying: state.isPlaying,
+      dataReady: dataReady,
+      hwdecCurrent: _latestDiagnostics['hwdec-current'],
+      width:
+          _audioInfo?.width ??
+          int.tryParse(_latestDiagnostics['video-params/w'] ?? ''),
+      height:
+          _audioInfo?.height ??
+          int.tryParse(_latestDiagnostics['video-params/h'] ?? ''),
+      fps: _audioInfo?.frameRate,
+      videoCodec:
+          _audioInfo?.videoCodec ?? _latestDiagnostics['video-codec'],
+    );
+    switch (decision.action) {
+      case HwDecodeStallAction.none:
+        return;
+      case HwDecodeStallAction.fallbackToCopy:
+      case HwDecodeStallAction.fallbackToSoftware:
+        final reason = decision.fallbackReason!;
+        final targetHwdec = decision.targetHwdec!;
+        _decodeFallbackReason.value = reason;
+        insight?.setDecodeFallbackReason(reason);
+        logger?.warn('hwdec stall recovery: $reason');
+        unawaited(_recoverHwDecodeStall(controller, targetHwdec));
+      case HwDecodeStallAction.warnLowerResolution:
+        final reason = decision.fallbackReason!;
+        _decodeFallbackReason.value = reason;
+        _decodeStallWarning.value = true;
+        insight?.setDecodeFallbackReason(reason);
+        logger?.warn('hwdec sustained stall: $reason');
+        _hwDecodeTimer?.cancel();
+        _hwDecodeTimer = null;
+        unawaited(
+          controller.pause().catchError((Object _, StackTrace _) {}),
+        );
+        _emit();
+    }
+  }
+
+  Future<void> _recoverHwDecodeStall(
+    PlaybackController controller,
+    String targetHwdec,
+  ) async {
+    final uri = _lastOpenUri;
+    if (uri == null || _disposed || !identical(controller, _controller)) return;
+    _hwDecodeRecovering = true;
+    try {
+      final retryOptions = Map<String, String>.of(_lastOpenEngineOptions)
+        ..['hwdec'] = targetHwdec
+        ..['vd-lavc-software-fallback'] = 'yes';
+      _lastOpenEngineOptions = retryOptions;
+      await controller.open(
+        uri,
+        headers: _openHeaders,
+        startAt: Duration.zero,
+        engineOptions: retryOptions,
+      );
+      if (_disposed || !identical(controller, _controller)) return;
+      await controller.play();
+    } catch (error, stack) {
+      logger?.warn(
+        'hwdec stall recovery reopen failed',
+        error: error,
+        stack: stack,
+      );
+    } finally {
+      _hwDecodeRecovering = false;
     }
   }
 

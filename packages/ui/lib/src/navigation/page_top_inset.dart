@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/widgets.dart';
 
 import '../l10n/app_text.dart' show isFarsi;
@@ -27,6 +29,26 @@ Rect menuSlotOf(BuildContext context) {
     0,
     AdaptiveBehavior.sizesOf(context).menuPillHeight,
   );
+}
+
+/// Trailing (right-edge) space a top-row header reserves so its title and
+/// actions never overlap the shell's floating search button or a right-side
+/// Farsi/RTL back button.
+double pageHeaderTrailingInsetOf(
+  BuildContext context, {
+  bool showBackButton = false,
+}) {
+  final gutter = RivuletSpacing.gutterOf(context);
+  final search = AppShellScope.searchRectOf(context);
+  final searchInset = search != Rect.zero
+      ? (MediaQuery.sizeOf(context).width - search.left) + RivuletSpacing.s16
+      : 0.0;
+  final rtlBack =
+      isFarsi(context) || Directionality.of(context) == TextDirection.rtl;
+  final backInset = showBackButton && rtlBack
+      ? gutter + menuBackSlotOf(context) + RivuletSpacing.s8
+      : 0.0;
+  return math.max(gutter, math.max(searchInset, backInset));
 }
 
 /// Width the pill gives up on the left on a page that has a back button: the

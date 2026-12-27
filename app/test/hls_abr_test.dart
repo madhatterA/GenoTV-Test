@@ -114,5 +114,42 @@ void main() {
       at(a, 0, buffer: 0, buffering: true);
       expect(at(a, 3, buffer: 0, buffering: true)?.to, 0);
     });
+
+    test('S51: cold-start capped rendition upshifts smoothly to 4K once stable bandwidth is measured', () {
+      final variants = [
+        HlsVariant(
+          uri: Uri.parse('https://x/720.m3u8'),
+          bandwidth: 3000000,
+          height: 720,
+          codecs: 'avc1.64002a,mp4a.40.2',
+        ),
+        HlsVariant(
+          uri: Uri.parse('https://x/1080.m3u8'),
+          bandwidth: 5500000,
+          height: 1080,
+          codecs: 'avc1.64002a,mp4a.40.2',
+        ),
+        HlsVariant(
+          uri: Uri.parse('https://x/2160.m3u8'),
+          bandwidth: 20000000,
+          height: 2160,
+          codecs: 'avc1.64002a,mp4a.40.2',
+        ),
+      ];
+      final coldStart = pickVariant(HlsMaster(variants, const {}, const {}));
+      expect(coldStart.height, 720);
+      final a = HlsAbr(variants, coldStart);
+      a.estimator.seed(35e6);
+      expect(a.estimator.canEstimate, isTrue);
+      // Feed high-speed segment completions (~40 Mbps).
+      for (var i = 0; i < 4; i++) {
+        a.onSample(5000000, 1000, 40);
+      }
+      expect(at(a, 0), isNull);
+      final up1 = at(a, 60)!;
+      expect((up1.kind, a.levels[up1.to].height), ('up', 1080));
+      final up2 = at(a, 120)!;
+      expect((up2.kind, a.levels[up2.to].height), ('up', 2160));
+    });
   });
 }

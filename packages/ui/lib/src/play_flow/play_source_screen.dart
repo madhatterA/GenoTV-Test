@@ -55,6 +55,7 @@ class PlaySourceScreen extends StatefulWidget {
     this.onOtherSources,
     this.backdropArtwork,
     this.onLogin,
+    this.onProviderLogin,
     super.key,
   });
 
@@ -87,6 +88,10 @@ class PlaySourceScreen extends StatefulWidget {
 
   /// Opens Settings → Providers; with it, a signed-out provider row and its failed panel show Login.
   final VoidCallback? onLogin;
+
+  /// Opens Settings → Providers focused on a specific provider ID when supplied.
+  /// Falls back to [onLogin] when null.
+  final ValueChanged<String>? onProviderLogin;
 
   @override
   State<PlaySourceScreen> createState() => _PlaySourceScreenState();
@@ -179,8 +184,56 @@ class _PlaySourceScreenState extends State<PlaySourceScreen> {
     }
   }
 
+  /// Width below which the side-by-side split collapses into single-pane
+  /// master-detail (providers list -> selected provider's streams with back).
+  static const double _narrowBreakpoint = 720;
+
+  /// Responsive width for the providers pane in the side-by-side split layout.
+  /// Shrinks smoothly both in pixels and as a fraction of [availableWidth]
+  /// (28% on wide desktop down to 22% at medium widths, clamped to [220, 360])
+  /// so provider names remain legible while the stream list keeps the majority
+  /// of horizontal space.
+  static double _providersPaneWidth(double availableWidth) {
+    final t = ((availableWidth - 600) / (1200 - 600)).clamp(0.0, 1.0);
+    final fraction = 0.22 + (0.28 - 0.22) * t;
+    return (availableWidth * fraction).clamp(220.0, 360.0);
+  }
+
+  /// Tracks whether the user backed out to the providers list while in narrow
+  /// mode when the caller keeps `selectedProviderId` populated (for example,
+  /// after resizing a desktop window down to phone width without clearing state).
+  bool _narrowShowProviders = false;
+
+  bool _isNarrowFor(BuildContext context) {
+    final sizes = AdaptiveBehavior.sizesOf(context);
+    return sizes.formFactor == FormFactor.phone ||
+        MediaQuery.sizeOf(context).width < _narrowBreakpoint;
+  }
+
+  bool _isViewingStreams(BuildContext context) =>
+      _isNarrowFor(context) &&
+      widget.selectedProviderId != null &&
+      !_narrowShowProviders;
+
+  bool _rtlBack(BuildContext context) =>
+      isFarsi(context) || Directionality.of(context) == TextDirection.rtl;
+
+  void _selectProvider(String id) {
+    if (_narrowShowProviders) {
+      setState(() => _narrowShowProviders = false);
+    }
+    widget.onProviderSelected(id);
+  }
+
   bool _handleBack() {
     if (!mounted) return false;
+    if (_isViewingStreams(context)) {
+      if (widget.onOtherSources != null) {
+        widget.onOtherSources!();
+      }
+      setState(() => _narrowShowProviders = true);
+      return true;
+    }
     widget.onBack();
     return true;
   }
@@ -297,6 +350,10 @@ class _PlaySourceScreenState extends State<PlaySourceScreen> {
     super.didUpdateWidget(oldWidget);
     _syncProviderNodes();
     _registerPageEntry();
+    if (oldWidget.selectedProviderId != widget.selectedProviderId &&
+        widget.selectedProviderId != null) {
+      _narrowShowProviders = false;
+    }
     final becameReady =
         widget.streams is UiStreamListReady &&
         (oldWidget.selectedProviderId != widget.selectedProviderId ||
@@ -316,10 +373,11 @@ class _PlaySourceScreenState extends State<PlaySourceScreen> {
     final inSheet = AppSheet.contains(context);
     final sizes = AdaptiveBehavior.sizesOf(context);
     final backdrop = widget.backdropArtwork;
+    final backOnRight = _rtlBack(context);
     return PopScope<void>(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) widget.onBack();
+        if (!didPop) _handleBack();
       },
       child: Shortcuts(
         shortcuts: const <ShortcutActivator, Intent>{
@@ -334,7 +392,7 @@ class _PlaySourceScreenState extends State<PlaySourceScreen> {
           actions: <Type, Action<Intent>>{
             _BackIntent: CallbackAction<_BackIntent>(
               onInvoke: (_) {
-                widget.onBack();
+                _handleBack();
                 return null;
               },
             ),
@@ -346,7 +404,7 @@ class _PlaySourceScreenState extends State<PlaySourceScreen> {
               // (`kBackMouseButton`), not a `LogicalKeyboardKey` — needs its
               // own listener rather than the `Shortcuts` map above.
               onPointerDown: (event) {
-                if (event.buttons & kBackMouseButton != 0) widget.onBack();
+                if (event.buttons & kBackMouseButton != 0) _handleBack();
               },
               child: Builder(
                 builder: (context) {
@@ -384,6 +442,7 @@ class _PlaySourceScreenState extends State<PlaySourceScreen> {
                           Positioned(
                             top: 0,
                             left: 0,
+                            right: backOnRight ? 0 : null,
                             child: Focus(
                               focusNode: _backButtonNode,
                               canRequestFocus: false,
@@ -392,9 +451,7 @@ class _PlaySourceScreenState extends State<PlaySourceScreen> {
                                 if (event is KeyDownEvent &&
                                     event.logicalKey ==
                                         LogicalKeyboardKey.arrowDown) {
-                                  final moved =
-                                      sizes.formFactor == FormFactor.phone &&
-                                          widget.selectedProviderId != null
+                                  final moved = _isViewingStreams(context)
                                       ? _focusStreamPane()
                                       : _focusActiveProvider();
                                   return moved
@@ -403,7 +460,7 @@ class _PlaySourceScreenState extends State<PlaySourceScreen> {
                                 }
                                 return KeyEventResult.ignored;
                               },
-                              child: PageBackButton(onPressed: widget.onBack),
+                              child: PageBackButton(onPressed: _handleBack),
                             ),
                           ),
                       ],
@@ -426,7 +483,11 @@ class _PlaySourceScreenState extends State<PlaySourceScreen> {
     required bool overMedia,
   }) {
     final gutter = RivuletSpacing.gutterOf(context);
+    final size = MediaQuery.sizeOf(context);
     final isPhone = sizes.formFactor == FormFactor.phone;
+    final isNarrow = isPhone || size.width < _narrowBreakpoint;
+    final viewingStreams =
+        isNarrow && widget.selectedProviderId != null && !_narrowShowProviders;
     final focusRingVisible = focusRingVisibleFor(
       AdaptiveBehavior.of(context).inputMode,
     );
@@ -437,24 +498,25 @@ class _PlaySourceScreenState extends State<PlaySourceScreen> {
     final providers = _paneKey(
       scope: _providerScopeNode,
       autofocusScope: !focusStreamsOnMount,
-      crossPaneKey: isPhone ? null : LogicalKeyboardKey.arrowRight,
-      onCrossPane: isPhone ? null : _focusStreamPane,
+      crossPaneKey: isNarrow ? null : LogicalKeyboardKey.arrowRight,
+      onCrossPane: isNarrow ? null : _focusStreamPane,
       onArrowUp: inSheet ? null : _focusBackButton,
       child: _ProviderList(
         overMedia: overMedia,
         providers: widget.providers,
         selectedId: widget.selectedProviderId,
-        onSelected: widget.onProviderSelected,
+        onSelected: _selectProvider,
         nodeFor: _providerNodeFor,
         insertLinkNode: _insertLinkNode,
         autofocusProvider: !focusStreamsOnMount,
         onInsertLink: widget.onInsertLink,
-        onLogin: widget.onLogin,
+        onLogin: widget.onProviderLogin ??
+            (widget.onLogin == null ? null : (_) => widget.onLogin!()),
       ),
     );
     Widget streams(bool Function() onArrowLeft) => _paneKey(
       scope: _streamScopeNode,
-      autofocusScope: isPhone || focusStreamsOnMount,
+      autofocusScope: isNarrow || focusStreamsOnMount,
       crossPaneKey: LogicalKeyboardKey.arrowLeft,
       onCrossPane: onArrowLeft,
       onArrowUp: inSheet ? null : _focusBackButton,
@@ -464,34 +526,43 @@ class _PlaySourceScreenState extends State<PlaySourceScreen> {
         providerName: _providerName,
         onSelected: widget.onStreamSelected,
         onRetry: widget.onRetry,
-        onLogin: widget.onLogin,
+        onLogin: widget.selectedProviderId != null &&
+                widget.onProviderLogin != null
+            ? () => widget.onProviderLogin!(widget.selectedProviderId!)
+            : widget.onLogin,
         onRefresh: widget.onRefresh,
-        onOtherSources: isPhone ? widget.onOtherSources : null,
-        onBack: widget.onBack,
+        onOtherSources: isNarrow ? widget.onOtherSources : null,
+        onBack: () => _handleBack(),
         firstFocusNode: _firstStreamNode,
         errorFocusNode: _errorFocusNode,
         autofocusFirstStream: focusStreamsOnMount,
       ),
     );
     final Widget panes;
-    if (isPhone) {
-      panes = widget.selectedProviderId != null
-          ? streams(() {
-              widget.onBack();
-              return true;
-            })
+    if (isNarrow) {
+      panes = viewingStreams
+          ? streams(_handleBack)
           : providers;
     } else {
+      final availableWidth =
+          size.width - 2 * gutter - RivuletSpacing.s24;
+      final providersWidth = _providersPaneWidth(availableWidth);
       panes = Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Expanded(child: providers),
+          SizedBox(
+            key: const ValueKey<String>('play-source-providers-pane'),
+            width: providersWidth,
+            child: providers,
+          ),
           const SizedBox(width: RivuletSpacing.s24),
-          Expanded(child: streams(_focusActiveProvider)),
+          Expanded(
+            key: const ValueKey<String>('play-source-streams-pane'),
+            child: streams(_focusActiveProvider),
+          ),
         ],
       );
     }
-    final size = MediaQuery.sizeOf(context);
     // Short landscape phone: the title takes a side column (about a third) and the list gets the rest of the
     // height, instead of a full-width header eating a third of a 390 px screen.
     if (sizes.formFactor == FormFactor.phone && size.height < 500) {
@@ -598,6 +669,13 @@ class _Header extends StatelessWidget {
       );
     }
     final pill = menuSlotOf(context);
+    final rtlBack =
+        isFarsi(context) || Directionality.of(context) == TextDirection.rtl;
+    final gutter = RivuletSpacing.gutterOf(context);
+    final trailingInset =
+        (pageHeaderTrailingInsetOf(context, showBackButton: rtlBack) - gutter)
+            .clamp(0.0, double.infinity)
+            .toDouble();
     return ConstrainedBox(
       constraints: BoxConstraints(minHeight: pageTopInsetOf(context)),
       child: Align(
@@ -605,10 +683,8 @@ class _Header extends StatelessWidget {
         child: Padding(
           padding: EdgeInsets.only(
             top: pill.top,
-            left:
-                pill.right +
-                RivuletSpacing.s16 -
-                RivuletSpacing.gutterOf(context),
+            left: pill.right + RivuletSpacing.s16 - gutter,
+            right: trailingInset,
           ),
           child: ConstrainedBox(
             constraints: BoxConstraints(minHeight: pill.height),
@@ -746,64 +822,95 @@ class _ProviderList extends StatelessWidget {
 
   /// Adds the final "Insert link…" row when set.
   final VoidCallback? onInsertLink;
-  final VoidCallback? onLogin;
+  final ValueChanged<String>? onLogin;
 
   @override
   Widget build(BuildContext context) {
     final colors = RivuletTokens.of(context).colors;
+    final caption = RivuletTokens.of(context).typeStyles.caption;
+    final strings = AppStrings.of(context);
     final hasSelected =
         selectedId != null && providers.any((p) => p.id == selectedId);
     final rows = <Widget>[
       for (var i = 0; i < providers.length; i++)
-        AppRow(
-          key: ValueKey<String>('provider-row-${providers[i].id}'),
-          label: providers[i].name,
-          description:
-              providers[i].message ??
-              (providers[i].unreachable
-                  ? AppStrings.of(context).play_providerUnreachable
-                  : null),
-          leading:
-              providers[i].state == UiProviderState.failed ||
-                  providers[i].unreachable
-              ? Icon(
-                  PhosphorIconsRegular.warningCircle,
-                  size: AdaptiveBehavior.sizesOf(context).iconGlyph,
-                  color: colors.danger,
-                )
-              : null,
-          trailing: providers[i].state != UiProviderState.loading
-              ? (!providers[i].needsLogin || onLogin == null
-                    ? null
-                    : BuyButton(
-                        key: ValueKey<String>(
-                          'provider-login-${providers[i].id}',
-                        ),
-                        login: true,
-                        onActivate: onLogin,
-                      ))
-              : providers[i].progress != null
-              ? AppText(
-                  formatPercent(context, providers[i].progress!),
-                  key: const ValueKey<String>('provider-progress'),
-                  style: RivuletTokens.of(context).typeStyles.caption,
-                )
-              : const OrbLoader.small(
-                  key: ValueKey<String>('provider-loading'),
-                  state: OrbState.searching,
-                ),
-          selected: providers[i].id == selectedId,
-          autofocus:
-              autofocusProvider &&
-              (hasSelected ? providers[i].id == selectedId : i == 0),
-          focusNode: nodeFor(providers[i].id),
-          onActivate: () => onSelected(providers[i].id),
+        Builder(
+          builder: (context) {
+            final provider = providers[i];
+            final failed =
+                provider.state == UiProviderState.failed || provider.unreachable;
+            final muted = provider.needsLogin || failed;
+            final statusText = provider.needsLogin
+                ? strings.providers_signedOut
+                : provider.message ??
+                      (provider.unreachable
+                          ? strings.play_providerUnreachable
+                          : null);
+            final subtitleText = provider.subtitle;
+            final descriptionText = switch ((subtitleText, statusText)) {
+              (final sub?, final st?) when sub.isNotEmpty && st.isNotEmpty =>
+                '$sub • $st',
+              (final sub?, _) when sub.isNotEmpty => sub,
+              (_, final st?) => st,
+              _ => null,
+            };
+            return AppRow(
+              key: ValueKey<String>('provider-row-${provider.id}'),
+              label: provider.name,
+              labelMaxLines: 1,
+              muted: muted,
+              descriptionWidget: descriptionText == null
+                  ? null
+                  : AppText(
+                      descriptionText,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: caption.copyWith(color: colors.textSecondary),
+                    ),
+              leading: failed
+                  ? Icon(
+                      PhosphorIconsRegular.warningCircle,
+                      size: AdaptiveBehavior.sizesOf(context).iconGlyph,
+                      color: provider.needsLogin
+                          ? colors.textSecondary
+                          : colors.danger,
+                    )
+                  : null,
+              trailing: provider.state != UiProviderState.loading
+                  ? (!provider.needsLogin || onLogin == null
+                        ? null
+                        : BuyButton(
+                            key: ValueKey<String>(
+                              'provider-login-${provider.id}',
+                            ),
+                            login: true,
+                            onActivate: () => onLogin!(provider.id),
+                          ))
+                  : provider.progress != null
+                  ? AppText(
+                      formatPercent(context, provider.progress!),
+                      key: const ValueKey<String>('provider-progress'),
+                      style: caption,
+                    )
+                  : const OrbLoader.small(
+                      key: ValueKey<String>('provider-loading'),
+                      state: OrbState.searching,
+                    ),
+              selected: provider.id == selectedId,
+              highlightSelected: true,
+              autofocus:
+                  autofocusProvider &&
+                  (hasSelected ? provider.id == selectedId : i == 0),
+              focusNode: nodeFor(provider.id),
+              onActivate: () => onSelected(provider.id),
+            );
+          },
         ),
       if (onInsertLink != null)
         AppRow(
           key: const ValueKey<String>('provider-row-insert-link'),
           icon: PhosphorIconsRegular.link,
           label: AppStrings.of(context).play_insertLink,
+          labelMaxLines: 1,
           autofocus: autofocusProvider && providers.isEmpty,
           focusNode: insertLinkNode,
           onActivate: onInsertLink,
@@ -853,6 +960,37 @@ enum _StreamSort { none, size, seeds }
 
 class _StreamPanelState extends State<_StreamPanel> {
   _StreamSort _sort = _StreamSort.none;
+  final Map<String, FocusNode> _streamNodes = <String, FocusNode>{};
+
+  FocusNode _nodeForStream(SourceSpec spec) {
+    final key = '${spec.kind.name}|${spec.uri}';
+    return _streamNodes.putIfAbsent(
+      key,
+      () => FocusNode(debugLabel: 'play-source-stream-$key'),
+    );
+  }
+
+  void _syncStreamNodes(List<SourceSpec> visible) {
+    final active = <String>{
+      for (final spec in visible) '${spec.kind.name}|${spec.uri}',
+    };
+    final stale = <String>[
+      for (final key in _streamNodes.keys)
+        if (!active.contains(key)) key,
+    ];
+    for (final key in stale) {
+      _streamNodes.remove(key)?.dispose();
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final node in _streamNodes.values) {
+      node.dispose();
+    }
+    _streamNodes.clear();
+    super.dispose();
+  }
 
   @override
   void didUpdateWidget(_StreamPanel old) {
@@ -921,12 +1059,16 @@ class _StreamPanelState extends State<_StreamPanel> {
   }
 
   Widget _ready(List<SourceSpec> all) {
-    final health = switch (widget.streams) {
-      UiStreamListReady(:final health) => health,
-      _ => const <String, StreamHealth>{},
+    final (health, loadingMore) = switch (widget.streams) {
+      UiStreamListReady(:final health, :final loadingMore) => (
+        health,
+        loadingMore,
+      ),
+      _ => (const <String, StreamHealth>{}, false),
     };
     final collapsed = collapseHls(all);
     final visible = _sorted(collapsed);
+    _syncStreamNodes(visible);
     final hasSeeders = collapsed.any((spec) => _seeders(spec) != null);
     final best = bestStream(collapsed, providerName: widget.providerName);
     return Column(
@@ -981,11 +1123,36 @@ class _StreamPanelState extends State<_StreamPanel> {
                           i == 0,
                       focusNode: best == null && i == 0
                           ? widget.firstFocusNode
-                          : null,
+                          : _nodeForStream(visible[i]),
                       onTap: () => widget.onSelected(visible[i]),
                     ),
                 ],
               ),
+              if (loadingMore)
+                ExcludeFocus(
+                  child: Padding(
+                    key: const ValueKey<String>('play-source-loading-more'),
+                    padding: const EdgeInsets.symmetric(
+                      vertical: RivuletSpacing.s12,
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: <Widget>[
+                        const OrbLoader.small(state: OrbState.searching),
+                        const SizedBox(width: RivuletSpacing.s8),
+                        AppText(
+                          AppStrings.of(context).play_finding,
+                          style: RivuletTokens.of(context).typeStyles.caption
+                              .copyWith(
+                                color: RivuletTokens.of(
+                                  context,
+                                ).colors.textSecondary,
+                              ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
             ],
           ),
         ),
@@ -1066,7 +1233,7 @@ class _StreamPanelState extends State<_StreamPanel> {
               ? widget.onLogin
               : widget.onRetry,
           onBack: widget.onBack,
-          fullScreen: true,
+          fullScreen: false,
         ),
       ),
       UiStreamListReady(:final streams) => _readyTimed(streams),
@@ -1122,8 +1289,12 @@ class _StreamRow extends StatelessWidget {
     final size = spec.expectedBytes == null
         ? null
         : formatFileSize(context, spec.expectedBytes!, decimalBytes: true);
+    final isPhone = AdaptiveBehavior.formFactorOf(context) == FormFactor.phone;
+    final fa = isFarsi(context);
+    final badgeMetrics = _badgeMetrics(isPhone: isPhone, fa: fa);
     return AppRow(
       label: display.name,
+      labelMaxLines: 1,
       description: health == null ? size : null,
       // The check mark sits on the description line: the trailing side has no
       // spare width on a phone.
@@ -1159,21 +1330,27 @@ class _StreamRow extends StatelessWidget {
       autofocus: autofocus,
       focusNode: focusNode,
       onActivate: onTap,
-      // Badges shrink beside a long name or a narrow phone.
+      // Keep badges at a legible, fixed size and let them flow into up to 2
+      // rows inside the existing row height (40 desktop/TV, 48 phone).
       leading: display.badges.isEmpty
           ? null
           : Flexible(
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                alignment: Alignment.centerLeft,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    for (var i = 0; i < display.badges.length; i++) ...<Widget>[
-                      if (i > 0) const SizedBox(width: RivuletSpacing.s4),
-                      _QualityBadge(display.badges[i]),
+              flex: 2,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: badgeMetrics.maxTwoRowHeight,
+                ),
+                child: ClipRect(
+                  child: Wrap(
+                    key: const ValueKey<String>('stream-badges-wrap'),
+                    spacing: RivuletSpacing.s4,
+                    runSpacing: badgeMetrics.runSpacing,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: <Widget>[
+                      for (final badge in display.badges)
+                        _QualityBadge(badge, metrics: badgeMetrics),
                     ],
-                  ],
+                  ),
                 ),
               ),
             ),
@@ -1224,34 +1401,74 @@ class _StreamRow extends StatelessWidget {
   }
 }
 
+typedef _BadgeMetrics = ({
+  double fontSize,
+  double lineHeight,
+  double verticalPadding,
+  double runSpacing,
+  double maxTwoRowHeight,
+});
+
+_BadgeMetrics _badgeMetrics({required bool isPhone, required bool fa}) {
+  final fontSize = isPhone
+      ? (fa ? 11.5 : 12.0)
+      : (fa ? 11.0 : 11.5);
+  final lineHeight = fa ? (isPhone ? 1.35 : 1.3) : 1.2;
+  final verticalPadding = isPhone ? 3.0 : 2.0;
+  final runSpacing = isPhone ? 3.0 : 2.0;
+  final rowHeight = fontSize * lineHeight + verticalPadding * 2;
+  return (
+    fontSize: fontSize,
+    lineHeight: lineHeight,
+    verticalPadding: verticalPadding,
+    runSpacing: runSpacing,
+    maxTwoRowHeight: rowHeight * 2 + runSpacing,
+  );
+}
+
 /// One spec badge: a small non-interactive chip (`tintFill`, `caption` 600).
 /// Captions are the closed-caption glyph, everything else is its standard
 /// mark ("4K", "HDR", "DV", ...).
 class _QualityBadge extends StatelessWidget {
-  const _QualityBadge(this.text);
+  const _QualityBadge(this.text, {required this.metrics});
 
   final String text;
+  final _BadgeMetrics metrics;
 
   @override
   Widget build(BuildContext context) {
     final tokens = RivuletTokens.of(context);
     final caption = tokens.typeStyles.caption;
+    final glyphSize = metrics.fontSize * metrics.lineHeight;
     return TintedSurface(
       radius: RivuletRadius.xs,
-      padding: const EdgeInsets.symmetric(
-        horizontal: RivuletSpacing.s8,
-        vertical: RivuletSpacing.s4,
+      padding: EdgeInsets.symmetric(
+        horizontal: 6,
+        vertical: metrics.verticalPadding,
       ),
       child: text == 'CC'
           ? Icon(
               PhosphorIconsRegular.closedCaptioning,
               key: const ValueKey<String>('badge-cc'),
-              size: caption.fontSize! * caption.height!,
+              size: glyphSize,
               color: tokens.colors.textPrimary,
             )
           : AppText(
-              text == 'Dubbed' ? AppStrings.of(context).play_badgeDubbed : text,
+              switch (text) {
+                'Dubbed' => AppStrings.of(context).play_badgeDubbed,
+                'HardSub' => AppStrings.of(context).play_badgeHardSub,
+                'SoftSub' => AppStrings.of(context).play_badgeSoftSub,
+                'Original' => AppStrings.of(context).play_badgeOriginal,
+                'Audio' => AppStrings.of(context).play_badgeAudio,
+                'Persian Sub' => AppStrings.of(context).play_badgePersianSub,
+                'Fast' => AppStrings.of(context).play_badgeFast,
+                _ => text,
+              },
+              maxLines: 1,
+              softWrap: false,
               style: caption.copyWith(
+                fontSize: metrics.fontSize,
+                height: metrics.lineHeight,
                 fontWeight: FontWeight.w600,
                 color: tokens.colors.textPrimary,
               ),

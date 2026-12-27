@@ -201,6 +201,18 @@ class PlatformServicesPlugin :
             "lifecycle.mediaSession.clear" -> result.success(clearMediaSession())
             "lifecycle.mediaSession.proof.seekTo", "lifecycle.mediaSession.proof.audioFocus",
             "lifecycle.mediaSession.proof.snapshot" -> result.success(mediaSessionProof(call))
+            "update.getDeviceTarget" -> result.success(
+                resolveAndroidUpdateTarget(isTelevision, Build.SUPPORTED_ABIS ?: emptyArray()),
+            )
+            "update.canRequestPackageInstalls" -> result.success(
+                canRequestPackageInstallsCompat(appContext),
+            )
+            "update.openUnknownSourcesSettings" -> result.success(
+                openUnknownSourcesSettingsCompat(appContext),
+            )
+            "update.installApk" -> result.success(
+                installApkCompat(appContext, call.argument<String>("path")),
+            )
             else -> result.error("platform.unsupported", "platform.unsupported: ${call.method}", null)
         }
     }

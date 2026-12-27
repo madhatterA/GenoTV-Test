@@ -162,7 +162,9 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.pump();
-      expect(controller.recordedSeeks, hasLength(3));
+      // Double-tap left -> Duration.zero, then held arrowRight enters shuttle
+      // (cancelling the pending 350 ms tap skip) and Enter commits shuttle.
+      expect(controller.recordedSeeks, hasLength(2));
       await tester.pumpWidget(const SizedBox());
       await controller.dispose();
     },

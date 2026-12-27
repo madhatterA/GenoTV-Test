@@ -6,11 +6,16 @@ const int _kib = 1024;
 const int _mbit = 125000;
 
 /// Transport options for the next stream, from the saved settings.
-TransportOptions transportOptionsFor(SettingsValues values) {
+TransportOptions transportOptionsFor(
+  SettingsValues values, {
+  bool overrideCacheLimit = false,
+  int? cacheLimitBytes,
+}) {
   int number(String id) => values.read<double>(settingById(id)).round();
   String text(String id) => values.read<String>(settingById(id)).trim();
   return TransportOptions(
-    cacheLimitBytes: cacheLimitFor(values),
+    cacheLimitBytes:
+        overrideCacheLimit ? cacheLimitBytes : cacheLimitFor(values),
     streamDownloadBytesPerSecond: _qualityBytes(text('streaming.quality')),
     globalDownloadBytesPerSecond: number('downloads.bandwidthLimit') * _kib,
     torrentDownloadBytesPerSecond: number('downloads.torrentDownLimit') * _kib,

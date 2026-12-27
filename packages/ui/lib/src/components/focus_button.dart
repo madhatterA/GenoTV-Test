@@ -10,6 +10,7 @@ import '../theme/rivulet_tokens.dart';
 /// across normal/focused/pressed/disabled states — [FocusableAction]
 /// already guarantees this by scaling as a paint transform rather than a
 /// resize, so a variant only needs to hand it a fixed-size child.
+import 'glass_surface.dart';
 import 'tinted_surface.dart';
 
 enum FocusButtonVariant { pill, circle, icon, row }
@@ -63,8 +64,9 @@ class FocusButton extends StatelessWidget {
     final BorderRadius focusRadius;
     switch (variant) {
       case FocusButtonVariant.pill:
-        focusRadius = BorderRadius.circular(RivuletRadius.full);
+        focusRadius = BorderRadius.circular(RivuletRadius.control);
         shaped = _glass(
+          context,
           focusRadius,
           Container(
             constraints: BoxConstraints(minHeight: l, minWidth: 4 * l),
@@ -78,6 +80,7 @@ class FocusButton extends StatelessWidget {
       case FocusButtonVariant.circle:
         focusRadius = BorderRadius.circular(RivuletRadius.full);
         shaped = _glass(
+          context,
           focusRadius,
           SizedBox(
             width: l,
@@ -99,6 +102,7 @@ class FocusButton extends StatelessWidget {
       case FocusButtonVariant.row:
         focusRadius = BorderRadius.circular(RivuletRadius.medium);
         shaped = _glass(
+          context,
           focusRadius,
           Container(
             constraints: const BoxConstraints(minHeight: 56),
@@ -130,8 +134,14 @@ class FocusButton extends StatelessWidget {
     );
   }
 
-  Widget _glass(BorderRadius radius, Widget child) =>
-      TintedSurface.overMedia(radius: radius.topLeft.x, child: child);
+  Widget _glass(BuildContext context, BorderRadius radius, Widget child) =>
+      AdaptiveBehavior.of(context).blurAllowed
+      ? GlassSurface.button(radius: radius.topLeft.x, child: child)
+      : TintedSurface.overMedia(
+          radius: radius.topLeft.x,
+          topHighlight: true,
+          child: child,
+        );
 
   Widget _content(
     RivuletColors colors,
@@ -149,6 +159,7 @@ class FocusButton extends StatelessWidget {
     }
     final text = AppText(
       this.label!,
+      opticalCenter: true,
       style: TextStyle(color: colors.textPrimary, fontWeight: FontWeight.w600),
     );
     if (iconWidget == null) {

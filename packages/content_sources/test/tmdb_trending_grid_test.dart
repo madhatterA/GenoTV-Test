@@ -341,4 +341,216 @@ void main() {
       10768,
     ]);
   });
+
+  test(
+    'T01 & T04: contentClass, released=false, tag, and lowercase ISO-2 countries route cleanly on Discover',
+    () async {
+      final geno = TmdbClient(
+        http: ProviderHttp(),
+        baseUrl: Uri.parse('http://127.0.0.1:${server.port}/api/catalogue'),
+      );
+
+      await geno.titlePage(
+        isTv: false,
+        trending: true,
+        contentClass: 'short_film',
+        countryCode: 'ir',
+      );
+      expect(requests.last.path, '/api/catalogue/discover/movie');
+      expect(requests.last.queryParameters['content_class'], 'short_film');
+      expect(requests.last.queryParameters['with_production_country'], 'IR');
+
+      await geno.titlePage(
+        isTv: true,
+        trending: true,
+        isReleased: false,
+        countryCode: 'kr',
+      );
+      expect(requests.last.path, '/api/catalogue/discover/tv');
+      expect(requests.last.queryParameters['released'], 'false');
+      expect(requests.last.queryParameters['with_origin_country'], 'KR');
+
+      await geno.titlePage(
+        isTv: false,
+        contentClass: 'reality_talk_news',
+        tag: 'Biography',
+      );
+      expect(requests.last.path, '/api/catalogue/discover/movie');
+      expect(
+        requests.last.queryParameters['content_class'],
+        'reality_talk_news',
+      );
+      expect(requests.last.queryParameters['tag'], 'biography');
+      expect(
+        requests.last.queryParameters.containsKey('include_softcore'),
+        isFalse,
+      );
+    },
+  );
+
+  test(
+    'GenoMeta discover retries once without newer params when server returns HTTP 400',
+    () async {
+      respond = (uri) {
+        final q = uri.queryParameters;
+        if (q.containsKey('include_softcore') ||
+            q.containsKey('content_class') ||
+            q.containsKey('released') ||
+            q.containsKey('tag')) {
+          return HttpStatus.badRequest;
+        }
+        return {
+          'results': [
+            {'id': 1, 'title': 'Safe', 'adult': false, 'softcore': false},
+            {'id': 2, 'title': 'Filtered', 'adult': false, 'softcore': true},
+          ],
+          'total_pages': 1,
+        };
+      };
+      final geno = TmdbClient(
+        http: ProviderHttp(),
+        baseUrl: Uri.parse('http://127.0.0.1:${server.port}/api/catalogue'),
+      );
+
+      final page = await geno.titlePage(
+        isTv: false,
+        genreIds: [28],
+        contentClass: 'short_film',
+        isReleased: true,
+        tag: 'action',
+      );
+
+      expect(requests, hasLength(2));
+      expect(requests.first.queryParameters['content_class'], 'short_film');
+      expect(requests.last.queryParameters['with_genres'], '28');
+      expect(requests.last.queryParameters.containsKey('content_class'), isFalse);
+      expect(requests.last.queryParameters.containsKey('released'), isFalse);
+      expect(requests.last.queryParameters.containsKey('tag'), isFalse);
+      expect(page.items.map((t) => t.id), [1]);
+    },
+  );
+
+  test(
+    'multi-country discover fans out single ISO-2 requests for GenoMeta and joins with | for direct TMDB',
+    () async {
+      respond = (uri) {
+        final country =
+            uri.queryParameters['with_production_country'] ??
+            uri.queryParameters['with_origin_country'] ??
+            '';
+        if (country == 'IR') {
+          return {
+            'results': [
+              {
+                'id': 10,
+                'title': 'Iran Film',
+                'popularity': 40,
+                'adult': false,
+              },
+              {
+                'id': 20,
+                'title': 'Co-Prod',
+                'popularity': 90,
+                'adult': false,
+              },
+            ],
+            'total_pages': 2,
+          };
+        }
+        if (country == 'US') {
+          return {
+            'results': [
+              {
+                'id': 20,
+                'title': 'Co-Prod',
+                'popularity': 90,
+                'adult': false,
+              },
+              {
+                'id': 30,
+                'title': 'US Film',
+                'popularity': 70,
+                'adult': false,
+              },
+            ],
+            'total_pages': 1,
+          };
+        }
+        return {
+          'results': [
+            {'id': 99, 'title': 'Pipe Film', 'popularity': 50, 'adult': false},
+          ],
+          'total_pages': 1,
+        };
+      };
+
+      final geno = TmdbClient(
+        http: ProviderHttp(),
+        baseUrl: Uri.parse('http://127.0.0.1:${server.port}/api/catalogue'),
+      );
+      final genoPage = await geno.titlePage(
+        isTv: false,
+        countryCodes: ['us', 'ir', 'IR'],
+      );
+      // Two single-code requests sent (no rejected IR|US on live GenoMeta).
+      expect(requests, hasLength(2));
+      expect(
+        requests
+            .map((u) => u.queryParameters['with_production_country'])
+            .toSet(),
+        {'IR', 'US'},
+      );
+      // Deduplicated and sorted by popularity desc.
+      expect(genoPage.items.map((t) => t.id), [20, 30, 10]);
+      expect(genoPage.nextPage, 2);
+
+      requests.clear();
+      final tmdb = TmdbClient(
+        http: ProviderHttp(),
+        baseUrl: Uri.parse('http://127.0.0.1:${server.port}/3'),
+      );
+      final tmdbPage = await tmdb.titlePage(
+        isTv: false,
+        countryCodes: ['us', 'ir'],
+      );
+      expect(requests, hasLength(1));
+      expect(requests.single.queryParameters['with_origin_country'], 'IR|US');
+      expect(tmdbPage.items.map((t) => t.id), [99]);
+    },
+  );
+
+  for (final isTv in [false, true]) {
+    test(
+      'trending ${isTv ? 'tv' : 'movie'} sorted by rating queries discover sorted by vote_average.desc',
+      () async {
+        final geno = TmdbClient(
+          http: ProviderHttp(),
+          baseUrl: Uri.parse('http://127.0.0.1:${server.port}/api/catalogue'),
+        );
+        await geno.titlePage(
+          isTv: isTv,
+          trending: true,
+          sort: 'rating',
+          page: 1,
+        );
+        expect(
+          requests.last.path,
+          '/api/catalogue/discover/${isTv ? 'tv' : 'movie'}',
+        );
+        expect(requests.last.queryParameters['sort_by'], 'vote_average.desc');
+        expect(requests.last.queryParameters['page'], '1');
+
+        requests.clear();
+        await client.titlePage(
+          isTv: isTv,
+          trending: true,
+          sort: 'rating',
+          page: 1,
+        );
+        expect(requests.single.path, '/discover/${isTv ? 'tv' : 'movie'}');
+        expect(requests.single.queryParameters['sort_by'], 'vote_average.desc');
+        expect(requests.single.queryParameters['vote_count.gte'], '200');
+      },
+    );
+  }
 }

@@ -45,6 +45,21 @@ CastService createCastService() => CastService(
   },
 );
 
+/// Starts lazy post-frame cast discovery (`S34`) only after the first
+/// interactive frame has painted, returning the created service and active
+/// discovery subscription for teardown or transfer into [CastBridge].
+({CastService service, StreamSubscription<List<CastDevice>> subscription})
+startDeferredCastDiscovery({
+  CastService Function() factory = createCastService,
+  required void Function(Object error, StackTrace stack) onError,
+}) {
+  final service = factory();
+  return (
+    service: service,
+    subscription: service.startDiscovery().listen((_) {}, onError: onError),
+  );
+}
+
 /// AirPlay where the platform has it (macOS for now), else null.
 AirPlaySession Function()? get platformAirPlay =>
     AirPlaySession.isSupported ? AirPlaySession.new : null;

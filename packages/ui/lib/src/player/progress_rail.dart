@@ -93,8 +93,10 @@ class ProgressRail extends StatefulWidget {
     required this.position,
     required this.duration,
     this.bufferedAhead = Duration.zero,
+    this.downloadedRanges = const <({double start, double end})>[],
     this.markers = const <ProgressMarker>[],
     this.chapters = const <ProgressChapter>[],
+    this.showChapterMarkers = false,
     this.isPaused = false,
     this.isSkeleton = false,
     this.focusEmphasis = false,
@@ -116,8 +118,16 @@ class ProgressRail extends StatefulWidget {
   final Duration position;
   final Duration duration;
   final Duration bufferedAhead;
+
+  /// Normalized `[0, 1]` byte ranges downloaded by transport (`StreamHandle.available`),
+  /// painted separately from mpv's [bufferedAhead] demuxer cache.
+  final List<({double start, double end})> downloadedRanges;
   final List<ProgressMarker> markers;
   final List<ProgressChapter> chapters;
+
+  /// When true, renders subtle chapter tick dividers along the rail and shows
+  /// the active chapter title tooltip while scrubbing/hovering.
+  final bool showChapterMarkers;
 
   /// Dims the fill/handle at rest (2a spec). Source: `setPausedDim`,
   /// `PlayerProgressBarView.swift:572-599`.
@@ -320,26 +330,38 @@ class _ProgressRailState extends State<ProgressRail> {
                               _Metrics.handleEmphasis +
                               _Metrics.handleRingInset * 2,
                           width: double.infinity,
-                          child: CustomPaint(
-                            size: Size(
-                              width,
-                              _Metrics.handleEmphasis +
-                                  _Metrics.handleRingInset * 2,
-                            ),
-                            painter: _ProgressRailPainter(
-                              progress: progress,
-                              currentProgress: currentProgress,
-                              trackHeight: trackHeight,
-                              isScrubbing: activeScrub,
-                              scrubEmphasis: scrubEmphasis,
-                              pausedAtRest: pausedAtRest,
-                              isSkeleton: widget.isSkeleton,
-                              markers: widget.markers,
-                              duration: duration,
-                              bufferedAhead: widget.bufferedAhead,
-                              position: widget.position,
-                              brightness: Theme.of(context).brightness,
-                              playerChrome: widget.playerChrome,
+                          child: RepaintBoundary(
+                            child: CustomPaint(
+                              size: Size(
+                                width,
+                                _Metrics.handleEmphasis +
+                                    _Metrics.handleRingInset * 2,
+                              ),
+                              painter: _ProgressRailPainter(
+                                progress: progress,
+                                currentProgress: currentProgress,
+                                trackHeight: trackHeight,
+                                isScrubbing: activeScrub,
+                                scrubEmphasis: scrubEmphasis,
+                                pausedAtRest: pausedAtRest,
+                                isSkeleton: widget.isSkeleton,
+                                markers: widget.markers,
+                                chapters: widget.showChapterMarkers
+                                    ? widget.chapters
+                                    : const <ProgressChapter>[],
+                                downloadedRanges: widget.downloadedRanges,
+                                duration: duration,
+                                bufferedAhead: widget.bufferedAhead,
+                                position: widget.position,
+                                brightness: Theme.of(context).brightness,
+                                playerChrome: widget.playerChrome,
+                                accentColor: RivuletTokens.of(context)
+                                    .colors
+                                    .accent,
+                                handleColor: RivuletTokens.of(context)
+                                    .colors
+                                    .textPrimary,
+                              ),
                             ),
                           ),
                         ),
@@ -351,16 +373,18 @@ class _ProgressRailState extends State<ProgressRail> {
                         ? RivuletSpacing.s4
                         : _Metrics.labelBandSpacing,
                   ),
-                  _RailLabels(
-                    displayTime: displayTime,
-                    duration: duration,
-                    isSkeleton: widget.isSkeleton,
-                    isScrubbing: activeScrub,
-                    now: widget.now ?? DateTime.now,
-                    showEndsAt: !widget.playerChrome,
-                    elapsedUnderPlayhead: widget.elapsedUnderPlayhead,
-                    fraction: progress,
-                    labelSize: widget.labelSize,
+                  RepaintBoundary(
+                    child: _RailLabels(
+                      displayTime: displayTime,
+                      duration: duration,
+                      isSkeleton: widget.isSkeleton,
+                      isScrubbing: activeScrub,
+                      now: widget.now ?? DateTime.now,
+                      showEndsAt: !widget.playerChrome,
+                      elapsedUnderPlayhead: widget.elapsedUnderPlayhead,
+                      fraction: progress,
+                      labelSize: widget.labelSize,
+                    ),
                   ),
                 ],
               ),
@@ -450,12 +474,41 @@ class _ProgressRailState extends State<ProgressRail> {
         ? thumbBottom + _Metrics.thumbnailHeight + _Metrics.thumbnailReadoutGap
         : thumbBottom;
 
+    final chapterTitle = widget.showChapterMarkers
+        ? chapterTitleAt(widget.chapters, displayTime)
+        : null;
+    const chapterTooltipWidth = 220.0;
+    const chapterTooltipHalf = chapterTooltipWidth / 2;
+    final chapterTooltipLeft = (playheadX - chapterTooltipHalf)
+        .clamp(0.0, math.max(0.0, width - chapterTooltipWidth))
+        .toDouble();
+    final chapterTooltipBottom =
+        readoutBottom + readoutHeight + RivuletSpacing.s8;
+
     final widgets = <Widget>[
       if (hasThumb)
         Positioned(
           left: thumbCenterX - halfThumb,
           bottom: thumbBottom,
           child: _ThumbnailCard(image: widget.thumbnail),
+        ),
+      if (chapterTitle != null)
+        Positioned(
+          left: chapterTooltipLeft,
+          bottom: chapterTooltipBottom,
+          width: chapterTooltipWidth,
+          child: Text(
+            chapterTitle,
+            key: const ValueKey<String>('rail-chapter-tooltip'),
+            textAlign: TextAlign.center,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+              color: Colors.white.withValues(alpha: 0.9),
+            ),
+          ),
         ),
       Positioned(
         left: clampedCenter - halfReadout,
@@ -541,6 +594,28 @@ class _ProgressRailState extends State<ProgressRail> {
       ),
     );
   }
+}
+
+/// Resolves the active chapter title at [time], or `null` when [chapters] is
+/// empty or no chapter starts at or before [time].
+String? chapterTitleAt(List<ProgressChapter> chapters, Duration time) {
+  if (chapters.isEmpty) return null;
+  ProgressChapter? active;
+  var activeIndex = -1;
+  for (var i = 0; i < chapters.length; i++) {
+    final chapter = chapters[i];
+    if (chapter.start <= time &&
+        (chapter.end == null || time < chapter.end!)) {
+      if (active == null || chapter.start >= active.start) {
+        active = chapter;
+        activeIndex = i;
+      }
+    }
+  }
+  if (active == null) return null;
+  final trimmed = active.name?.trim();
+  if (trimmed != null && trimmed.isNotEmpty) return trimmed;
+  return 'Chapter ${activeIndex + 1}';
 }
 
 /// `formatTime(_:)`, `PlayerProgressBarView.swift:814-824`: `h:mm:ss` when
@@ -725,11 +800,15 @@ class _ProgressRailPainter extends CustomPainter {
     required this.pausedAtRest,
     required this.isSkeleton,
     required this.markers,
+    required this.chapters,
+    required this.downloadedRanges,
     required this.duration,
     required this.bufferedAhead,
     required this.position,
     required this.brightness,
     required this.playerChrome,
+    required this.accentColor,
+    required this.handleColor,
   });
 
   final double progress;
@@ -740,11 +819,15 @@ class _ProgressRailPainter extends CustomPainter {
   final bool pausedAtRest;
   final bool isSkeleton;
   final List<ProgressMarker> markers;
+  final List<ProgressChapter> chapters;
+  final List<({double start, double end})> downloadedRanges;
   final Duration duration;
   final Duration bufferedAhead;
   final Duration position;
   final Brightness brightness;
   final bool playerChrome;
+  final Color accentColor;
+  final Color handleColor;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -792,14 +875,51 @@ class _ProgressRailPainter extends CustomPainter {
             ],
           ).createShader(shimmerRect),
       );
-      canvas.restore();
+      // Chapter tick dividers clipped to the track.
+    if (duration > Duration.zero && chapters.isNotEmpty) {
+      final tickPaint = Paint()..color = Colors.black.withValues(alpha: 0.55);
+      for (final chapter in chapters) {
+        if (chapter.start <= Duration.zero || chapter.start >= duration) {
+          continue;
+        }
+        final fraction =
+            (chapter.start.inMicroseconds / duration.inMicroseconds).clamp(
+              0.0,
+              1.0,
+            );
+        final x = trackRect.left + trackRect.width * fraction;
+        canvas.drawRect(
+          Rect.fromLTWH(x - 1.0, trackRect.top, 2.0, trackRect.height),
+          tickPaint,
+        );
+      }
+    }
+
+    canvas.restore();
       return;
     }
 
     canvas.save();
     canvas.clipRRect(trackRRect);
 
-    // Buffered range ahead of the current position (see class doc).
+    // Downloaded transport byte ranges (StreamHandle.available), painted as a
+    // distinct subtle sky-tinted layer beneath mpv's demuxer cache & playhead.
+    if (downloadedRanges.isNotEmpty) {
+      final downloadedPaint = Paint()..color = const Color(0x5238BDF8);
+      for (final segment in downloadedRanges) {
+        final start = segment.start.clamp(0.0, 1.0);
+        final end = segment.end.clamp(0.0, 1.0);
+        if (end <= start) continue;
+        final left = trackRect.left + trackRect.width * start;
+        final right = trackRect.left + trackRect.width * end;
+        canvas.drawRect(
+          Rect.fromLTRB(left, trackRect.top, right, trackRect.bottom),
+          downloadedPaint,
+        );
+      }
+    }
+
+    // Buffered range ahead of the current position (mpv demuxer cache only).
     if (duration > Duration.zero) {
       final bufferEnd =
           ((position + bufferedAhead).inMicroseconds / duration.inMicroseconds)
@@ -849,7 +969,7 @@ class _ProgressRailPainter extends CustomPainter {
       canvas.drawRect(
         fillRect,
         Paint()
-          ..color = Colors.white.withValues(alpha: pausedAtRest ? 0.78 : 1.0),
+          ..color = accentColor.withValues(alpha: pausedAtRest ? 0.78 : 1.0),
       );
     }
 
@@ -879,6 +999,26 @@ class _ProgressRailPainter extends CustomPainter {
       }
     }
 
+    // Chapter tick dividers clipped to the track.
+    if (duration > Duration.zero && chapters.isNotEmpty) {
+      final tickPaint = Paint()..color = Colors.black.withValues(alpha: 0.55);
+      for (final chapter in chapters) {
+        if (chapter.start <= Duration.zero || chapter.start >= duration) {
+          continue;
+        }
+        final fraction =
+            (chapter.start.inMicroseconds / duration.inMicroseconds).clamp(
+              0.0,
+              1.0,
+            );
+        final x = trackRect.left + trackRect.width * fraction;
+        canvas.drawRect(
+          Rect.fromLTWH(x - 1.0, trackRect.top, 2.0, trackRect.height),
+          tickPaint,
+        );
+      }
+    }
+
     canvas.restore();
 
     // Handle: plain circle, siblings of the (clipped) track so its shadow
@@ -900,7 +1040,8 @@ class _ProgressRailPainter extends CustomPainter {
       canvas.drawCircle(
         handleCenter,
         handleDiameter / 2 + _Metrics.handleRingInset,
-        Paint()..color = Colors.white.withValues(alpha: ringAlpha),
+        Paint()..color = (scrubEmphasis ? accentColor : Colors.white)
+            .withValues(alpha: ringAlpha),
       );
     }
 
@@ -914,7 +1055,7 @@ class _ProgressRailPainter extends CustomPainter {
     canvas.drawCircle(
       handleCenter,
       handleDiameter / 2,
-      Paint()..color = Colors.white,
+      Paint()..color = handleColor,
     );
   }
 
@@ -928,8 +1069,12 @@ class _ProgressRailPainter extends CustomPainter {
       pausedAtRest != oldDelegate.pausedAtRest ||
       isSkeleton != oldDelegate.isSkeleton ||
       markers != oldDelegate.markers ||
+      chapters != oldDelegate.chapters ||
+      downloadedRanges != oldDelegate.downloadedRanges ||
       duration != oldDelegate.duration ||
       bufferedAhead != oldDelegate.bufferedAhead ||
       position != oldDelegate.position ||
-      playerChrome != oldDelegate.playerChrome;
+      playerChrome != oldDelegate.playerChrome ||
+      accentColor != oldDelegate.accentColor ||
+      handleColor != oldDelegate.handleColor;
 }

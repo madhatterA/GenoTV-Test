@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:contracts/contracts.dart';
+import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
 
 import '../focus/ui_command.dart';
 
@@ -27,6 +28,11 @@ const Duration kChapterBackExclusion = Duration(seconds: 2);
 /// Source: `InputConfig.seekCoalesceInterval` (InputConfig.swift:15).
 const Duration kSeekCoalesceInterval = Duration(milliseconds: 50);
 
+/// Unified skip-tap coalescing window (`+10s`/`-10s` across TV remote D-pad,
+/// keyboard, phone double-tap, and HUD skip buttons) so rapid taps update the
+/// preview immediately and fire a single `controller.seek` once taps settle.
+const Duration kSkipTapCoalesceWindow = Duration(milliseconds: 350);
+
 /// Normalizes tap/jump/chapter seek intents into calls on [PlaybackController.seek].
 ///
 /// [InputRouter] (`src/focus/input_router.dart`) already dedupes and coalesces
@@ -49,6 +55,58 @@ class SeekController {
 
   Duration _pendingDelta = Duration.zero;
   Timer? _coalesceTimer;
+
+  final ValueNotifier<Duration?> _skipPreviewTarget = ValueNotifier<Duration?>(
+    null,
+  );
+  Duration _pendingSkipDelta = Duration.zero;
+  Timer? _skipCoalesceTimer;
+
+  /// Live cumulative target preview while rapid skip taps are coalescing.
+  ValueListenable<Duration?> get previewTarget => _skipPreviewTarget;
+
+  /// Accumulated relative skip delta in seconds for the active burst.
+  int get pendingSkipSeconds => _pendingSkipDelta.inSeconds;
+
+  /// True while a coalesced skip burst has not yet dispatched its single seek.
+  bool get isSkipCoalescing => _skipCoalesceTimer?.isActive ?? false;
+
+  /// Accumulates a relative skip tap (`+10s`/`-10s`) inside [window]
+  /// (default 350 ms), updating [previewTarget] synchronously while suppressing
+  /// stale pre-seek position updates, and fires one [PlaybackController.seek]
+  /// when taps settle.
+  Duration queueSkipTap(
+    Duration delta, {
+    Duration window = kSkipTapCoalesceWindow,
+  }) {
+    final state = controller.currentState;
+    final base = _skipPreviewTarget.value ?? state.position;
+    final target = _clamp(base + delta, state.duration);
+    _pendingSkipDelta += delta;
+    _skipPreviewTarget.value = target;
+    _skipCoalesceTimer?.cancel();
+    _skipCoalesceTimer = Timer(window, () => unawaited(commitSkipTap()));
+    return target;
+  }
+
+  /// Dispatches the single coalesced skip target immediately, if one is pending.
+  Future<void> commitSkipTap() async {
+    _skipCoalesceTimer?.cancel();
+    _skipCoalesceTimer = null;
+    final target = _skipPreviewTarget.value;
+    _pendingSkipDelta = Duration.zero;
+    _skipPreviewTarget.value = null;
+    if (target == null) return;
+    await controller.seek(target);
+  }
+
+  /// Cancels any pending coalesced skip tap without issuing a seek.
+  void cancelSkipTap() {
+    _skipCoalesceTimer?.cancel();
+    _skipCoalesceTimer = null;
+    _pendingSkipDelta = Duration.zero;
+    _skipPreviewTarget.value = null;
+  }
 
   /// Feed one normalized command. Commands this controller does not own are
   /// ignored so it can share an [UiCommand] stream with [ShuttleController]
@@ -95,6 +153,7 @@ class SeekController {
     _coalesceTimer?.cancel();
     _coalesceTimer = null;
     _pendingDelta = Duration.zero;
+    cancelSkipTap();
     final state = controller.currentState;
     final starts = state.chapters.map((c) => c.start).toList();
     final snapped = chapterTarget(
@@ -138,5 +197,7 @@ class SeekController {
 
   void dispose() {
     _coalesceTimer?.cancel();
+    _skipCoalesceTimer?.cancel();
+    _skipPreviewTarget.dispose();
   }
 }

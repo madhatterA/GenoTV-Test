@@ -243,7 +243,11 @@ Map<String, String> engineOptionsFor(
   all['vd-lavc-threads'] = read<double>('performance.decoderThreads')
       .round()
       .toString();
-  all['gpu-api'] = read<String>('video.gpuRendering');
+  final resolvedOs = os ?? Platform.operatingSystem;
+  // iOS/tvOS SurfaceInstance pins gpu-api=vulkan; never overwrite it with auto.
+  if (resolvedOs != 'ios' && resolvedOs != 'tvos') {
+    all['gpu-api'] = read<String>('video.gpuRendering');
+  }
 
   // "zoom,panX,panY"; anything left out stays at 0.
   final calibration = read<String>('display.calibration')
@@ -662,13 +666,13 @@ Map<String, String> audioEngineOptionsFor(
           '7.1' => '7.1',
           _ => maxChannels != null && maxChannels <= 2 ? 'stereo' : 'auto-safe',
         },
-    // Windows has no probed model before the plan exists; an unprobed carrier
-    // sent to a PCM-only endpoint would stall the open (Kodi 1.5.8: only
-    // probed streams are bitstreamed), so the plan alone decides.
+    // Windows and Android (AudioTrack) require a probed plan before sending
+    // bitstream carriers: an unprobed AC3/EAC3 carrier sent to a PCM-only or
+    // non-Atmos AudioTrack sink stalls open at 0.959 s for 30 s.
     'audio-spdif': !passthroughAvailable
         ? ''
         : (windows && mode == 'Fixed' ? '' : plan?.audioSpdif) ??
-            (windows
+            (windows || audioTrack
                 ? ''
                 : trackRulesFor(
                     values,

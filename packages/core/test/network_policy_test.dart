@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:core/core.dart';
@@ -86,4 +87,151 @@ void main() {
       );
     },
   );
+
+  test(
+    'resetIdleHttpConnections recycles idle keep-alive sockets and serves fresh requests',
+    () async {
+      final server = await serve('fresh-ok', tls: false);
+      final client = HttpClient();
+      addTearDown(() => client.close(force: true));
+
+      Future<String> fetch() async {
+        final req = await client.getUrl(
+          Uri.parse('http://127.0.0.1:${server.port}/ping'),
+        );
+        final res = await req.close();
+        return (await res.transform(const SystemEncoding().decoder).join())
+            .trim();
+      }
+
+      expect(await fetch(), 'fresh-ok');
+      final recycled = resetIdleHttpConnections();
+      expect(recycled, greaterThanOrEqualTo(1));
+      expect(await fetch(), 'fresh-ok');
+    },
+  );
+
+  test(
+    'RouteTable.resetTransientCircuitsOnResume clears sleep outages while keeping blocked routes',
+    () {
+      var clock = DateTime(2026, 12, 18, 11);
+      final table = RouteTable(now: () => clock)
+        ..define('meta', ['direct', 'proxy'])
+        ..define('blocked-host', ['direct', 'proxy']);
+      table.record('blocked-host', 'direct', RouteResult.blocked);
+      table.markFailed('meta', 'direct');
+      table.markFailed('meta', 'direct');
+      table.markFailed('meta', 'direct');
+      expect(table.circuitStateOf('meta', 'direct'), RouteCircuitState.open);
+      expect(table.stateOf('meta', 'direct').result, RouteResult.noAnswer);
+
+      final cleared = table.resetTransientCircuitsOnResume();
+      expect(cleared, 1);
+      expect(table.circuitStateOf('meta', 'direct'), RouteCircuitState.closed);
+      expect(table.stateOf('meta', 'direct').result, RouteResult.untested);
+      expect(table.routesFor('meta'), ['direct', 'proxy']);
+      expect(
+        table.stateOf('blocked-host', 'direct').result,
+        RouteResult.blocked,
+      );
+    },
+  );
+
+  group('warmConnections / NetworkConnectionWarmer', () {
+    test('fires concurrent HEAD /healthz probes and ignores offline errors silently', () async {
+      final seenMethods = <String>[];
+      final seenPaths = <String>[];
+      var inFlight = 0;
+      var maxConcurrent = 0;
+      final bothArrived = Completer<void>();
+
+      Future<HttpServer> serveHead() async {
+        final server = await HttpServer.bindSecure(
+          InternetAddress.loopbackIPv4,
+          0,
+          SecurityContext()
+            ..useCertificateChain('${dir.path}/c.pem')
+            ..usePrivateKey('${dir.path}/k.pem'),
+        );
+        server.listen((r) async {
+          seenMethods.add(r.method);
+          seenPaths.add(r.uri.path);
+          inFlight++;
+          if (inFlight > maxConcurrent) maxConcurrent = inFlight;
+          if (inFlight >= 2 && !bothArrived.isCompleted) {
+            bothArrived.complete();
+          }
+          await bothArrived.future.timeout(
+            const Duration(seconds: 2),
+            onTimeout: () {},
+          );
+          inFlight--;
+          r.response.statusCode = HttpStatus.ok;
+          await r.response.close();
+        });
+        addTearDown(() => server.close(force: true));
+        return server;
+      }
+
+      final s1 = await serveHead();
+      final s2 = await serveHead();
+      // Bind and close a port to produce a guaranteed connection-refused offline target.
+      final closed = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final deadPort = closed.port;
+      await closed.close(force: true);
+
+      final warmer = NetworkConnectionWarmer();
+      addTearDown(warmer.dispose);
+
+      await warmer.warmConnections([
+        Uri.parse('https://127.0.0.1:${s1.port}'),
+        Uri.parse('https://127.0.0.1:${s2.port}/healthz'),
+        Uri.parse('https://127.0.0.1:$deadPort/healthz'),
+      ], timeout: const Duration(seconds: 2));
+
+      expect(maxConcurrent, greaterThanOrEqualTo(2));
+      expect(seenMethods, everyElement('HEAD'));
+      expect(seenPaths, everyElement('/healthz'));
+    });
+
+    test('completes cleanly when disposed mid-flight', () async {
+      final started = Completer<void>();
+      final server = await HttpServer.bindSecure(
+        InternetAddress.loopbackIPv4,
+        0,
+        SecurityContext()
+          ..useCertificateChain('${dir.path}/c.pem')
+          ..usePrivateKey('${dir.path}/k.pem'),
+      );
+      server.listen((r) {
+        if (!started.isCompleted) started.complete();
+        // Intentionally never respond to simulate a stalled handshake/probe.
+      });
+      addTearDown(() => server.close(force: true));
+
+      final warmer = NetworkConnectionWarmer();
+      final warming = warmer.warmConnections([
+        Uri.parse('https://127.0.0.1:${server.port}/healthz'),
+      ], timeout: const Duration(seconds: 10));
+
+      await started.future.timeout(const Duration(seconds: 2));
+      warmer.dispose();
+      await warming.timeout(const Duration(seconds: 2));
+      expect(warmer.isDisposed, isTrue);
+    });
+
+    test('genoWarmEndpoints limits warm targets to GenoTV origins', () {
+      final endpoints = genoWarmEndpoints();
+      expect(
+        endpoints.map((u) => u.host),
+        containsAll(<String>[
+          'meta.genotv.net',
+          'direct.genotv.net',
+          'img.genotv.net',
+          'proxy.genotv.net',
+        ]),
+      );
+      expect(endpoints.map((u) => u.path), everyElement('/healthz'));
+    });
+  });
 }

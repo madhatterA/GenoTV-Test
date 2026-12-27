@@ -75,9 +75,7 @@ class _AppSheetRoute<T> extends PopupRoute<T> {
 
   bool get _entranceInFlight {
     final anim = animation;
-    return anim != null &&
-        anim.status == AnimationStatus.forward &&
-        anim.value < 0.85;
+    return anim != null && anim.status == AnimationStatus.forward;
   }
 
   void _handleBarrierDismiss() {
@@ -297,7 +295,7 @@ class _AppSheetState extends State<AppSheet>
               height: height,
               child: GlassSurface(
                 borderRadius: const BorderRadius.vertical(
-                  top: Radius.circular(RivuletRadius.large),
+                  top: Radius.circular(RivuletRadius.sheet),
                 ),
                 child: Material(
                   color: Colors.transparent,
@@ -313,7 +311,9 @@ class _AppSheetState extends State<AppSheet>
                               width: 36,
                               height: 4,
                               decoration: BoxDecoration(
-                                color: colors.hairline.withValues(alpha: 0.3),
+                                color: colors.textTertiary.withValues(
+                                  alpha: 0.45,
+                                ),
                                 borderRadius: BorderRadius.circular(
                                   RivuletRadius.full,
                                 ),

@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:contracts/contracts.dart';
@@ -37,6 +39,30 @@ class ThirtyNamaProvider implements SourceProvider {
 
   Uri get actionUrl =>
       rebase(_actionUrl, Uri.parse(_actionUrl.origin), domain?.call());
+
+  /// Route checks for 30nama's search and action hosts (no user token sent).
+  List<RouteCheck> routeChecks() => [
+    ...hostChecks(
+      searchUrl.replace(
+        queryParameters: const {
+          'search': 'matrix',
+          'type': 'movies',
+          'with_elastic': 'true',
+          'page': '1',
+          'limit': '1',
+        },
+      ),
+      parses((b) => _map(jsonDecode(b))['success'] == true),
+      headers: const {
+        'Accept': 'application/json',
+        'c-platform': 'website',
+      },
+    ),
+    ...hostChecks(
+      actionUrl.replace(path: '/', queryParameters: null, fragment: null),
+      (r) => r.text.trim().isNotEmpty,
+    ),
+  ];
   @override
   String get id => 'thirtynama';
   @override
@@ -49,8 +75,32 @@ class ThirtyNamaProvider implements SourceProvider {
   Future<MediaPage> search(String query, {int limit = 50}) async =>
       MediaPage(items: [], total: 0, hasMore: false);
 
+  final StreamController<List<SourceSpec>> _partialStreams =
+      StreamController<List<SourceSpec>>.broadcast();
+  RequestCancelToken? _activeCancel;
+
+  /// Incremental stream batches emitted as `stream` and `download` endpoints
+  /// finish concurrently during [resolve].
+  Stream<List<SourceSpec>> get partialStreams => _partialStreams.stream;
+
+  /// Cancels any in-flight HTTP calls for the active resolve.
+  void cancelActive() {
+    _activeCancel?.cancel();
+    _activeCancel = null;
+  }
+
   @override
-  Future<List<SourceSpec>> resolve(MediaItem item) async {
+  Future<List<SourceSpec>> resolve(MediaItem item) => resolveIncremental(item);
+
+  /// Resolves [item] with read-only idempotent POST failover, concurrent
+  /// `stream` + `download` requests, optional incremental [onPartial] batch
+  /// callbacks, and cooperative [cancel] support.
+  Future<List<SourceSpec>> resolveIncremental(
+    MediaItem item, {
+    void Function(List<SourceSpec> partial)? onPartial,
+    RequestCancelToken? cancel,
+  }) async {
+    final clock = Stopwatch()..start();
     if (item.imdbId == null) {
       throw const ContentSourceFailure.notFound('This title has no IMDb id.');
     }
@@ -58,18 +108,32 @@ class ThirtyNamaProvider implements SourceProvider {
         (item.seasonNumber == null || item.episodeNumber == null)) {
       throw const ContentSourceFailure.notFound('Choose an episode first.');
     }
+    final token = cancel ?? RequestCancelToken();
+    _activeCancel = token;
     try {
-      final token = await readSessionToken(sessionFile, 'access_token');
-      final headers = {..._apiHeaders, 'c-token': token};
+      final tokenValue = await readSessionToken(sessionFile, 'access_token');
+      final headers = {..._apiHeaders, 'c-token': tokenValue};
       // The site's own search (full_search) matches an IMDb id and returns
       // exactly that title. The explore endpoint below is a name index only:
       // it does not index the IMDb id of every entry (Coyote vs. Acme), so it
       // is the fallback, by same title and year (up to 3 pages).
       final providerId =
-          await _findByImdb(item.imdbId!, headers) ??
-          _str((await _find(item, _nameQuery(item.title), 3))?['id']);
+          await _findByImdb(item.imdbId!, headers, cancel: token) ??
+          _str(
+            (await _find(item, _nameQuery(item.title), 3, cancel: token))?['id'],
+          );
       if (providerId.isEmpty) throw const ContentSourceFailure.notFound();
       final failures = <ContentSourceFailure>[];
+
+      void emitPartial(List<SourceSpec> batch) {
+        if (batch.isEmpty || token.isCancelled) return;
+        final ordered = orderStreams(batch);
+        onPartial?.call(ordered);
+        if (_partialStreams.hasListener && !_partialStreams.isClosed) {
+          _partialStreams.add(ordered);
+        }
+      }
+
       Future<Map<String, dynamic>> links(String action, String flag) async {
         try {
           final reply = _map(
@@ -77,18 +141,38 @@ class ThirtyNamaProvider implements SourceProvider {
               actionUrl.resolve('${actionUrl.path}/$action/id/$providerId'),
               {flag: 'false'},
               headers: headers,
+              idempotent: true,
+              cancel: token,
             ),
           );
           if (reply['success'] != true) throw _rejection(reply);
-          return _map(reply['result']);
+          final result = _map(reply['result']);
+          final partial = action == 'stream'
+              ? _sources(item, result, const {})
+              : _sources(item, const {}, result);
+          emitPartial(partial);
+          return result;
+        } on RequestCancelledException {
+          rethrow;
         } on ContentSourceFailure catch (error) {
           failures.add(_classify(error));
           return const {};
         }
       }
 
-      final stream = await links('stream', 'freeStream');
-      final download = await links('download', 'freeDownload');
+      // Fetch stream (HLS) and download (HTTP) links concurrently; each branch
+      // captures its own ContentSourceFailure so one error still yields the
+      // other branch's streams.
+      final results = await Future.wait<Map<String, dynamic>>(
+        [
+          links('stream', 'freeStream'),
+          links('download', 'freeDownload'),
+        ],
+        eagerError: false,
+      );
+      if (token.isCancelled) throw const RequestCancelledException();
+      final stream = results[0];
+      final download = results[1];
       final specs = orderStreams(_sources(item, stream, download));
       if (specs.isEmpty && failures.isNotEmpty) {
         throw failures.firstWhere(
@@ -96,13 +180,31 @@ class ThirtyNamaProvider implements SourceProvider {
           orElse: () => failures.first,
         );
       }
-      logger.info('Resolved $id ${item.id}: ${specs.length} streams');
+      logger.info(
+        'Resolved $id ${item.id}: ${specs.length} streams in ${clock.elapsedMilliseconds} ms',
+        data: <String, Object?>{
+          'provider': id,
+          'mediaId': item.id,
+          'streams': specs.length,
+          'durationMs': clock.elapsedMilliseconds,
+          'outcome': specs.isEmpty ? 'not_found' : 'ok',
+        },
+      );
       return specs;
+    } on RequestCancelledException {
+      logger.info(
+        'Resolve $id ${item.id}: cancelled in ${clock.elapsedMilliseconds} ms',
+      );
+      throw const ContentSourceFailure.unavailable('cancelled');
     } on ContentSourceFailure catch (error) {
       final failure = _classify(error);
-      logger.warn('Resolve $id ${item.id}: ${failure.code}');
+      logger.warn(
+        'Resolve $id ${item.id}: ${failure.code} in ${clock.elapsedMilliseconds} ms',
+      );
       if (identical(error, failure)) rethrow;
       throw failure;
+    } finally {
+      if (identical(_activeCancel, token)) _activeCancel = null;
     }
   }
 
@@ -135,8 +237,9 @@ class ThirtyNamaProvider implements SourceProvider {
   /// of the post whose `imdb_id` equals [imdbId], or null.
   Future<String?> _findByImdb(
     String imdbId,
-    Map<String, String> headers,
-  ) async {
+    Map<String, String> headers, {
+    RequestCancelToken? cancel,
+  }) async {
     final result = _map(
       await http.postForm(
         actionUrl.resolve(
@@ -144,6 +247,8 @@ class ThirtyNamaProvider implements SourceProvider {
         ),
         {'query': imdbId},
         headers: headers,
+        idempotent: true,
+        cancel: cancel,
       ),
     );
     if (result['success'] != true) {
@@ -162,11 +267,12 @@ class ThirtyNamaProvider implements SourceProvider {
   Future<Map<String, dynamic>?> _find(
     MediaItem item,
     String query,
-    int maxPages,
-  ) async {
+    int maxPages, {
+    RequestCancelToken? cancel,
+  }) async {
     for (var page = 1; page <= maxPages; page++) {
       final result = _map(
-        await http.getJson(
+        await http.getJsonWithCancel(
           searchUrl.replace(
             queryParameters: {
               'search': query,
@@ -177,6 +283,7 @@ class ThirtyNamaProvider implements SourceProvider {
             },
           ),
           headers: {'Accept': 'application/json', 'c-platform': 'website'},
+          cancel: cancel,
         ),
       );
       if (result['success'] != true) {
@@ -320,6 +427,9 @@ class ThirtyNamaProvider implements SourceProvider {
     }
   }
 
+  /// Fast synchronous local check for whether a saved session token exists.
+  bool get hasSessionSync => hasSessionTokenSync(sessionFile, 'access_token');
+
   int _loginGeneration = 0;
   String? _loginCode;
   Future<bool>? _activePoll;
@@ -409,7 +519,9 @@ class ThirtyNamaProvider implements SourceProvider {
 
   @override
   Future<void> dispose() async {
+    cancelActive();
     cancelQrLogin();
+    if (!_partialStreams.isClosed) await _partialStreams.close();
     http.close();
   }
 }

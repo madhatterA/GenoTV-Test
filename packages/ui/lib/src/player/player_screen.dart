@@ -6,7 +6,8 @@ import 'dart:math' as math;
 
 import 'package:contracts/contracts.dart';
 import 'package:contracts/fakes.dart';
-import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, ValueListenable, defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:phosphor_flutter/phosphor_flutter.dart';
@@ -43,6 +44,8 @@ import 'skip_marker_button.dart';
 import 'subtitle_replay_controller.dart';
 import 'thumbnail_preview_controller.dart';
 import 'track_panel.dart';
+import 'up_next_corner_card.dart';
+import 'up_next_panel.dart';
 import 'source_buffer.dart';
 import 'transport_control_button.dart';
 
@@ -122,20 +125,31 @@ class PlayerScreen extends StatefulWidget {
     this.thumbnailPreview,
     this.thumbnailPartId,
     this.nextTitle,
+    this.nextEyebrow,
     this.nextArtwork,
     this.onPlayNext,
     this.onOpenShow,
     this.onOpenSeason,
+    this.upNextItems = const <UpNextItem>[],
+    this.upNextSeasons = const <UpNextSeason>[],
+    this.selectedUpNextSeason,
+    this.onUpNextSeasonSelected,
+    this.onSelectUpNextItem,
     this.formFactor,
     this.audioOutput,
     this.cast,
     this.stats,
     this.sourceStatus,
+    this.decodeWarning,
     this.onAddSubtitleFiles,
     this.onSearchSubtitles,
     this.onFetchSubtitle,
     super.key,
   });
+
+  /// Optional localized warning banner surfaced when hardware decode stalls
+  /// (e.g. 4K60 HEVC on budget Android phones) suggesting a lower-resolution stream.
+  final ValueListenable<String?>? decodeWarning;
 
   /// "Add subtitle file…" in the Subtitles panel; null hides the row.
   final Future<List<({String name, Uri uri})>> Function()? onAddSubtitleFiles;
@@ -161,10 +175,16 @@ class PlayerScreen extends StatefulWidget {
   final ThumbnailPreviewController? thumbnailPreview;
   final String? thumbnailPartId;
   final String? nextTitle;
+  final String? nextEyebrow;
   final ImageProvider? nextArtwork;
   final VoidCallback? onPlayNext;
   final VoidCallback? onOpenShow;
   final VoidCallback? onOpenSeason;
+  final List<UpNextItem> upNextItems;
+  final List<UpNextSeason> upNextSeasons;
+  final int? selectedUpNextSeason;
+  final ValueChanged<int>? onUpNextSeasonSelected;
+  final ValueChanged<UpNextItem>? onSelectUpNextItem;
 
   /// TV/desktop/phone chrome selection (`platform/form_factor.dart`). `null`
   /// resolves from `AdaptiveBehavior.formFactorOf(context)`.
@@ -311,6 +331,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     setState(() => _showStats = !_showStats);
   }
 
+  String? _cornerUpNextDismissedFor;
   GlobalKey<PlayerPanelHostState> _boxPanelKey = GlobalKey();
   String _boxPanel = 'options';
   FocusNode get _boxOpener => switch (_boxPanel) {
@@ -318,6 +339,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     'audio' => _audioOpenerNode,
     'cast' => _castOpenerNode,
     'stats' => _statsOpenerNode,
+    'episodes' => _upNextOpenerNode,
     _ => _panelOpenerNode,
   };
   void _openBoxPanel(String panel) {
@@ -597,6 +619,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       _shuttle.dispose();
       _input.dispose();
       _postVideoSeen = false;
+      _cornerUpNextDismissedFor = null;
       _chromeSignature = null;
       _surface = null;
       _restoredSystemUi = false;
@@ -617,7 +640,6 @@ class _PlayerScreenState extends State<PlayerScreen>
     _touchBeganHiddenTimer?.cancel();
     _jumpCommit?.cancel();
     _jumpRowTimer?.cancel();
-    _keySeekTimer?.cancel();
     unawaited(_touchSub?.cancel());
     _optionEvents?.cancel();
     _mediaInfoSub?.cancel();
@@ -672,9 +694,10 @@ class _PlayerScreenState extends State<PlayerScreen>
     final desktop =
         (widget.formFactor ?? AdaptiveBehavior.formFactorOf(context)) ==
         FormFactor.desktop;
-    final phone =
-        (widget.formFactor ?? AdaptiveBehavior.formFactorOf(context)) ==
-        FormFactor.phone;
+    final mobileTouch =
+        (defaultTargetPlatform == TargetPlatform.android ||
+            defaultTargetPlatform == TargetPlatform.iOS) &&
+        AdaptiveBehavior.of(context).inputMode == InputMode.touch;
     if (!_hintChecked) {
       _hintChecked = true;
       if (_isTv) {
@@ -714,19 +737,18 @@ class _PlayerScreenState extends State<PlayerScreen>
             onPlayPause: () =>
                 _emitCommand(UiCommandType.playPause, CommandSource.keyboard),
             onSeekBackward: () {
-              _emitCommand(UiCommandType.stepSeekBackward, CommandSource.touch);
-              _badge.showSeek(AppStrings.of(context), -_seek.tapSeekSeconds);
+              _seekByDelta(-_seek.tapSeekSeconds);
             },
             onSeekForward: () {
-              _emitCommand(UiCommandType.stepSeekForward, CommandSource.touch);
-              _badge.showSeek(AppStrings.of(context), _seek.tapSeekSeconds);
+              _seekByDelta(_seek.tapSeekSeconds);
             },
-            onVolumeSwipe: phone ? _swipeVolume : null,
-            onBrightnessSwipe: phone && _brightnessScope != null
+            onVolumeSwipe: mobileTouch ? _swipeVolume : null,
+            onBrightnessSwipe: mobileTouch && _brightnessScope != null
                 ? (d) => unawaited(_swipeBrightness(d))
                 : null,
-            onSwipeEnd: phone ? () => _prefs?.saveVolume(_volume.value) : null,
-            onPinch: phone ? _setFill : null,
+            onSwipeEnd:
+                mobileTouch ? () => _prefs?.saveVolume(_volume.value) : null,
+            onPinch: mobileTouch ? _setFill : null,
             onScrubBackward: () => _emitCommand(
               UiCommandType.scrubNudgeBackward,
               CommandSource.keyboard,
@@ -760,6 +782,8 @@ class _PlayerScreenState extends State<PlayerScreen>
                       animation: Listenable.merge(<Listenable>[
                         _chrome,
                         _chromeTick,
+                        _seek.previewTarget,
+                        ?widget.decodeWarning,
                         ?widget.cast?.state,
                       ]),
                       builder: (context, _) =>
@@ -768,7 +792,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                   ),
                 ),
                 PlayerBadgeOverlay(controller: _badge),
-                if (phone) LevelHud(controller: _levelHud),
+                if (mobileTouch) LevelHud(controller: _levelHud),
               ],
             ),
             child: AnimatedBuilder(
@@ -870,35 +894,68 @@ class _PlayerScreenState extends State<PlayerScreen>
             bottom: 0,
             height: formFactor == FormFactor.tv ? 460 : 220,
             child: IgnorePointer(
-              child: AnimatedOpacity(
-                opacity: railVisible ? 1 : 0,
-                duration: reduceMotion
-                    ? Duration.zero
-                    : const Duration(milliseconds: 180),
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      // Measured from infuse-ref/tvos/IMG_8303.jpg: the
-                      // gradient reads as nearly transparent at the top of
-                      // its span and solidly dark by the rail, with most of
-                      // the darkening concentrated in the bottom third —
-                      // three stops (not two) reproduce that non-linear
-                      // falloff instead of a flat linear ramp.
-                      stops: const <double>[0, 0.55, 1],
-                      colors: <Color>[
-                        RivuletTokens.of(context).colors.playerScrim
-                            .withValues(alpha: 0),
-                        RivuletTokens.of(context).colors.playerScrim
-                            .withValues(alpha: 0.35),
-                        RivuletTokens.of(context).colors.playerScrim
-                            .withValues(alpha: 0.88),
-                      ],
+              child: formFactor == FormFactor.tv
+                  // Interpolate gradient alphas directly on TV to avoid an
+                  // offscreen saveLayer backing over the Metal video UiKitView.
+                  ? TweenAnimationBuilder<double>(
+                      key: const ValueKey<String>('player-tv-scrim'),
+                      tween: Tween<double>(end: railVisible ? 1 : 0),
+                      duration: reduceMotion
+                          ? Duration.zero
+                          : RivuletMotion.chromeFade,
+                      builder: (context, alpha, _) {
+                        if (alpha == 0) return const SizedBox.shrink();
+                        final scrim = RivuletTokens.of(
+                          context,
+                        ).colors.playerScrim;
+                        return DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              stops: const <double>[0, 0.55, 1],
+                              colors: <Color>[
+                                scrim.withValues(alpha: 0),
+                                scrim.withValues(alpha: 0.35 * alpha),
+                                scrim.withValues(alpha: 0.88 * alpha),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    )
+                  : AnimatedOpacity(
+                      opacity: railVisible ? 1 : 0,
+                      duration: reduceMotion
+                          ? Duration.zero
+                          : RivuletMotion.chromeFade,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            // Measured from infuse-ref/tvos/IMG_8303.jpg: the
+                            // gradient reads as nearly transparent at the top of
+                            // its span and solidly dark by the rail, with most of
+                            // the darkening concentrated in the bottom third —
+                            // three stops (not two) reproduce that non-linear
+                            // falloff instead of a flat linear ramp.
+                            stops: const <double>[0, 0.55, 1],
+                            colors: <Color>[
+                              RivuletTokens.of(
+                                context,
+                              ).colors.playerScrim.withValues(alpha: 0),
+                              RivuletTokens.of(
+                                context,
+                              ).colors.playerScrim.withValues(alpha: 0.35),
+                              RivuletTokens.of(
+                                context,
+                              ).colors.playerScrim.withValues(alpha: 0.88),
+                            ],
+                          ),
+                        ),
+                      ),
                     ),
-                  ),
-                ),
-              ),
             ),
           ),
         if (mode != ChromeMode.postVideo)
@@ -916,7 +973,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                 opacity: backVisible ? 1 : 0,
                 duration: reduceMotion
                     ? Duration.zero
-                    : const Duration(milliseconds: 180),
+                    : RivuletMotion.chromeFade,
                 child: Align(
                   alignment: Alignment.topLeft,
                   child: SafeArea(
@@ -1046,7 +1103,8 @@ class _PlayerScreenState extends State<PlayerScreen>
                             ),
                           ),
                         ),
-                      if (widget.stats?.hasTransferStats ?? false)
+                      if (widget.stats != null &&
+                          widget.stats!.kind != SourceKind.localFile)
                         Padding(
                           padding: const EdgeInsets.only(
                             left: RivuletSpacing.s8,
@@ -1059,8 +1117,10 @@ class _PlayerScreenState extends State<PlayerScreen>
                             diameter: formFactor == FormFactor.tv ? 74 : 44,
                             iconSize: formFactor == FormFactor.tv ? 32 : 20,
                             icon: PhosphorIconsRegular.info,
-                            semanticLabel: AppStrings.of(context)
-                                .player_downloadInfo,
+                            semanticLabel:
+                                (widget.stats?.hasTransferStats ?? false)
+                                ? AppStrings.of(context).player_downloadInfo
+                                : AppStrings.of(context).player_info,
                             onPress: () => _openBoxPanel('stats'),
                           ),
                         ),
@@ -1079,7 +1139,8 @@ class _PlayerScreenState extends State<PlayerScreen>
                             iconSize: formFactor == FormFactor.tv ? 32 : 20,
                           ),
                         ),
-                      if (widget.onUpNext != null)
+                      if (widget.onUpNext != null ||
+                          widget.upNextItems.isNotEmpty)
                         Padding(
                           padding: const EdgeInsets.only(
                             left: RivuletSpacing.s8,
@@ -1088,11 +1149,15 @@ class _PlayerScreenState extends State<PlayerScreen>
                             key: const ValueKey('rail-action-upNext'),
                             focusNode: _upNextOpenerNode,
                             icon: PhosphorIconsRegular.stack,
-                            semanticLabel: AppStrings.of(context).player_upNext,
+                            semanticLabel: widget.upNextItems.isNotEmpty
+                                ? AppStrings.of(context).player_episodes
+                                : AppStrings.of(context).player_upNext,
                             touchTargetEnabled:
                                 railVisible && mode != ChromeMode.panel,
                             diameter: formFactor == FormFactor.tv ? 74 : 44,
-                            onPress: widget.onUpNext,
+                            onPress: widget.upNextItems.isNotEmpty
+                                ? () => _openBoxPanel('episodes')
+                                : widget.onUpNext,
                           ),
                         ),
                     ],
@@ -1107,7 +1172,10 @@ class _PlayerScreenState extends State<PlayerScreen>
                           ? 1
                           : 0) +
                       (formFactor == FormFactor.phone ? 1 : 0) +
-                      ((widget.stats?.hasTransferStats ?? false) ? 1 : 0),
+                      (widget.stats != null &&
+                              widget.stats!.kind != SourceKind.localFile
+                          ? 1
+                          : 0),
                   state: state,
                   formFactor: formFactor,
                   title: widget.title,
@@ -1133,11 +1201,12 @@ class _PlayerScreenState extends State<PlayerScreen>
                   },
                   previewPosition: _shuttle.isActive
                       ? _shuttle.previewPosition
-                      : _jumpPreview ?? _swipePreview,
+                      : _jumpPreview ?? _swipePreview ?? _seek.previewTarget.value,
                   isExternalScrubbing:
                       _shuttle.isActive ||
                       _jumpPreview != null ||
-                      _swipePreview != null,
+                      _swipePreview != null ||
+                      _seek.previewTarget.value != null,
                   playPauseFocusNode: _playPauseNode,
                   scrubberFocusNode: _scrubberNode,
                   onScrubberKeyEvent: _handleScrubberKey,
@@ -1216,14 +1285,21 @@ class _PlayerScreenState extends State<PlayerScreen>
             },
             anchorLink: _boxPanel == 'cast' ? _castLink : null,
             railKey: _railKey,
-            panelWidth: _boxPanel == 'options' ? 560 : 320,
-            fitContent: _boxPanel != 'options',
+            panelWidth: _boxPanel == 'options'
+                ? 560
+                : _boxPanel == 'episodes'
+                ? 380
+                : 320,
+            fitContent: _boxPanel != 'options' && _boxPanel != 'episodes',
             alignToOpenerStart: _boxPanel != 'options',
             title: switch (_boxPanel) {
               'subtitles' => AppStrings.of(context).player_subtitles,
               'audio' => AppStrings.of(context).player_audio,
               'cast' => AppStrings.of(context).player_castTo,
-              'stats' => AppStrings.of(context).player_download,
+              'stats' => (widget.stats?.hasTransferStats ?? false)
+                  ? AppStrings.of(context).player_download
+                  : AppStrings.of(context).player_info,
+              'episodes' => AppStrings.of(context).player_episodes,
               _ => AppStrings.of(context).player_options,
             },
             onDismissed: () {
@@ -1243,6 +1319,12 @@ class _PlayerScreenState extends State<PlayerScreen>
                       onAddSubtitleFiles: widget.onAddSubtitleFiles,
                       onSearchSubtitles: widget.onSearchSubtitles,
                       onFetchSubtitle: widget.onFetchSubtitle,
+                      onOpenStats: _stats == null
+                          ? null
+                          : () {
+                              dismiss();
+                              setState(() => _showStats = true);
+                            },
                     )
                   : _boxPanel == 'cast'
                   ? CastPicker(controller: widget.cast!, dismiss: dismiss)
@@ -1255,10 +1337,22 @@ class _PlayerScreenState extends State<PlayerScreen>
                         setState(() => _showStats = true);
                       },
                     )
+                  : _boxPanel == 'episodes'
+                  ? UpNextPanel(
+                      items: widget.upNextItems,
+                      seasons: widget.upNextSeasons,
+                      selectedSeason: widget.selectedUpNextSeason,
+                      onSeasonSelected: widget.onUpNextSeasonSelected,
+                      onSelected: (item) {
+                        dismiss();
+                        widget.onSelectUpNextItem?.call(item);
+                      },
+                    )
                   : TrackPanel(
                       controller: widget.controller,
                       state: state,
                       dismiss: dismiss,
+                      viewModel: _viewModel,
                       showHeadings: false,
                       compact: true,
                       closeOnSelection: true,
@@ -1267,6 +1361,46 @@ class _PlayerScreenState extends State<PlayerScreen>
                           ? TrackType.subtitle
                           : TrackType.audio,
                     ),
+            ),
+          ),
+        if (widget.decodeWarning?.value case final warning?)
+          Positioned(
+            top: RivuletSpacing.s64,
+            left: RivuletSpacing.s24,
+            right: RivuletSpacing.s24,
+            child: Center(
+              child: Container(
+                key: const ValueKey<String>('player-decode-warning-banner'),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: RivuletSpacing.s16,
+                  vertical: RivuletSpacing.s12,
+                ),
+                decoration: BoxDecoration(
+                  color: const Color(0xE6261C0A),
+                  borderRadius: BorderRadius.circular(RivuletRadius.medium),
+                  border: Border.all(
+                    color: const Color(0xFFF59E0B).withValues(alpha: 0.7),
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    const Icon(
+                      PhosphorIconsRegular.warning,
+                      color: Color(0xFFFBBF24),
+                      size: 20,
+                    ),
+                    const SizedBox(width: RivuletSpacing.s12),
+                    Flexible(
+                      child: AppText(
+                        warning,
+                        style: RivuletTokens.of(context).typeStyles.body
+                            .copyWith(color: Colors.white),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
           ),
         if (_showStats && _stats != null)
@@ -1300,6 +1434,36 @@ class _PlayerScreenState extends State<PlayerScreen>
             onTryAnotherSource: widget.onChangeSource,
             onClose: _exit,
           ),
+        if (_isCornerUpNextEligible(state, mode, loading, casting))
+          PositionedDirectional(
+            end: formFactor == FormFactor.tv
+                ? RivuletSpacing.tvSafeX
+                : RivuletSpacing.s24,
+            bottom: railVisible && _railHeight > 0
+                ? _railHeight + RivuletSpacing.s16
+                : formFactor == FormFactor.tv
+                ? RivuletSpacing.tvSafeY
+                : RivuletSpacing.s24,
+            child: ExcludeFocus(
+              excluding: mode == ChromeMode.panel,
+              child: UpNextCornerCard(
+                title: widget.nextTitle ??
+                    AppStrings.of(context).player_nextEpisode,
+                eyebrow: widget.nextEyebrow,
+                artwork: widget.nextArtwork,
+                paused: !state.isPlaying ||
+                    railVisible ||
+                    mode == ChromeMode.panel,
+                autofocus: _isTv && !railVisible && mode != ChromeMode.panel,
+                onPlayNext: widget.onPlayNext!,
+                onCancel: () {
+                  setState(() {
+                    _cornerUpNextDismissedFor = widget.nextTitle ?? '';
+                  });
+                },
+              ),
+            ),
+          ),
         if (mode == ChromeMode.postVideo && widget.onPlayNext != null)
           PostVideoOverlay(
             key: _postVideoKey,
@@ -1324,6 +1488,32 @@ class _PlayerScreenState extends State<PlayerScreen>
         ),
       ],
     );
+  }
+
+  bool _isCornerUpNextWindow(PlaybackState state) {
+    if (widget.nextTitle == null || widget.onPlayNext == null) return false;
+    if (state.duration <= Duration.zero || state.isCompleted) return false;
+    final active = activeMarkerAt(widget.markers, state.position);
+    if (active?.kind == UiMarkerKind.credits) return true;
+    final remaining = state.duration - state.position;
+    return remaining > Duration.zero &&
+        remaining.inSeconds <= UpNextCornerCard.defaultLeadSeconds;
+  }
+
+  bool _isCornerUpNextEligible(
+    PlaybackState state,
+    ChromeMode mode,
+    bool loading,
+    bool casting,
+  ) {
+    if (loading || casting) return false;
+    if (mode == ChromeMode.postVideo ||
+        mode == ChromeMode.error ||
+        mode == ChromeMode.exiting) {
+      return false;
+    }
+    if (_cornerUpNextDismissedFor == (widget.nextTitle ?? '')) return false;
+    return _isCornerUpNextWindow(state);
   }
 
   bool _isLoading(PlaybackState state) =>
@@ -1530,9 +1720,9 @@ class _PlayerScreenState extends State<PlayerScreen>
         return KeyEventResult.handled;
       }
       if (isMediaForward) {
-        _seekByDelta(30, revealChrome: true);
+        _seekByDelta(30, revealChrome: true, coalesce: false);
       } else if (isMediaRewind) {
-        _seekByDelta(-10, revealChrome: true);
+        _seekByDelta(-10, revealChrome: true, coalesce: false);
       } else if (isTrackNext) {
         if (widget.onPlayNext != null) {
           widget.onPlayNext!();
@@ -1547,7 +1737,7 @@ class _PlayerScreenState extends State<PlayerScreen>
             unawaited(_seek.chapterJump(forward: true));
             _chrome.reveal();
           } else {
-            _seekByDelta(30, revealChrome: true);
+            _seekByDelta(30, revealChrome: true, coalesce: false);
           }
         }
       } else if (isTrackPrev) {
@@ -1561,7 +1751,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           unawaited(_seek.chapterJump(forward: false));
           _chrome.reveal();
         } else {
-          _seekByDelta(-10, revealChrome: true);
+          _seekByDelta(-10, revealChrome: true, coalesce: false);
         }
       }
       return KeyEventResult.handled;
@@ -1758,26 +1948,32 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
   }
 
-  Duration? _keySeekTarget;
-  Timer? _keySeekTimer;
-
-  /// +/-10 s from the keyboard or D-pad, with the badge. Presses in quick
-  /// succession add up from the last target (the engine's position lags).
+  /// +/-10 s from keyboard, TV D-pad, media keys, or phone double-tap:
+  /// coalesces rapid taps inside a unified 350 ms window via [SeekController],
+  /// updating the scrubber/OSD preview immediately and firing one seek once
+  /// taps settle.
   void _seekKey(bool forward) => _seekByDelta(forward ? 10 : -10);
 
-  void _seekByDelta(int seconds, {bool revealChrome = false}) {
-    final state = widget.controller.currentState;
-    final recent = (_keySeekTimer?.isActive ?? false) && _keySeekTarget != null;
-    final base = recent ? _keySeekTarget! : state.position;
-    var target = base + Duration(seconds: seconds);
-    if (target < Duration.zero) target = Duration.zero;
-    if (state.duration > Duration.zero && target > state.duration) {
-      target = state.duration;
+  void _seekByDelta(
+    int seconds, {
+    bool revealChrome = false,
+    bool coalesce = true,
+  }) {
+    final Duration target;
+    if (coalesce) {
+      target = _seek.queueSkipTap(Duration(seconds: seconds));
+    } else {
+      _seek.cancelSkipTap();
+      final state = widget.controller.currentState;
+      final clamped = state.position + Duration(seconds: seconds);
+      target = clamped < Duration.zero
+          ? Duration.zero
+          : (state.duration > Duration.zero && clamped > state.duration
+                ? state.duration
+                : clamped);
+      unawaited(widget.controller.seek(target));
     }
-    _keySeekTarget = target;
-    _keySeekTimer?.cancel();
-    _keySeekTimer = Timer(RivuletMotion.keySeekStack, () {});
-    unawaited(widget.controller.seek(target));
+    _requestThumbnailAt(target);
     _badge.showSeek(AppStrings.of(context), seconds);
     if (revealChrome) _chrome.reveal();
   }
@@ -1920,6 +2116,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           UiCommandType.jumpSeekBackward:
         _seek.handleCommand(command);
       case UiCommandType.scrubNudgeForward || UiCommandType.scrubNudgeBackward:
+        _seek.cancelSkipTap();
         _shuttle.handleCommand(command);
         _chrome.enterShuttle();
       case UiCommandType.selectDown:
@@ -1961,6 +2158,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       state.failure,
       state.bufferingProgress,
       _isLoading(state),
+      _isCornerUpNextWindow(state),
       activeMarkerAt(widget.markers, state.position) == null
           ? null
           : state.position,

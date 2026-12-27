@@ -1,5 +1,6 @@
 import '../media/source_spec.dart';
 import 'source_status.dart';
+import 'transport_failure.dart';
 import 'transport_options.dart';
 
 /// Resolves a [SourceSpec] to a playable [StreamHandle]. Provided by
@@ -30,9 +31,11 @@ abstract interface class StreamSource {
   /// (playing): nothing is deleted then.
   Future<int?> deleteCached(String sourceKey);
 
-  /// Keeps the open stream [spec] downloading after its player closes, until the whole file is on disk. False
-  /// (nothing started) when the file is larger than the cache limit or its size is unknown. Idempotent. The
-  /// stream must be open when this is called.
+  /// Keeps the open stream [spec] downloading after its player closes, until the whole file is on disk.
+  /// Kept downloads are not capped by the streaming playback fallback window (256 MiB) and are allowed
+  /// whenever free disk space holds the remaining bytes plus the safety reserve. Throws
+  /// [TransportFailure.diskInsufficient] when free disk space is insufficient; returns false when the
+  /// file size is unknown or the stream is RAM-only. Idempotent. The stream must be open when called.
   Future<bool> keepDownloading(SourceSpec spec);
 
   /// Stops the download kept for [sourceKey]; bytes already on disk stay.
@@ -44,13 +47,25 @@ abstract interface class StreamSource {
 
 /// How far a download kept by [StreamSource.keepDownloading] has come.
 class KeepStatus {
-  const KeepStatus({required this.have, required this.total, required this.paused});
+  const KeepStatus({
+    required this.have,
+    required this.total,
+    required this.paused,
+    this.bytesPerSecond = 0,
+    this.error,
+  });
 
   final int have;
   final int? total;
 
   /// The origin is not answering (a stalled or failed connection, e.g. after iOS suspended the app).
   final bool paused;
+
+  /// Live download speed in bytes per second (0 when unknown or idle).
+  final double bytesPerSecond;
+
+  /// Failure that halted this kept download (e.g. disk full), if any.
+  final TransportFailure? error;
 }
 
 /// What the player opens. A localhost Range URL for HTTP/torrent sources, a

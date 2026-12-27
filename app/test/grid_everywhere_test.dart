@@ -53,7 +53,11 @@ class _Client extends TmdbClient {
     List<int> genreIds = const [],
     List<int> keywordIds = const [],
     String? keywordName,
+    String? contentClass,
+    bool? isReleased,
+    String? tag,
     String? countryCode,
+    List<String> countryCodes = const [],
     int? yearFrom,
     int? yearTo,
     String sort = 'popularity',
@@ -82,6 +86,7 @@ class _Client extends TmdbClient {
         keywordIds: keywordIds,
         keywordName: keywordName,
         countryCode: countryCode,
+        countryCodes: countryCodes,
         yearFrom: yearFrom,
         yearTo: yearTo,
         sort: TitleSort.values.byName(sort),
@@ -621,4 +626,97 @@ void episodeProgressTests() {
       findsNothing,
     );
   });
+
+  testWidgets(
+    'S47: TmdbKindView restores page 2 items, exact scroll offset, and focused item #35 across route visits with 0 extra fetches',
+    (tester) async {
+      await _desktop(tester);
+      final fakeClient = _PagedClient();
+      final catalogue = _Catalogue(fakeClient);
+      addTearDown(catalogue.dispose);
+      final cache = GridSnapshotCache();
+
+      Widget buildView() => MaterialApp(
+        localizationsDelegates: const [AppStrings.delegate],
+        theme: AppTheme.dark(tv: false),
+        home: TmdbKindView(
+          catalogue: catalogue,
+          kind: TitleKind.movie,
+          title: 'Movies',
+          snapshotCache: cache,
+          onItemTap: (_) {},
+        ),
+      );
+
+      await tester.pumpWidget(buildView());
+      await tester.pumpAndSettle();
+      expect(fakeClient.pageCalls, containsAllInOrder([1, 2]));
+      expect(tester.widget<MediaGrid>(find.byType(MediaGrid)).items.length, 40);
+
+      final scroll = tester
+          .widget<MediaGrid>(find.byType(MediaGrid))
+          .scrollController!;
+      final targetOffset = (scroll.position.maxScrollExtent - 100).clamp(
+        100.0,
+        scroll.position.maxScrollExtent,
+      );
+      scroll.jumpTo(targetOffset);
+      await tester.pumpAndSettle();
+      final savedOffset = scroll.offset;
+      final item35 = tester.widget<MediaGrid>(find.byType(MediaGrid)).items[35];
+      tester.widget<MediaGrid>(find.byType(MediaGrid)).onFocused(item35);
+
+      final callsBeforeReturn = fakeClient.pageCalls.length;
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpWidget(buildView());
+      await tester.pumpAndSettle();
+
+      expect(fakeClient.pageCalls.length, callsBeforeReturn);
+      final restored = tester.widget<MediaGrid>(find.byType(MediaGrid));
+      expect(restored.items.length, 40);
+      expect(restored.focusedId, item35.id);
+      expect(restored.scrollController!.offset, closeTo(savedOffset, 0.5));
+    },
+  );
+}
+
+class _PagedClient extends _Client {
+  final pageCalls = <int>[];
+
+  @override
+  Future<TmdbTitlePage> titlePage({
+    required bool isTv,
+    int page = 1,
+    List<int> genreIds = const [],
+    List<int> keywordIds = const [],
+    String? keywordName,
+    String? countryCode,
+    List<String> countryCodes = const [],
+    int? yearFrom,
+    int? yearTo,
+    String sort = 'popularity',
+    int? personId,
+    bool crew = false,
+    String? searchText,
+    bool trending = false,
+    bool instant = false,
+    int? searchLimit,
+    String? contentClass,
+    bool? isReleased,
+    String? tag,
+    Object? cancel,
+  }) async {
+    pageCalls.add(page);
+    return TmdbTitlePage(
+      items: [
+        for (var i = 0; i < 20; i++)
+          TmdbTitle(
+            id: (page - 1) * 20 + i + 1,
+            isTv: isTv,
+            title: 'Grid Movie ${(page - 1) * 20 + i}',
+          ),
+      ],
+      nextPage: page < 2 ? page + 1 : null,
+    );
+  }
 }

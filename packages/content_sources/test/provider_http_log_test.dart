@@ -26,7 +26,12 @@ void main() {
       } else {
         await Future<void>.delayed(const Duration(milliseconds: 100));
       }
-      request.response.write('{"ok":true}');
+      // CCloud searches need their `posters` list to pass its schema check.
+      request.response.write(
+        request.uri.path.startsWith('/api/search/matrix/')
+            ? '{"posters":[]}'
+            : '{"ok":true}',
+      );
       await request.response.close();
     });
     log = MemoryLogger();

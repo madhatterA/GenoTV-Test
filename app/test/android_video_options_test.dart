@@ -158,4 +158,14 @@ void main() {
     // The start buffer (cache-pause-wait) is not part of the preset.
     expect(options.containsKey('cache-pause-wait'), isFalse);
   });
+
+  test('TV04: tvOS and iOS keep hwdec=videotoolbox with no gpu-api overwrite or vf filter on defaults', () {
+    for (final os in ['tvos', 'ios']) {
+      final scope = changedEngineSettings(values, os: os);
+      final options = engineOptionsFor(values, scope: scope, os: os);
+      expect(options['hwdec'], 'videotoolbox', reason: os);
+      expect(options.containsKey('gpu-api'), isFalse, reason: os);
+      expect(options['vf'], isEmpty, reason: os);
+    }
+  });
 }

@@ -16,8 +16,11 @@ import '../navigation/input_timing.dart';
 import '../navigation/page_back_button.dart';
 import '../platform/adaptive_behavior.dart';
 import '../platform/form_factor.dart';
+import '../theme/rivulet_tokens.dart';
 import 'filter_bar.dart';
+import 'lookahead_precacher.dart';
 import 'media_grid.dart';
+import 'poster_card.dart';
 import 'title_query.dart';
 
 import '../navigation/page_top_inset.dart';
@@ -30,7 +33,11 @@ class PagedTitleGrid extends StatefulWidget {
     this.genres = const [],
     this.countries = const [],
     this.onItemTap,
+    this.onFocused,
+    this.onHovered,
     this.memory,
+    this.snapshotCache,
+    this.cacheKey,
     this.header,
     this.showAppBar = true,
     this.firstFocusNode,
@@ -46,7 +53,21 @@ class PagedTitleGrid extends StatefulWidget {
   final List<TitleFilterOption<int>> genres;
   final List<TitleFilterOption<String>> countries;
   final ValueChanged<MediaItem>? onItemTap;
+
+  /// Fired when a grid card gains focus (drives `S46` focus-dwell prefetch).
+  final ValueChanged<MediaItem>? onFocused;
+
+  /// Fired when a pointer hovers a grid card (drives predictive metadata prefetch).
+  final ValueChanged<MediaItem>? onHovered;
   final FocusMemory? memory;
+
+  /// Optional bounded LRU cache (`<= 5` entries) retaining loaded pages, scroll
+  /// offset, and TV focus target across detail/route visits (`S47`). When
+  /// omitted and [cacheKey] is provided, falls back to [memory]'s built-in LRU.
+  final GridSnapshotCache? snapshotCache;
+
+  /// Stable route/query bucket key for [snapshotCache] restoration (`S47`).
+  final String? cacheKey;
   final Widget? header;
   final bool showAppBar, autofocus;
 
@@ -65,7 +86,8 @@ class PagedTitleGrid extends StatefulWidget {
 class _PagedTitleGridState extends State<PagedTitleGrid> {
   late TitleQuery _query = widget.initialQuery;
   late final _memory = widget.memory ?? FocusMemory();
-  final _scroll = ScrollController();
+  late final ScrollController _scroll;
+  final LookaheadPrecacher _precacher = LookaheadPrecacher();
   Timer? _trendingRefresh;
   List<MediaItem> _items = [];
   Map<String, TitleMetadata> _metadata = {};
@@ -75,18 +97,67 @@ class _PagedTitleGridState extends State<PagedTitleGrid> {
   bool _loading = false;
   Object? _error;
   String? _focusedId;
+  int? _focusedIndex;
+  double _lastKnownScrollOffset = 0;
   final FocusNode _first = FocusNode(debugLabel: 'paged-grid-first');
   bool _entryPending = true;
   bool _entryFocusMoved = false;
+
+  GridSnapshotCache? get _effectiveSnapshotCache =>
+      widget.snapshotCache ??
+      (widget.cacheKey != null ? _memory.gridSnapshots : null);
+
+  String? get _snapshotKey => widget.cacheKey;
 
   void _observeEntryFocus() {
     if (_entryPending) _entryFocusMoved = true;
   }
 
+  void _saveSnapshot() {
+    final cache = _effectiveSnapshotCache;
+    final key = _snapshotKey;
+    if (cache == null || key == null || _items.isEmpty) return;
+    if (_scroll.hasClients) {
+      _lastKnownScrollOffset = _scroll.offset;
+    }
+    cache.put(
+      key,
+      GridSnapshot(
+        query: _query,
+        items: List<MediaItem>.unmodifiable(_items),
+        metadata: Map<String, TitleMetadata>.unmodifiable(_metadata),
+        nextPage: _next,
+        scrollOffset: _lastKnownScrollOffset,
+        focusedId: _focusedId,
+        focusedIndex: _focusedIndex,
+      ),
+    );
+  }
+
   @override
   void initState() {
     super.initState();
-    _scroll.addListener(_nearEnd);
+    final saved = (_snapshotKey != null)
+        ? _effectiveSnapshotCache?.get(_snapshotKey!)
+        : null;
+    final restored =
+        saved != null &&
+        saved.query == widget.initialQuery &&
+        saved.items.isNotEmpty;
+    if (restored) {
+      _query = saved.query;
+      _items = List<MediaItem>.of(saved.items);
+      _metadata = Map<String, TitleMetadata>.of(saved.metadata);
+      _next = saved.nextPage;
+      _focusedId = saved.focusedId;
+      _focusedIndex = saved.focusedIndex;
+      _lastKnownScrollOffset = saved.scrollOffset;
+      _entryPending = false;
+      _scroll = ScrollController(initialScrollOffset: saved.scrollOffset);
+    } else {
+      _scroll = ScrollController();
+    }
+    _scroll.addListener(_onScroll);
     _trendingRefresh = Timer.periodic(trendingRefreshInterval, (_) {
       if (_query.base == TitleBase.trending) unawaited(_refresh());
     });
@@ -97,7 +168,9 @@ class _PagedTitleGridState extends State<PagedTitleGrid> {
         FocusManager.instance.addListener(_observeEntryFocus);
       });
     });
-    unawaited(_load());
+    if (!restored) {
+      unawaited(_load());
+    }
   }
 
   bool _visible = true;
@@ -127,11 +200,51 @@ class _PagedTitleGridState extends State<PagedTitleGrid> {
 
   @override
   void dispose() {
+    _saveSnapshot();
+    _precacher.dispose();
     FocusManager.instance.removeListener(_observeEntryFocus);
     _first.dispose();
     _trendingRefresh?.cancel();
     _scroll.dispose();
     super.dispose();
+  }
+
+  void _onScroll() {
+    _nearEnd();
+    _precacheGridLookahead();
+    _saveSnapshot();
+  }
+
+  void _precacheGridLookahead() {
+    if (!mounted || !_scroll.hasClients || _items.isEmpty) return;
+    final sizes = AdaptiveBehavior.sizesOf(context);
+    final viewportWidth = MediaQuery.sizeOf(context).width;
+    final columns = sizes.columnsFor(viewportWidth);
+    final cellWidth = sizes.gridCardWidth(viewportWidth, columns);
+    final artHeight = cellWidth * 1.5;
+    final cellHeight = artHeight + PosterCard.captionBlockHeight(context);
+    final gap = RivuletSpacing.itemGap(sizes.formFactor);
+    final rowPitch = cellHeight + gap;
+    if (rowPitch <= 0) return;
+    final offset = _scroll.offset;
+    final firstRow = (offset / rowPitch).floor().clamp(0, _items.length);
+    final lastRow =
+        ((offset + _scroll.position.viewportDimension) / rowPitch).floor();
+    final firstIndex = (firstRow * columns).clamp(0, _items.length - 1);
+    final lastIndex = (((lastRow + 1) * columns) - 1).clamp(
+      0,
+      _items.length - 1,
+    );
+    _precacher.update(
+      context,
+      offset: offset,
+      firstVisible: firstIndex,
+      lastVisible: lastIndex,
+      itemCount: _items.length,
+      urlForIndex: (index) => _items[index].artwork,
+      logicalWidth: cellWidth,
+      logicalHeight: artHeight,
+    );
   }
 
   void _nearEnd() {
@@ -143,6 +256,7 @@ class _PagedTitleGridState extends State<PagedTitleGrid> {
 
   void _change(TitleQuery query) {
     if (query == _query) return;
+    _precacher.reset();
     setState(() {
       _query = query;
       _generation++;
@@ -151,6 +265,8 @@ class _PagedTitleGridState extends State<PagedTitleGrid> {
       _next = 1;
       _error = null;
       _focusedId = null;
+      _focusedIndex = null;
+      _lastKnownScrollOffset = 0;
     });
     if (_scroll.hasClients) _scroll.jumpTo(0);
     unawaited(_load());
@@ -227,6 +343,7 @@ class _PagedTitleGridState extends State<PagedTitleGrid> {
             }
           }
         });
+        _saveSnapshot();
       }
     } catch (error) {
       if (mounted && generation == _generation) setState(() => _error = error);
@@ -331,7 +448,13 @@ class _PagedTitleGridState extends State<PagedTitleGrid> {
                       focusedId: _focusedId,
                       onFocused: (item) {
                         _focusedId = item.id;
+                        _focusedIndex = _items.indexWhere(
+                          (i) => i.id == item.id,
+                        );
+                        _saveSnapshot();
+                        widget.onFocused?.call(item);
                       },
+                      onHovered: widget.onHovered,
                       onItemTap: widget.onItemTap,
                       onLoadMore: _load,
                       isLoadingMore: _loading,

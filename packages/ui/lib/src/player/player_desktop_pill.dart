@@ -150,8 +150,8 @@ class _PlayerDesktopPillState extends State<PlayerDesktopPill> {
                   Wrap(
                     alignment: WrapAlignment.spaceBetween,
                     crossAxisAlignment: WrapCrossAlignment.center,
-                    spacing: 12,
-                    runSpacing: 12,
+                    spacing: constraints.maxWidth < 900 ? RivuletSpacing.s8 : 12,
+                    runSpacing: constraints.maxWidth < 900 ? RivuletSpacing.s8 : 12,
                     children: <Widget>[
                       // Keep volume at its natural size; narrow pills wrap
                       // the transport/actions instead of shrinking it.
@@ -225,24 +225,26 @@ class _PlayerDesktopPillState extends State<PlayerDesktopPill> {
                     ],
                   ),
                   const SizedBox(height: RivuletSpacing.s8),
-                  PlayerProgressRow(
-                    controller: widget.controller,
-                    state: widget.state,
-                    compact: true,
-                    formFactor: FormFactor.desktop,
-                    // Desktop's time labels measure about 15px in
-                    // infuse-ref/macos/macos_1.png.
-                    fontSize: 15,
-                    markers: widget.markers,
-                    thumbnail: widget.thumbnail,
-                    onScrubStart: widget.onScrubStart,
-                    onScrubUpdate: widget.onScrubUpdate,
-                    onScrubEnd: widget.onScrubEnd,
-                    previewPosition: widget.previewPosition,
-                    isExternalScrubbing: widget.isExternalScrubbing,
-                    focusNode: widget.scrubberFocusNode,
-                    onKeyEvent: widget.onScrubberKeyEvent,
-                    onFocusChange: widget.onScrubberFocusChange,
+                  RepaintBoundary(
+                    child: PlayerProgressRow(
+                      controller: widget.controller,
+                      state: widget.state,
+                      compact: true,
+                      formFactor: FormFactor.desktop,
+                      // Desktop's time labels measure about 15px in
+                      // infuse-ref/macos/macos_1.png.
+                      fontSize: 15,
+                      markers: widget.markers,
+                      thumbnail: widget.thumbnail,
+                      onScrubStart: widget.onScrubStart,
+                      onScrubUpdate: widget.onScrubUpdate,
+                      onScrubEnd: widget.onScrubEnd,
+                      previewPosition: widget.previewPosition,
+                      isExternalScrubbing: widget.isExternalScrubbing,
+                      focusNode: widget.scrubberFocusNode,
+                      onKeyEvent: widget.onScrubberKeyEvent,
+                      onFocusChange: widget.onScrubberFocusChange,
+                    ),
                   ),
                 ],
               ),
@@ -300,12 +302,12 @@ class _PlayerVolumeControlState extends State<PlayerVolumeControl> {
   // `player_rail_compact_844.png` directly, per the brief.
   Widget build(BuildContext context) => ValueListenableBuilder<double>(
     valueListenable: _source,
-    builder: (context, _volume, _) => Row(
+    builder: (context, volumeValue, _) => Row(
       key: const ValueKey<String>('player-volume'),
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
         Icon(
-          _volume == 0
+          volumeValue == 0
               ? PhosphorIconsRegular.speakerSlash
               : PhosphorIconsRegular.speakerHigh,
           color: Colors.white,
@@ -335,7 +337,7 @@ class _PlayerVolumeControlState extends State<PlayerVolumeControl> {
               thumbColor: Colors.white,
             ),
             child: Slider(
-              value: _volume,
+              value: volumeValue,
               onChanged: (value) {
                 if (widget.onChanged != null) {
                   widget.onChanged!(value);

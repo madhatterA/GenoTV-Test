@@ -39,6 +39,7 @@ class AppShellScope extends InheritedWidget {
     super.key,
     required this.backDispatcher,
     this.pillRect = Rect.zero,
+    this.searchRect = Rect.zero,
     this.select,
     required super.child,
   });
@@ -61,6 +62,14 @@ class AppShellScope extends InheritedWidget {
       context.dependOnInheritedWidgetOfExactType<AppShellScope>()?.pillRect ??
       Rect.zero;
 
+  /// Where the floating search button sits over top-level pages (zero when
+  /// hidden: wide desktop sidebar, TV, pushed pages, or the search tab).
+  final Rect searchRect;
+
+  static Rect searchRectOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<AppShellScope>()?.searchRect ??
+      Rect.zero;
+
   static BackDispatcher? maybeOf(BuildContext context) => context
       .dependOnInheritedWidgetOfExactType<AppShellScope>()
       ?.backDispatcher;
@@ -68,7 +77,8 @@ class AppShellScope extends InheritedWidget {
   @override
   bool updateShouldNotify(AppShellScope oldWidget) =>
       backDispatcher != oldWidget.backDispatcher ||
-      pillRect != oldWidget.pillRect;
+      pillRect != oldWidget.pillRect ||
+      searchRect != oldWidget.searchRect;
 }
 
 /// The one shell on every form factor (DESIGN_SPEC §7): a floating menu pill
@@ -86,6 +96,7 @@ class AppShell extends StatefulWidget {
     this.sidebarMinWindow = RivuletSpacing.sidebarMinWindow,
     this.appVersion,
     this.logoAsset,
+    this.floatingOverlay,
   }) : assert(
          destinations.length > 0,
          'AppShell needs at least one destination',
@@ -112,6 +123,9 @@ class AppShell extends StatefulWidget {
   /// Shown as a subtle footer mark in the side bar and at the bottom of Settings.
   final String? appVersion;
   final String? logoAsset;
+
+  /// Optional non-blocking corner overlay mounted above destinations and sidebar.
+  final Widget? floatingOverlay;
 
   @override
   State<AppShell> createState() => AppShellState();
@@ -779,6 +793,22 @@ class AppShellState extends State<AppShell>
         !_hasBackButton &&
         _activeId != 'search' &&
         widget.destinations.any((d) => d.id == 'search');
+    final searchHitTarget = AdaptiveBehavior.hitTargetOf(context);
+    final searchSize = math.max(
+      AdaptiveBehavior.sizesOf(context).iconButton,
+      searchHitTarget,
+    );
+    final searchHeight = pill.height
+        .clamp(searchHitTarget, double.infinity)
+        .toDouble();
+    final searchRect = showSearch
+        ? Rect.fromLTWH(
+            windowSize.width - gutter - searchSize,
+            pill.top,
+            searchSize,
+            searchHeight,
+          )
+        : Rect.zero;
     _syncFrameworkBack(!_backLeavesApp(context));
     return DesktopMenuBar(
       onSearch: _openSearch,
@@ -797,6 +827,7 @@ class AppShellState extends State<AppShell>
           child: AppShellScope(
             backDispatcher: _back,
             pillRect: pill,
+            searchRect: searchRect,
             select: _select,
             child: PopScope<void>(
               canPop: false,
@@ -815,10 +846,13 @@ class AppShellState extends State<AppShell>
                       pages: _ambientPages,
                       child: Stack(
                         children: <Widget>[
-                          const Positioned.fill(
+                          Positioned.fill(
+                            // Wide desktop keeps the shell glow unbroken behind
+                            // the detached translucent sidebar; TV/phone skip it
+                            // whenever a page paints its own background.
                             child: AmbientBackground(
-                              shell: true,
-                              child: SizedBox.expand(),
+                              shell: !wide,
+                              child: const SizedBox.expand(),
                             ),
                           ),
                           if (_isTv(context))
@@ -895,14 +929,9 @@ class AppShellState extends State<AppShell>
                           ),
                           if (showSearch)
                             Positioned(
-                              right: gutter,
-                              top: pill.top,
-                              height: pill.height
-                                  .clamp(
-                                    AdaptiveBehavior.hitTargetOf(context),
-                                    double.infinity,
-                                  )
-                                  .toDouble(),
+                              right: windowSize.width - searchRect.right,
+                              top: searchRect.top,
+                              height: searchRect.height,
                               child: ExcludeFocus(
                                 excluding: _menuOpen,
                                 child: Align(
@@ -1009,6 +1038,12 @@ class AppShellState extends State<AppShell>
                               ),
                             ),
                           ),
+                          if (widget.floatingOverlay != null)
+                            Positioned(
+                              right: 0,
+                              bottom: 0,
+                              child: widget.floatingOverlay!,
+                            ),
                         ],
                       ),
                     ),

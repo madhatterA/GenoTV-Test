@@ -292,12 +292,13 @@ Future<Map<String, String>> _props(JourneyContext c, MediaKitPlaybackController 
 
 /// Polls mpv until [ok] holds (settings apply asynchronously).
 Future<Map<String, String>> untilProps(JourneyContext c, MediaKitPlaybackController p,
-    List<String> names, bool Function(Map<String, String>) ok, String what) async {
+    List<String> names, bool Function(Map<String, String>) ok, String what,
+    {int timeoutSec = 8}) async {
   final sw = Stopwatch()..start();
   while (true) {
     final v = await _props(c, p, names);
     if (ok(v)) return v;
-    if (sw.elapsed.inSeconds > 8) throw StepFail('$what: mpv says $v');
+    if (sw.elapsed.inSeconds > timeoutSec) throw StepFail('$what: mpv says $v');
     await c.pause(200);
   }
 }
@@ -462,6 +463,10 @@ StepList stepsP() => [
       final (p, secs) = await playSource(c, codec);
       try {
         c.measured = secs;
+        final devices = await c.app.audio.devices();
+        if (devices.isEmpty) {
+          throw StepNotRun('this host has 0 active audio output devices; $_ao cannot open');
+        }
         final v = await untilProps(c, p, ['current-ao', 'audio-codec-name', 'audio-params/channel-count', 'audio-out-params/channel-count'],
             (v) => v['current-ao']?.isNotEmpty == true, 'no audio output');
         c.check(v['current-ao'] == _ao, 'audio output ${v['current-ao']}, expected $_ao');

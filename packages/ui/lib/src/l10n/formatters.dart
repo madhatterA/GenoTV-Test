@@ -52,6 +52,16 @@ String formatFileSize(
   return '$number ${isFarsi(context) ? fa[unit] : en[unit]}';
 }
 
+/// 5242880 -> "5.0 MB/s" / «۵٫۰ مگابایت بر ثانیه».
+String formatSpeed(BuildContext context, double bytesPerSecond) {
+  final size = formatFileSize(
+    context,
+    bytesPerSecond.round(),
+    decimalBytes: bytesPerSecond >= 1024,
+  );
+  return isFarsi(context) ? '$size بر ثانیه' : '$size/s';
+}
+
 /// 0.42 -> "42%" / «۴۲٪».
 String formatPercent(BuildContext context, double fraction) =>
     '${NumberFormat('0', _tag(context)).format((fraction * 100).round())}'

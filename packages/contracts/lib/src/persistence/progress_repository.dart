@@ -6,6 +6,12 @@ import 'playback_progress.dart';
 abstract interface class ProgressRepository {
   /// Never throws for "not found" — returns null.
   Future<PlaybackProgress?> get(String mediaId);
+
+  /// Batch-loads progress for [mediaIds] in a single query where supported.
+  /// Missing IDs are omitted from the returned map; empty input returns an
+  /// empty map without hitting storage.
+  Future<Map<String, PlaybackProgress>> getMany(Iterable<String> mediaIds);
+
   Future<void> upsert(PlaybackProgress progress);
 
   /// Recent, not completed.

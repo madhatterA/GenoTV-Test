@@ -4,6 +4,7 @@ import '../../l10n/app_text.dart';
 import 'package:contracts/contracts.dart';
 import 'package:flutter/material.dart';
 
+import '../../focus/focusable_action.dart';
 import 'overlay_shell.dart';
 
 class ChaptersOverlay extends StatelessWidget {
@@ -24,19 +25,26 @@ class ChaptersOverlay extends StatelessWidget {
     return OverlayShell(
       title: AppStrings.of(context).player_chapters,
       onClose: onClose,
-      child: ListView.builder(
-        itemCount: chapters.length,
-        itemBuilder: (context, index) {
-          final chapter = chapters[index];
-          return ListTile(
-            key: ValueKey<String>('chapter-$index'),
-            title: AppText(
-              chapter.title ?? AppStrings.of(context).player_chapter(index + 1),
-            ),
-            subtitle: AppText(_time(chapter.start)),
-            onTap: () => onSeek(chapter.start),
-          );
-        },
+      child: Material(
+        type: MaterialType.transparency,
+        child: ListView.builder(
+          itemCount: chapters.length,
+          itemBuilder: (context, index) {
+            final chapter = chapters[index];
+            return FocusRing(
+              child: ListTile(
+                key: ValueKey<String>('chapter-$index'),
+                autofocus: index == 0,
+                title: AppText(
+                  chapter.title ??
+                      AppStrings.of(context).player_chapter(index + 1),
+                ),
+                subtitle: AppText(_time(chapter.start)),
+                onTap: () => onSeek(chapter.start),
+              ),
+            );
+          },
+        ),
       ),
     );
   }

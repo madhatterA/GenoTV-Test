@@ -266,8 +266,9 @@ void main() {
           matching: find.byType(AppChip),
         ),
       );
-      // Year, country, one genre, sort.
-      expect(chips.length, 4);
+      // Filters trigger, one genre, sort (no year, country, or content chips).
+      expect(chips.length, 3);
+      expect(chips.first.label, 'Filters');
       expect(chips.last.icon, PhosphorIconsRegular.sortAscending);
       expect(chips.last.label, 'Sort: Popularity');
     });
@@ -284,18 +285,18 @@ void main() {
         ),
       );
       await tester.pump();
-      final accent = AppTheme.dark(tv: false)
+      final primaryFill = AppTheme.dark(tv: false)
           .extension<RivuletTokens>()!
           .colors
-          .accent;
+          .primaryFill;
       Color? fill(Finder chip) => tester
           .widgetList<DecoratedBox>(
             find.descendant(of: chip, matching: find.byType(DecoratedBox)),
           )
           .map((box) => (box.decoration as BoxDecoration).color)
-          .firstWhere((color) => color == accent, orElse: () => null);
-      expect(fill(_chip(1)), accent, reason: 'Action is selected');
-      expect(fill(_chip(0)), isNull, reason: 'Any year is not');
+          .firstWhere((color) => color == primaryFill, orElse: () => null);
+      expect(fill(_chip(0)), primaryFill, reason: 'Action is selected');
+      expect(fill(_chip(1)), isNull, reason: 'Clear is not');
     });
   });
 
@@ -370,8 +371,8 @@ void main() {
       );
       await tester.pump();
       expect(find.text('Clear'), findsNothing);
-      // 0 year, 1 Action, 2 sort.
-      await tester.tap(_chip(1));
+      // 0 Action, 1 sort (Filters trigger sits before filter-chip-0).
+      await tester.tap(_chip(0));
       await tester.pump();
       expect(query.genreIds, [28]);
       final clear = find.widgetWithText(AppChip, 'Clear');
@@ -414,7 +415,7 @@ void main() {
         find.byKey(const ValueKey('search-field')),
         'ماتریکس',
       );
-      await tester.pump(const Duration(milliseconds: 349));
+      await tester.pump(const Duration(milliseconds: 179));
       expect(calls, isEmpty);
       await tester.pump(const Duration(milliseconds: 2));
       await tester.pump();

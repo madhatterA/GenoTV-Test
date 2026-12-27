@@ -24,6 +24,24 @@ const int streamingFloorBytes = 256 * _mib;
 /// The only remaining refusal: free space below the floor plus its safety.
 const int streamingRefuseBelowBytes = 2 * streamingFloorBytes;
 
+/// Free-space safety reserve kept available when starting or continuing a kept
+/// download so the device is never pushed completely full.
+const int keepDownloadReserveBytes = streamingRefuseBelowBytes;
+
+/// Free-space threshold below which the Downloads screen gently recommends
+/// deleting some downloaded titles to free up space.
+const int lowDiskWarningBytes = 2 * _gib;
+
+/// Whether [freeBytes] can hold [remainingBytes] plus [reserve].
+bool hasSpaceForDownload({
+  required int freeBytes,
+  required int remainingBytes,
+  int reserve = keepDownloadReserveBytes,
+}) => freeBytes >= math.max(0, remainingBytes) + reserve;
+
+/// Whether [freeBytes] is critically low enough to recommend clearing downloads.
+bool isDiskLow(int freeBytes) => freeBytes < lowDiskWarningBytes;
+
 /// Memory a streaming session may use: 10% of the machine's RAM, 64-512 MiB,
 /// halved on a machine with 2 GiB or less.
 // ponytail: total RAM <= 2 GiB stands in for Android isLowRamDevice (TV

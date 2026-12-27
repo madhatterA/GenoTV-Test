@@ -1,4 +1,4 @@
-import 'package:contracts/contracts.dart';
+import 'package:contracts/contracts.dart' hide PlatformCapabilities;
 import 'package:contracts/fakes.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -905,5 +905,108 @@ void main() {
       await pumpFormFactor(tester, const Size(844, 390), FormFactor.phone);
       expect(find.byKey(const ValueKey<String>('play-pause')), findsOneWidget);
     });
+  });
+
+  group('TV overlay neutrality and opacity hygiene (phase-09)', () {
+    testWidgets(
+      'TV overlay uses zero BackdropFilter, direct scrim alpha interpolation, neutral colors, and ExcludeFocus when hidden',
+      (tester) async {
+        await setLogicalSize(tester, const Size(1920, 1080));
+        final controller = _controllerAt(
+          const Duration(minutes: 10),
+          const Duration(hours: 1),
+        );
+        addTearDown(controller.dispose);
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: const [AppStrings.delegate],
+            theme: AppTheme.dark(tv: true),
+            home: AdaptiveBehavior(
+              capabilities: const PlatformCapabilities.directionalPad(),
+              child: PlayerScreen(
+                controller: controller,
+                videoSurface: const FakeVideoSurface(),
+                setSystemUiMode: (_) async {},
+                formFactor: FormFactor.tv,
+                title: 'Sample Episode',
+                onSubtitles: () {},
+                onAudioTrack: () {},
+                onInfo: () {},
+              ),
+            ),
+          ),
+        );
+        await controller.play();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+
+        // Zero BackdropFilter over TV video.
+        expect(find.byType(BackdropFilter), findsNothing);
+
+        // The 460 px bottom scrim interpolates alpha directly without an
+        // offscreen AnimatedOpacity saveLayer wrapper.
+        final scrimBuilder = find.byKey(const ValueKey<String>('player-tv-scrim'));
+        expect(scrimBuilder, findsOneWidget);
+        expect(
+          find.ancestor(
+            of: scrimBuilder,
+            matching: find.byType(AnimatedOpacity),
+          ),
+          findsNothing,
+        );
+        final scrimBox = tester.widget<DecoratedBox>(
+          find.descendant(
+            of: scrimBuilder,
+            matching: find.byType(DecoratedBox),
+          ),
+        );
+        final gradient =
+            (scrimBox.decoration as BoxDecoration).gradient! as LinearGradient;
+        final tokens = RivuletTokens.dark(tv: true);
+        expect(gradient.colors.last.r, closeTo(tokens.colors.playerScrim.r, 0.001));
+        expect(gradient.colors.last.g, closeTo(tokens.colors.playerScrim.g, 0.001));
+        expect(gradient.colors.last.b, closeTo(tokens.colors.playerScrim.b, 0.001));
+
+        // PlayerControlRail has no redundant nested AnimatedOpacity when
+        // non-ambient on TV.
+        final railFinder = find.byKey(
+          const ValueKey<String>('player-control-rail'),
+        );
+        final railContainer = tester.widget<Container>(railFinder);
+        expect(railContainer.child, isNot(isA<AnimatedOpacity>()));
+
+        // Idle transport button uses neutral railButtonIdle (no green tint).
+        final idleButtonBox = tester.widget<DecoratedBox>(
+          find
+              .descendant(
+                of: find.byKey(const ValueKey<String>('player-box-subtitles')),
+                matching: find.byType(DecoratedBox),
+              )
+              .first,
+        );
+        final idleColor = (idleButtonBox.decoration as BoxDecoration).color;
+        if (idleColor != null) {
+          expect(idleColor, anyOf(tokens.colors.railButtonIdle, tokens.colors.glassFillSolid, Colors.white));
+        }
+
+        // Hiding controls engages ExcludeFocus on the rail and fades scrim out.
+        await tester.binding.handlePopRoute();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+        final railExclude = tester.widget<ExcludeFocus>(
+          find
+              .ancestor(of: railFinder, matching: find.byType(ExcludeFocus))
+              .first,
+        );
+        expect(railExclude.excluding, isTrue);
+        expect(
+          find.descendant(
+            of: scrimBuilder,
+            matching: find.byType(DecoratedBox),
+          ),
+          findsNothing,
+        );
+      },
+    );
   });
 }

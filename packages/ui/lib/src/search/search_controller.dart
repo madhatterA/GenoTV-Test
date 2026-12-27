@@ -12,6 +12,10 @@ import '../navigation/input_timing.dart';
 /// need a second function shape.
 typedef LibrarySearchFunction = Future<List<MediaItem>> Function(String query);
 
+/// Synchronous local prefix-match callback queried immediately while the
+/// debounced live search is pending (`S43`).
+typedef LibraryLocalSearchFunction = List<MediaItem> Function(String query);
+
 /// A results group keyed by [MediaKind] — `PlexHomeViewController.swift`'s
 /// search flow sections its hub results by kind (Movies / Shows / Episodes).
 /// The key is the [kind] itself (stable across rebuilds/re-sorts), never a
@@ -52,30 +56,33 @@ enum LibrarySearchStatus { prompt, recents, loading, results, noResults, error }
 class LibrarySearchController extends ChangeNotifier {
   LibrarySearchController({
     required this.search,
-    Duration debounce = const Duration(milliseconds: 350),
+    this.localSearch,
+    Duration debounce = defaultDebounce,
     this._recentCapacity = 10,
   }) : _debounceDuration = debounce;
 
-  /// Maximum query length forwarded to search backends so oversized inputs
-  /// (e.g. 200-char pastes) never stall or trigger server HTTP 400 errors.
-  static const int maxQueryLength = 100;
+  /// Default typing debounce (`180 ms`) for responsive typeahead (`S43`).
+  static const Duration defaultDebounce = Duration(milliseconds: 180);
+
+  /// Maximum query length (in Unicode runes) forwarded to search backends so
+  /// oversized inputs (e.g. 200+ char pastes) never stall or fail (`S21`).
+  static const int maxQueryLength = 120;
 
   /// Trims, collapses internal whitespace, and safely clamps [value] to
-  /// [maxQueryLength] without splitting UTF-16 surrogate pairs.
+  /// [maxQueryLength] Unicode runes without splitting multibyte UTF-8 runes or
+  /// UTF-16 surrogate pairs (`S21`).
   static String clampQuery(String value) {
     final cleaned = value.trim().replaceAll(RegExp(r'\s+'), ' ');
-    if (cleaned.length <= maxQueryLength) return cleaned;
-    var end = maxQueryLength;
-    if (end > 0 && (cleaned.codeUnitAt(end - 1) & 0xFC00) == 0xD800) {
-      end--;
-    }
-    return cleaned.substring(0, end).trimRight();
+    final runes = cleaned.runes;
+    if (runes.length <= maxQueryLength) return cleaned;
+    return String.fromCharCodes(runes.take(maxQueryLength)).trimRight();
   }
 
   /// Canonical query key used for deduplication, recents, and request matching.
   static String normalizeQuery(String value) => clampQuery(value).toLowerCase();
 
   final LibrarySearchFunction search;
+  final LibraryLocalSearchFunction? localSearch;
   final Duration _debounceDuration;
   final int _recentCapacity;
 
@@ -89,6 +96,7 @@ class LibrarySearchController extends ChangeNotifier {
   String? _lastCompletedNormalized;
   bool _lastCompletedWasFull = false;
   bool _upgradingToFull = false;
+  bool _showingLocalMatches = false;
 
   String _query = '';
   LibrarySearchStatus _status = LibrarySearchStatus.prompt;
@@ -100,6 +108,7 @@ class LibrarySearchController extends ChangeNotifier {
   LibrarySearchStatus get status => _status;
   bool get isBusy =>
       _status == LibrarySearchStatus.loading || _upgradingToFull;
+  bool get isShowingLocalMatches => _showingLocalMatches;
   bool get activeSearchIsFull => _activeSearchIsFull;
   RequestCancelToken? get activeCancelToken => _activeCancel;
   bool get lastSearchWasFull => _lastCompletedWasFull;
@@ -130,6 +139,7 @@ class LibrarySearchController extends ChangeNotifier {
       _cancelActiveRequest();
       _lastCompletedNormalized = null;
       _lastCompletedWasFull = false;
+      _showingLocalMatches = false;
       _token++; // invalidate any in-flight request
       _groups = const <SearchResultGroup>[];
       _error = null;
@@ -148,7 +158,8 @@ class LibrarySearchController extends ChangeNotifier {
       if (_inFlightNormalized == normalized) {
         return;
       }
-      if (_lastCompletedNormalized == normalized &&
+      if (!_showingLocalMatches &&
+          _lastCompletedNormalized == normalized &&
           (_status == LibrarySearchStatus.results ||
               _status == LibrarySearchStatus.noResults)) {
         return;
@@ -159,9 +170,19 @@ class LibrarySearchController extends ChangeNotifier {
     _pendingNormalized = normalized;
     _lastCompletedNormalized = null;
     _lastCompletedWasFull = false;
-    _status = LibrarySearchStatus.loading;
     _error = null;
     InputTiming.flowBegin('search'); // the last key press
+    final localMatches = localSearch?.call(normalized) ?? const <MediaItem>[];
+    if (localMatches.isNotEmpty) {
+      _groups = _groupResults(localMatches);
+      _showingLocalMatches = true;
+      _upgradingToFull = true;
+      _status = LibrarySearchStatus.results;
+      InputTiming.flowMark('search', 'local');
+    } else {
+      _showingLocalMatches = false;
+      _status = LibrarySearchStatus.loading;
+    }
     notifyListeners();
     final requestToken = ++_token;
     _debounceTimer = Timer(_debounceDuration, () {
@@ -171,7 +192,7 @@ class LibrarySearchController extends ChangeNotifier {
   }
 
   /// Runs an explicit full search immediately without debounce, upgrading
-  /// typeahead results when the user submits.
+  /// typeahead or local prefix results when the user submits (`0 ms`).
   void submit() {
     _debounceTimer?.cancel();
     _pendingNormalized = null;
@@ -184,7 +205,8 @@ class LibrarySearchController extends ChangeNotifier {
     if (_status != LibrarySearchStatus.prompt &&
         _status != LibrarySearchStatus.recents) {
       if (_inFlightNormalized == normalized && _inFlightWasFull) return;
-      if (_lastCompletedNormalized == normalized &&
+      if (!_showingLocalMatches &&
+          _lastCompletedNormalized == normalized &&
           _lastCompletedWasFull &&
           (_status == LibrarySearchStatus.results ||
               _status == LibrarySearchStatus.noResults)) {
@@ -192,7 +214,7 @@ class LibrarySearchController extends ChangeNotifier {
       }
     }
     final keepVisible =
-        _lastCompletedNormalized == normalized &&
+        (_lastCompletedNormalized == normalized || _showingLocalMatches) &&
         _status == LibrarySearchStatus.results;
     _cancelActiveRequest();
     _upgradingToFull = keepVisible;
@@ -286,6 +308,7 @@ class LibrarySearchController extends ChangeNotifier {
     _inFlightNormalized = null;
     _inFlightWasFull = false;
     _upgradingToFull = false;
+    _showingLocalMatches = false;
     _lastCompletedNormalized = null;
     _lastCompletedWasFull = false;
     _error = error;
@@ -296,17 +319,11 @@ class LibrarySearchController extends ChangeNotifier {
   bool _isCurrent(int requestToken, String normalized) =>
       requestToken == _token && normalized == _normalize(_query);
 
-  void _applyResults(String normalized, List<MediaItem> results) {
-    InputTiming.flowMark('search', 'results');
-    _remember(normalized);
-    if (results.isEmpty) {
-      _groups = const <SearchResultGroup>[];
-      _status = LibrarySearchStatus.noResults;
-      notifyListeners();
-      return;
-    }
+  List<SearchResultGroup> _groupResults(List<MediaItem> results) {
+    final seen = <String>{};
     final byKind = <MediaKind, List<MediaItem>>{};
     for (final item in results) {
+      if (!seen.add(item.id)) continue;
       (byKind[item.kind] ??= <MediaItem>[]).add(item);
     }
     // Stable kind order so a group's position never depends on which items
@@ -316,11 +333,24 @@ class LibrarySearchController extends ChangeNotifier {
       MediaKind.episode,
       MediaKind.other,
     ];
-    _groups = <SearchResultGroup>[
+    return <SearchResultGroup>[
       for (final kind in order)
         if (byKind[kind] case final items?)
           SearchResultGroup(kind: kind, items: items),
     ];
+  }
+
+  void _applyResults(String normalized, List<MediaItem> results) {
+    InputTiming.flowMark('search', 'results');
+    _showingLocalMatches = false;
+    _remember(normalized);
+    if (results.isEmpty) {
+      _groups = const <SearchResultGroup>[];
+      _status = LibrarySearchStatus.noResults;
+      notifyListeners();
+      return;
+    }
+    _groups = _groupResults(results);
     _status = LibrarySearchStatus.results;
     notifyListeners();
   }

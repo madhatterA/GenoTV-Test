@@ -56,6 +56,17 @@ Widget titleApiPage(DomainSettings domains) => TitleApiScreen(
   onReset: domains.resetTitle,
 );
 
+/// Providers that support interactive sign-in from the title source picker.
+const Set<String> loginCapableProviders = <String>{
+  'thirtynama',
+  'digimoviez',
+  'moviejavan',
+  'film2media',
+  'valamovie',
+  'zarfilm',
+  'dlrooz',
+};
+
 /// Where each provider sells accounts (owner 2026-10-31); shown as Buy while signed out.
 final Map<String, Uri> providerBuyUrls = <String, Uri>{
   'thirtynama': Uri.parse('https://30nama.com/pricing'),
@@ -75,13 +86,18 @@ Widget providersPage({
   required DigiMoviezProvider digiMoviez,
   required MovieJavanAccount movieJavan,
   required Film2MediaAccount film2media,
+  required ValaMovieAccount valaMovie,
+  required ZarFilmAccount zarFilm,
+  required DlRoozAccount dlRooz,
   required SubtitleAccounts subtitles,
   required CCloudProvider cCloud,
   required CCloudProvider cCloudTitles,
   required AppLogger logger,
   required DomainSettings domains,
   Future<void>? restored,
+  String? initialProviderId,
 }) => ProvidersScreen(
+  initialProviderId: initialProviderId,
   buyAsQr: Platform.operatingSystem == 'tvos',
   onDomain: (id, raw) => saveDomain(() async {
     if (id == 'film2media') {
@@ -89,18 +105,168 @@ Widget providersPage({
           ? null
           : Film2MediaAccount.validateOrigin(Uri.parse(raw)).toString();
       await domains.setProvider(id, origin);
+    } else if (id == 'valamovie') {
+      final origin = raw == null || raw.trim().isEmpty
+          ? null
+          : ValaMovieAccount.validateOrigin(Uri.parse(raw)).toString();
+      await domains.setProvider(id, origin);
+    } else if (id == 'zarfilm') {
+      final origin = raw == null || raw.trim().isEmpty
+          ? null
+          : ZarFilmAccount.validateOrigin(Uri.parse(raw)).toString();
+      await domains.setProvider(id, origin);
+    } else if (id == 'dlrooz') {
+      final previousOrigin = dlRooz.origin;
+      final trimmed = raw?.trim();
+      final origin = trimmed == null || trimmed.isEmpty
+          ? null
+          : DlRoozAccount.validateOrigin(Uri.parse(trimmed)).toString();
+      await domains.setProvider(id, origin);
+      if (dlRooz.origin != previousOrigin) {
+        await dlRooz.signOut();
+      }
     } else {
       await domains.setProvider(id, raw);
     }
   }),
+  loadInitial: () => <UiProviderAccount>[
+    UiProviderAccount(
+      id: 'ccloud',
+      name: 'CCloud',
+      login: UiProviderLogin.apiKey,
+      hasBuiltInKey: true,
+      loggedIn: subtitles.hasValidSessionSync(SubtitleAccounts.ccloud),
+      domain: _domainOf(
+        domains,
+        'ccloud',
+        'https://server-hi-speed-iran.info',
+      ),
+    ),
+    const UiProviderAccount(
+      id: 'playtorrio_direct',
+      name: 'Playtorrio Direct',
+    ),
+    const UiProviderAccount(id: 'torrents', name: 'Torrents'),
+    UiProviderAccount(
+      id: 'thirtynama',
+      name: '30nama',
+      login: UiProviderLogin.qr,
+      buyUrl: providerBuyUrls['thirtynama'],
+      loggedIn: thirtyNama.hasSessionSync,
+      domain: _domainOf(
+        domains,
+        'thirtynama',
+        'https://interface.30nama.com',
+      ),
+    ),
+    UiProviderAccount(
+      id: 'digimoviez',
+      name: 'DigiMoviez',
+      login: UiProviderLogin.qr,
+      buyUrl: providerBuyUrls['digimoviez'],
+      loggedIn: digiMoviez.hasSessionSync,
+      domain: _domainOf(domains, 'digimoviez', 'https://digimoviez.com'),
+    ),
+    UiProviderAccount(
+      id: 'film2media',
+      name: 'Film2Media',
+      login: UiProviderLogin.captcha,
+      loggedIn: film2media.hasSessionSync,
+      domain: _domainOf(domains, 'film2media', 'https://www.honaryab.top'),
+    ),
+    UiProviderAccount(
+      id: 'valamovie',
+      name: 'ValaMovie',
+      login: UiProviderLogin.captcha,
+      loggedIn: valaMovie.hasSessionSync,
+      domain: _domainOf(domains, 'valamovie', 'https://sabznama.top'),
+    ),
+    UiProviderAccount(
+      id: 'zarfilm',
+      name: 'ZarFilm',
+      login: UiProviderLogin.captcha,
+      loggedIn: zarFilm.hasSessionSync,
+      domain: _domainOf(domains, 'zarfilm', 'https://zarfilm.com'),
+    ),
+    UiProviderAccount(
+      id: 'dlrooz',
+      name: 'DLRooz',
+      subtitle:
+          'Robert Altman • ${Uri.parse(_domainOf(domains, 'dlrooz', DlRoozAccount.defaultOriginUrl)).host}',
+      login: UiProviderLogin.twoStepMobile,
+      loggedIn: dlRooz.hasSessionSync,
+      domain: _domainOf(domains, 'dlrooz', DlRoozAccount.defaultOriginUrl),
+      domainCustom: domains.provider('dlrooz') != null,
+    ),
+    UiProviderAccount(
+      id: 'moviejavan',
+      name: 'MovieJavan',
+      login: UiProviderLogin.credentials,
+      buyUrl: providerBuyUrls['moviejavan'],
+      loggedIn: movieJavan.hasSessionSync,
+      domain: _domainOf(
+        domains,
+        'moviejavan',
+        'http://cdntmp.dnstmp10.q5eapp.ir',
+      ),
+    ),
+    for (final (id, name, login, url) in [
+      (
+        SubtitleAccounts.subdl,
+        'SubDL',
+        UiProviderLogin.apiKey,
+        'https://subdl.com/panel/api',
+      ),
+      (
+        SubtitleAccounts.subsource,
+        'SubSource',
+        UiProviderLogin.apiKey,
+        'https://subsource.net',
+      ),
+      (
+        SubtitleAccounts.openSubtitles,
+        'OpenSubtitles',
+        UiProviderLogin.credentials,
+        'https://www.opensubtitles.com',
+      ),
+    ])
+      UiProviderAccount(
+        id: id,
+        name: '$name (subtitles)',
+        login: login,
+        buyUrl: Uri.parse(url),
+        signUp: true,
+        loggedIn: subtitles.hasValidSessionSync(id),
+      ),
+  ],
+  verifySessions: <String, Future<bool> Function()>{
+    'film2media': () => film2media.signedIn,
+    'valamovie': () => valaMovie.signedIn,
+    'zarfilm': () => zarFilm.signedIn,
+    'dlrooz': () => dlRooz.signedIn,
+  },
   load: () async {
     await restored;
+    final states = await Future.wait<bool>(<Future<bool>>[
+      subtitles.signedIn(SubtitleAccounts.ccloud),
+      thirtyNama.signedIn,
+      digiMoviez.signedIn,
+      film2media.signedIn,
+      valaMovie.signedIn,
+      zarFilm.signedIn,
+      dlRooz.signedIn,
+      movieJavan.signedIn,
+      subtitles.signedIn(SubtitleAccounts.subdl),
+      subtitles.signedIn(SubtitleAccounts.subsource),
+      subtitles.signedIn(SubtitleAccounts.openSubtitles),
+    ]);
     return <UiProviderAccount>[
       UiProviderAccount(
         id: 'ccloud',
         name: 'CCloud',
         login: UiProviderLogin.apiKey,
-        loggedIn: await subtitles.signedIn(SubtitleAccounts.ccloud),
+        hasBuiltInKey: true,
+        loggedIn: states[0],
         domain: _domainOf(
           domains,
           'ccloud',
@@ -117,7 +283,7 @@ Widget providersPage({
         name: '30nama',
         login: UiProviderLogin.qr,
         buyUrl: providerBuyUrls['thirtynama'],
-        loggedIn: await thirtyNama.signedIn,
+        loggedIn: states[1],
         domain: _domainOf(
           domains,
           'thirtynama',
@@ -129,46 +295,73 @@ Widget providersPage({
         name: 'DigiMoviez',
         login: UiProviderLogin.qr,
         buyUrl: providerBuyUrls['digimoviez'],
-        loggedIn: await digiMoviez.signedIn,
+        loggedIn: states[2],
         domain: _domainOf(domains, 'digimoviez', 'https://digimoviez.com'),
       ),
       UiProviderAccount(
         id: 'film2media',
         name: 'Film2Media',
         login: UiProviderLogin.captcha,
-        loggedIn: await film2media.signedIn,
+        loggedIn: states[3],
         domain: _domainOf(domains, 'film2media', 'https://www.honaryab.top'),
+      ),
+      UiProviderAccount(
+        id: 'valamovie',
+        name: 'ValaMovie',
+        login: UiProviderLogin.captcha,
+        loggedIn: states[4],
+        domain: _domainOf(domains, 'valamovie', 'https://sabznama.top'),
+      ),
+      UiProviderAccount(
+        id: 'zarfilm',
+        name: 'ZarFilm',
+        login: UiProviderLogin.captcha,
+        loggedIn: states[5],
+        domain: _domainOf(domains, 'zarfilm', 'https://zarfilm.com'),
+      ),
+      UiProviderAccount(
+        id: 'dlrooz',
+        name: 'DLRooz',
+        subtitle:
+            'Robert Altman • ${Uri.parse(_domainOf(domains, 'dlrooz', DlRoozAccount.defaultOriginUrl)).host}',
+        login: UiProviderLogin.twoStepMobile,
+        loggedIn: states[6],
+        domain: _domainOf(domains, 'dlrooz', DlRoozAccount.defaultOriginUrl),
+        domainCustom: domains.provider('dlrooz') != null,
       ),
       UiProviderAccount(
         id: 'moviejavan',
         name: 'MovieJavan',
         login: UiProviderLogin.credentials,
         buyUrl: providerBuyUrls['moviejavan'],
-        loggedIn: await movieJavan.signedIn,
+        loggedIn: states[7],
         domain: _domainOf(
           domains,
           'moviejavan',
           'http://cdntmp.dnstmp10.q5eapp.ir',
         ),
       ),
-      for (final (id, name, login, url) in [
+      for (final (id, name, login, url, loggedIn) in [
         (
           SubtitleAccounts.subdl,
           'SubDL',
           UiProviderLogin.apiKey,
           'https://subdl.com/panel/api',
+          states[8],
         ),
         (
           SubtitleAccounts.subsource,
           'SubSource',
           UiProviderLogin.apiKey,
           'https://subsource.net',
+          states[9],
         ),
         (
           SubtitleAccounts.openSubtitles,
           'OpenSubtitles',
           UiProviderLogin.credentials,
           'https://www.opensubtitles.com',
+          states[10],
         ),
       ])
         UiProviderAccount(
@@ -177,13 +370,18 @@ Widget providersPage({
           login: login,
           buyUrl: Uri.parse(url),
           signUp: true,
-          loggedIn: await subtitles.signedIn(id),
+          loggedIn: loggedIn,
         ),
     ];
   },
   onStartCaptcha: (id) async {
     try {
-      return (await film2media.beginLogin()).image;
+      return switch (id) {
+        'film2media' => (await film2media.beginLogin()).image,
+        'valamovie' => (await valaMovie.beginLogin()).image,
+        'zarfilm' => (await zarFilm.beginLogin()).image,
+        _ => throw UnsupportedError('Provider $id does not use CAPTCHA.'),
+      };
     } on ContentSourceFailure catch (error) {
       logger.warn('$id CAPTCHA setup failed: ${error.code}: ${error.message}');
       rethrow;
@@ -193,13 +391,64 @@ Widget providersPage({
     }
   },
   onSubmitCaptcha: (id, user, password, captcha) async {
-    final error = await film2media.signIn(
-      username: user,
-      password: password,
-      captcha: captcha,
-    );
+    final error = switch (id) {
+      'film2media' => await film2media.signIn(
+        username: user,
+        password: password,
+        captcha: captcha,
+      ),
+      'valamovie' => await valaMovie.signIn(
+        username: user,
+        password: password,
+        captcha: captcha,
+      ),
+      'zarfilm' => await zarFilm.signIn(
+        username: user,
+        password: password,
+        captcha: captcha,
+      ),
+      _ => throw UnsupportedError('Provider $id does not use CAPTCHA.'),
+    };
     if (error != null) logger.warn('$id sign-in rejected: $error');
     return error;
+  },
+  onStartTwoStepMobile: (id, user, password) async {
+    try {
+      return await switch (id) {
+        'dlrooz' => () async {
+          final challenge = await dlRooz.beginLogin(
+            username: user,
+            password: password,
+          );
+          return UiMobileChallenge(
+            maskedHint: challenge.maskedHint,
+            placeholder: challenge.placeholder,
+          );
+        }(),
+        _ => throw UnsupportedError(
+          'Provider $id does not use two-step mobile verification.',
+        ),
+      };
+    } on ContentSourceFailure catch (error) {
+      logger.warn('$id step-1 login failed: ${error.code}');
+      rethrow;
+    } on Object catch (error) {
+      logger.warn('$id step-1 login failed: ${error.runtimeType}');
+      rethrow;
+    }
+  },
+  onSubmitTwoStepMobile: (id, mobile) async {
+    final error = switch (id) {
+      'dlrooz' => await dlRooz.completeLogin(mobile: mobile),
+      _ => throw UnsupportedError(
+        'Provider $id does not use two-step mobile verification.',
+      ),
+    };
+    if (error != null) logger.warn('$id step-2 verification rejected');
+    return error;
+  },
+  onCancelTwoStepMobile: (id) {
+    if (id == 'dlrooz') dlRooz.cancelLogin();
   },
   onCredentials: (id, user, password) async {
     try {
@@ -267,6 +516,9 @@ Widget providersPage({
   },
   onLogout: (id) => switch (id) {
     'film2media' => film2media.signOut(),
+    'valamovie' => valaMovie.signOut(),
+    'zarfilm' => zarFilm.signOut(),
+    'dlrooz' => dlRooz.signOut(),
     'thirtynama' => thirtyNama.signOut(),
     'moviejavan' => movieJavan.signOut(),
     'digimoviez' => digiMoviez.signOut(),

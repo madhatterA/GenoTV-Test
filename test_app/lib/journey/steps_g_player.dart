@@ -343,6 +343,8 @@ StepList _gList(bool torrent) => [
       return '${resume.first}; Remove OK (Undo is touch/pointer only)';
     }
     await c.waitFor(k('toast-action'), timeout: 3, record: false);
+    // Wait for the 200 ms slide-in animation to settle before clicking.
+    await c.pause(300);
     await c.d.activate(k('toast-action'));
     await c.pause(800);
     c.check(c.hasText('ontinue watching'), 'Undo did not bring the row back');
@@ -368,12 +370,14 @@ StepList _gList(bool torrent) => [
       await p.seek(target);
       await c.pause(1500);
     } else {
-      // Use G7's seek allowance, including the command and buffer refill.
-      const seekTimeout = Duration(seconds: 12);
+      // Seeking to 20.0 s on a 10.4 s GOP / 16 Mbps clip forces an exact
+      // hr-seek from keyframe 10.417 s (~21.1 MB GOP), which alone takes ~11 s
+      // on a 1.9 MB/s link before playback can advance past 20 s.
+      const seekTimeout = Duration(seconds: 30);
       final seekClock = Stopwatch()..start();
       await p.seek(target).timeout(
         seekTimeout,
-        onTimeout: () => throw StepFail('seek to 20 s did not complete within 12 s'),
+        onTimeout: () => throw StepFail('seek to 20 s did not complete within 30 s'),
       );
       Duration? previousPosition;
       final resumed = await _until(
@@ -397,7 +401,7 @@ StepList _gList(bool torrent) => [
       final state = p.currentState;
       c.check(
         resumed,
-        'playback did not advance near 20 s within 12 s of seeking '
+        'playback did not advance near 20 s within 30 s of seeking '
         '(pos=${state.position}, playing=${state.isPlaying}, buffering=${state.isBuffering})',
       );
       final seekMs = seekClock.elapsedMilliseconds;

@@ -44,6 +44,9 @@ class MovieJavanAccount {
     }
   }
 
+  /// Fast synchronous local check for whether a saved session exists.
+  bool get hasSessionSync => hasSessionTokenSync(sessionFile, 'user_id');
+
   Future<void> signIn(String email, String password) async {
     final response = await http.postForm(
       apiRoot.replace(path: '${apiRoot.path}/login'),

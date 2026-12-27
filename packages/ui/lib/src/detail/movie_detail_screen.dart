@@ -37,24 +37,32 @@ class MovieDetailScreen extends StatefulWidget {
     this.onToggleWatched,
     this.onToggleWatchlist,
     this.onInfo,
+    this.onCollectionTap,
     this.onRelatedTap,
     this.onTrailerTap,
     this.onLinkTap,
+    this.onTagTap,
     this.onCastTap,
     this.loading = false,
+    this.heroTag,
     super.key,
   });
 
   final MovieDetailPresentation presentation;
+
+  /// Optional unique route-scoped Hero tag for non-TV poster transitions.
+  final String? heroTag;
 
   /// Null disables/dims/unfocuses the Play action (step 3).
   final VoidCallback? onPlay;
   final VoidCallback? onToggleWatched;
   final VoidCallback? onToggleWatchlist;
   final VoidCallback? onInfo;
+  final ValueChanged<MediaItem>? onCollectionTap;
   final ValueChanged<MediaItem>? onRelatedTap;
   final ValueChanged<MediaItem>? onTrailerTap;
   final ValueChanged<DetailLink>? onLinkTap;
+  final ValueChanged<String>? onTagTap;
   final ValueChanged<CastMember>? onCastTap;
 
   /// True while the details are still on their way: bones instead of text,
@@ -202,6 +210,7 @@ class MovieDetailScreenState extends State<MovieDetailScreen> {
                     SliverToBoxAdapter(
                       child: DetailHero(
                         presentation: presentation,
+                        heroTag: widget.heroTag,
                         playFocusNode: _playFocusNode,
                         onPlay: widget.onPlay == null ? null : _handlePlay,
                         onTrailer:
@@ -220,9 +229,11 @@ class MovieDetailScreenState extends State<MovieDetailScreen> {
                         child: DetailSections(
                           presentation: presentation,
                           memory: _memory,
+                          onCollectionTap: widget.onCollectionTap,
                           onRelatedTap: widget.onRelatedTap,
                           onTrailerTap: widget.onTrailerTap,
                           onLinkTap: widget.onLinkTap,
+                          onTagTap: widget.onTagTap,
                           onCastTap: widget.onCastTap,
                           onToggleWatched: widget.onToggleWatched,
                           onToggleWatchlist: widget.onToggleWatchlist,

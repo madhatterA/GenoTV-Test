@@ -1,4 +1,5 @@
 // Section E: title detail pages (one movie, one TV show).
+import 'element_driver.dart' show ElementDriver;
 import 'journey_core.dart';
 import 'steps_b_sidebar.dart';
 
@@ -115,6 +116,8 @@ StepList stepsE() => [
     } else {
       await c.waitFor(k('toast-action'), timeout: 3, record: false);
       c.check(await _likedCount(c) == base + 1, 'like did not store the title');
+      // Wait for the 200 ms slide-in animation to settle before clicking.
+      await c.pause(300);
       await c.d.activate(k('toast-action'));
       await c.pause(500);
       c.check(await _likedCount(c) == base, 'Undo did not remove the like');
@@ -130,6 +133,15 @@ StepList stepsE() => [
     c.check(c.d.keysWithPrefix('grid-item-').isNotEmpty, 'Liked page does not list the title');
     await c.d.activate(k('grid-item-0'));
     await c.waitFor(k('detail-like'), timeout: 8, record: false);
+    final raw = c.rawDriver;
+    final settle = Stopwatch()..start();
+    while (settle.elapsedMilliseconds < 8000) {
+      final ready = c.d.reachable(k('detail-like')) &&
+          (raw is! ElementDriver || raw.isDetailSettled());
+      if (ready) break;
+      await c.pause(100);
+    }
+    await c.pause(150);
     await c.d.activate(k('detail-like'));
     await c.pause(600);
     c.check(await _likedCount(c) == base, 'unlike from detail did not update storage');

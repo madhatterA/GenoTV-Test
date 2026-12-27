@@ -1,7 +1,12 @@
-import '../components/app_button.dart';
+import 'dart:convert';
+import 'dart:math' as math;
+
+import 'package:crypto/crypto.dart';
 import 'package:intl/intl.dart';
 
+import '../components/app_button.dart';
 import '../components/directional_icon.dart';
+import '../components/glass_surface.dart';
 import '../l10n_gen/app_strings.dart';
 import '../l10n/app_text.dart';
 import '../components/app_dialog.dart';
@@ -881,4 +886,520 @@ class SettingValueRow extends StatelessWidget {
       ),
     ),
   );
+}
+
+/// Hashes a 4-digit parental [pin] with a random 128-bit salt using SHA-256
+/// (`sha256$<hexSalt>$<hexDigest>`). Plaintext PINs are never persisted.
+String hashParentalPin(String pin, {String? salt}) {
+  if (!isValidParentalPin(pin)) {
+    throw ArgumentError.value(pin, 'pin', 'PIN must be exactly 4 digits');
+  }
+  final effectiveSalt = salt ?? _randomHexSalt();
+  final digest = sha256.convert(utf8.encode('$effectiveSalt:$pin')).toString();
+  return 'sha256\$$effectiveSalt\$$digest';
+}
+
+/// Verifies a 4-digit [pin] against a [storedHash] produced by
+/// [hashParentalPin] using constant-time byte comparison.
+bool verifyParentalPin(String pin, String storedHash) {
+  if (!isValidParentalPin(pin) || !isSaltedPinHash(storedHash)) return false;
+  final parts = storedHash.split('\$');
+  if (parts.length != 3 || parts[0] != 'sha256') return false;
+  final expected = sha256.convert(utf8.encode('${parts[1]}:$pin')).toString();
+  final actual = parts[2];
+  if (expected.length != actual.length) return false;
+  var diff = 0;
+  for (var i = 0; i < expected.length; i++) {
+    diff |= expected.codeUnitAt(i) ^ actual.codeUnitAt(i);
+  }
+  return diff == 0;
+}
+
+String _randomHexSalt() {
+  final rng = math.Random.secure();
+  final buffer = StringBuffer();
+  for (var i = 0; i < 16; i++) {
+    buffer.write(rng.nextInt(256).toRadixString(16).padLeft(2, '0'));
+  }
+  return buffer.toString();
+}
+
+/// Parental controls section gating adult and softcore catalog filters behind
+/// an optional 4-digit TV-friendly PIN lock (Phase 05 S14).
+class ParentalControlsSection extends StatefulWidget {
+  const ParentalControlsSection({
+    required this.values,
+    this.onChanged,
+    super.key,
+  });
+
+  final SettingsValues values;
+  final VoidCallback? onChanged;
+
+  @override
+  State<ParentalControlsSection> createState() =>
+      _ParentalControlsSectionState();
+}
+
+class _ParentalControlsSectionState extends State<ParentalControlsSection> {
+  bool get _hideAdult => widget.values.read<bool>(safetyHideAdultSetting);
+  bool get _hideSoftcore => widget.values.read<bool>(safetyHideSoftcoreSetting);
+  String get _pinHash => widget.values.read<String>(safetyPinHashSetting);
+  bool get _hasPin => isSaltedPinHash(_pinHash);
+
+  Future<bool> _confirmPinIfLocked() async {
+    if (!_hasPin) return true;
+    final strings = AppStrings.of(context);
+    final pin = await showParentalPinDialog(
+      context: context,
+      title: strings.settings_parental_pinEnterTitle,
+      errorMessage: strings.settings_parental_pinWrong,
+      validator: (entered) => verifyParentalPin(entered, _pinHash),
+    );
+    return pin != null;
+  }
+
+  Future<void> _setToggle(SettingDef def, bool next) async {
+    if (!next && !await _confirmPinIfLocked()) return;
+    await widget.values.write(def, next);
+    if (!mounted) return;
+    setState(() {});
+    widget.onChanged?.call();
+  }
+
+  Future<void> _configurePin() async {
+    final strings = AppStrings.of(context);
+    if (_hasPin) {
+      if (!await _confirmPinIfLocked() || !mounted) return;
+      final action = await showAppChoiceDialog<String>(
+        context: context,
+        title: strings.settings_safety_pinHash_label,
+        current: 'change',
+        options: <String, String>{
+          'change': strings.settings_parental_setPin,
+          'remove': strings.settings_parental_removePin,
+        },
+      );
+      if (action == null || !mounted) return;
+      if (action == 'remove') {
+        await widget.values.write(safetyPinHashSetting, '');
+        if (!mounted) return;
+        setState(() {});
+        widget.onChanged?.call();
+        return;
+      }
+    }
+    final first = await showParentalPinDialog(
+      context: context,
+      title: strings.settings_parental_pinNewTitle,
+    );
+    if (first == null || !mounted) return;
+    final confirmed = await showParentalPinDialog(
+      context: context,
+      title: strings.settings_parental_pinConfirmTitle,
+      errorMessage: strings.settings_parental_pinMismatch,
+      validator: (entered) => entered == first,
+    );
+    if (confirmed == null || !mounted) return;
+    await widget.values.write(safetyPinHashSetting, hashParentalPin(confirmed));
+    if (!mounted) return;
+    setState(() {});
+    widget.onChanged?.call();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final strings = AppStrings.of(context);
+    final tokens = RivuletTokens.of(context);
+    return Column(
+      key: const ValueKey<String>('parental-controls-section'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Padding(
+          padding: const EdgeInsets.only(bottom: RivuletSpacing.s12),
+          child: AppText(
+            strings.settings_parental_title,
+            style: tokens.typeStyles.headline,
+          ),
+        ),
+        AppRowGroup(
+          children: <Widget>[
+            SettingToggleRow(
+              key: const ValueKey<String>('setting-safety.hideAdult'),
+              title: settingLabel(safetyHideAdultSetting, strings),
+              description: settingDescription(safetyHideAdultSetting, strings),
+              value: _hideAdult,
+              onChanged: (v) => _setToggle(safetyHideAdultSetting, v),
+            ),
+            SettingToggleRow(
+              key: const ValueKey<String>('setting-safety.hideSoftcore'),
+              title: settingLabel(safetyHideSoftcoreSetting, strings),
+              description: settingDescription(
+                safetyHideSoftcoreSetting,
+                strings,
+              ),
+              value: _hideSoftcore,
+              onChanged: (v) => _setToggle(safetyHideSoftcoreSetting, v),
+            ),
+            AppRow(
+              key: const ValueKey<String>('parental-pin-action'),
+              icon: PhosphorIconsRegular.lock,
+              label: _hasPin
+                  ? strings.settings_parental_changePin
+                  : strings.settings_parental_setPin,
+              description: settingDescription(safetyPinHashSetting, strings),
+              trailing: AppText(
+                _hasPin
+                    ? strings.settings_parental_pinActive
+                    : strings.settings_parental_pinOff,
+                style: tokens.typeStyles.label.copyWith(
+                  color: tokens.colors.textSecondary,
+                ),
+              ),
+              caret: true,
+              onActivate: _configurePin,
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+/// D-pad, touch, and keyboard 4-digit PIN entry modal. Wraps the dimmed modal
+/// backdrop in [ExcludeFocus] so TV remote arrows can never escape behind the
+/// dialog (Phase 05 S14 & `bug_history.md`).
+Future<String?> showParentalPinDialog({
+  required BuildContext context,
+  required String title,
+  bool Function(String pin)? validator,
+  String? errorMessage,
+}) async {
+  final profile = AdaptiveBehavior.of(context);
+  final inputModeNotifier = AdaptiveBehavior.inputModeNotifierOf(context);
+  final opener = FocusManager.instance.primaryFocus;
+  final result = await showGeneralDialog<String>(
+    context: context,
+    useRootNavigator: false,
+    barrierDismissible: true,
+    barrierColor: Colors.transparent,
+    barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
+    transitionDuration: RivuletMotion.fast,
+    pageBuilder: (routeContext, _, _) => AdaptiveBehavior(
+      capabilities: profile.capabilities,
+      initialInputMode: profile.inputMode,
+      inputModeNotifier: inputModeNotifier,
+      child: Stack(
+        children: <Widget>[
+          Positioned.fill(
+            child: ExcludeFocus(
+              key: const ValueKey<String>('pin-modal-backdrop'),
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => Navigator.of(routeContext).maybePop(),
+                child: ColoredBox(
+                  color: RivuletTokens.of(routeContext).colors.scrim,
+                ),
+              ),
+            ),
+          ),
+          Center(
+            child: SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.all(RivuletSpacing.s16),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 360),
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: _ParentalPinDialogBody(
+                      title: title,
+                      validator: validator,
+                      errorMessage: errorMessage,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+  if (opener != null) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (opener.context != null && opener.canRequestFocus) {
+        opener.requestFocus();
+      }
+    });
+  }
+  return result;
+}
+
+class _ParentalPinDialogBody extends StatefulWidget {
+  const _ParentalPinDialogBody({
+    required this.title,
+    this.validator,
+    this.errorMessage,
+  });
+
+  final String title;
+  final bool Function(String pin)? validator;
+  final String? errorMessage;
+
+  @override
+  State<_ParentalPinDialogBody> createState() => _ParentalPinDialogBodyState();
+}
+
+class _ParentalPinDialogBodyState extends State<_ParentalPinDialogBody> {
+  final FocusScopeNode _scope = FocusScopeNode(
+    debugLabel: 'pin-modal-scope',
+    traversalEdgeBehavior: TraversalEdgeBehavior.closedLoop,
+    directionalTraversalEdgeBehavior: TraversalEdgeBehavior.closedLoop,
+  );
+  String _digits = '';
+  bool _hasError = false;
+
+  @override
+  void dispose() {
+    _scope.dispose();
+    super.dispose();
+  }
+
+  void _pushDigit(String digit) {
+    if (_digits.length >= 4) return;
+    final next = '$_digits$digit';
+    if (next.length < 4) {
+      setState(() {
+        _digits = next;
+        _hasError = false;
+      });
+      return;
+    }
+    final check = widget.validator;
+    if (check != null && !check(next)) {
+      setState(() {
+        _digits = '';
+        _hasError = true;
+      });
+      return;
+    }
+    Navigator.of(context).pop(next);
+  }
+
+  void _backspace() {
+    if (_digits.isEmpty) return;
+    setState(() {
+      _digits = _digits.substring(0, _digits.length - 1);
+      _hasError = false;
+    });
+  }
+
+  KeyEventResult _onKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.escape ||
+        key == LogicalKeyboardKey.goBack ||
+        key == LogicalKeyboardKey.gameButtonB) {
+      Navigator.of(context).maybePop();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.backspace) {
+      if (_digits.isNotEmpty) {
+        _backspace();
+      } else {
+        Navigator.of(context).maybePop();
+      }
+      return KeyEventResult.handled;
+    }
+    final digit = switch (key) {
+      LogicalKeyboardKey.digit0 || LogicalKeyboardKey.numpad0 => '0',
+      LogicalKeyboardKey.digit1 || LogicalKeyboardKey.numpad1 => '1',
+      LogicalKeyboardKey.digit2 || LogicalKeyboardKey.numpad2 => '2',
+      LogicalKeyboardKey.digit3 || LogicalKeyboardKey.numpad3 => '3',
+      LogicalKeyboardKey.digit4 || LogicalKeyboardKey.numpad4 => '4',
+      LogicalKeyboardKey.digit5 || LogicalKeyboardKey.numpad5 => '5',
+      LogicalKeyboardKey.digit6 || LogicalKeyboardKey.numpad6 => '6',
+      LogicalKeyboardKey.digit7 || LogicalKeyboardKey.numpad7 => '7',
+      LogicalKeyboardKey.digit8 || LogicalKeyboardKey.numpad8 => '8',
+      LogicalKeyboardKey.digit9 || LogicalKeyboardKey.numpad9 => '9',
+      _ => null,
+    };
+    if (digit != null) {
+      _pushDigit(digit);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  Widget _digitKey(String label, VoidCallback onTap, {Key? key, bool autofocus = false}) {
+    final tokens = RivuletTokens.of(context);
+    return Expanded(
+      child: Padding(
+        padding: const EdgeInsets.all(RivuletSpacing.s4),
+        child: FocusableAction(
+          key: key,
+          autofocus: autofocus,
+          semanticLabel: label,
+          focusRadius: BorderRadius.circular(RivuletRadius.medium),
+          onActivate: onTap,
+          child: TintedSurface(
+            radius: RivuletRadius.medium,
+            padding: const EdgeInsets.symmetric(vertical: RivuletSpacing.s12),
+            child: Center(
+              child: AppText.content(
+                label,
+                style: tokens.typeStyles.title,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = RivuletTokens.of(context);
+    final strings = AppStrings.of(context);
+    return FocusScope(
+      node: _scope,
+      autofocus: true,
+      onKeyEvent: _onKeyEvent,
+      child: GlassSurface(
+        key: const ValueKey<String>('pin-modal-dialog'),
+        radius: RivuletRadius.large,
+        padding: const EdgeInsets.all(RivuletSpacing.s24),
+        child: FocusTraversalGroup(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              AppText(
+                widget.title,
+                textAlign: TextAlign.center,
+                style: tokens.typeStyles.title,
+              ),
+              const SizedBox(height: RivuletSpacing.s16),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: <Widget>[
+                  for (var i = 0; i < 4; i++)
+                    Container(
+                      key: ValueKey<String>('pin-dot-$i'),
+                      width: 14,
+                      height: 14,
+                      margin: const EdgeInsets.symmetric(
+                        horizontal: RivuletSpacing.s8,
+                      ),
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: i < _digits.length
+                            ? tokens.colors.accent
+                            : tokens.colors.tintFillHover,
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: RivuletSpacing.s12),
+              if (_hasError)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: RivuletSpacing.s8),
+                  child: AppText(
+                    widget.errorMessage ?? strings.settings_parental_pinWrong,
+                    key: const ValueKey<String>('pin-error'),
+                    textAlign: TextAlign.center,
+                    style: tokens.typeStyles.caption.copyWith(
+                      color: tokens.colors.danger,
+                    ),
+                  ),
+                ),
+              Row(
+                children: <Widget>[
+                  _digitKey(
+                    '1',
+                    () => _pushDigit('1'),
+                    key: const ValueKey<String>('pin-key-1'),
+                    autofocus: true,
+                  ),
+                  _digitKey(
+                    '2',
+                    () => _pushDigit('2'),
+                    key: const ValueKey<String>('pin-key-2'),
+                  ),
+                  _digitKey(
+                    '3',
+                    () => _pushDigit('3'),
+                    key: const ValueKey<String>('pin-key-3'),
+                  ),
+                ],
+              ),
+              Row(
+                children: <Widget>[
+                  _digitKey(
+                    '4',
+                    () => _pushDigit('4'),
+                    key: const ValueKey<String>('pin-key-4'),
+                  ),
+                  _digitKey(
+                    '5',
+                    () => _pushDigit('5'),
+                    key: const ValueKey<String>('pin-key-5'),
+                  ),
+                  _digitKey(
+                    '6',
+                    () => _pushDigit('6'),
+                    key: const ValueKey<String>('pin-key-6'),
+                  ),
+                ],
+              ),
+              Row(
+                children: <Widget>[
+                  _digitKey(
+                    '7',
+                    () => _pushDigit('7'),
+                    key: const ValueKey<String>('pin-key-7'),
+                  ),
+                  _digitKey(
+                    '8',
+                    () => _pushDigit('8'),
+                    key: const ValueKey<String>('pin-key-8'),
+                  ),
+                  _digitKey(
+                    '9',
+                    () => _pushDigit('9'),
+                    key: const ValueKey<String>('pin-key-9'),
+                  ),
+                ],
+              ),
+              Row(
+                children: <Widget>[
+                  _digitKey(
+                    '⌫',
+                    _backspace,
+                    key: const ValueKey<String>('pin-key-backspace'),
+                  ),
+                  _digitKey(
+                    '0',
+                    () => _pushDigit('0'),
+                    key: const ValueKey<String>('pin-key-0'),
+                  ),
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.all(RivuletSpacing.s4),
+                      child: AppButton.secondary(
+                        key: const ValueKey<String>('pin-key-cancel'),
+                        label: strings.common_cancel,
+                        onActivate: () => Navigator.of(context).maybePop(),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }

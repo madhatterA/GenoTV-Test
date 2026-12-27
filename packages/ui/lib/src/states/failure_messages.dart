@@ -67,20 +67,37 @@ String messageForFailure(
   FailureWarning? onUnknown,
 }) {
   final s = strings ?? AppStringsEn();
+  if (_networkCodes.contains(failure.code)) {
+    final detail = networkCauseDetail(failure.cause);
+    if (detail != null) {
+      if (RegExp(r'HTTP status (403|410)\b').hasMatch(detail)) {
+        return s.failure_transportHttpExpired;
+      }
+      if (detail.startsWith('Connection reset') ||
+          detail.startsWith('Connection timed out') ||
+          detail.startsWith('Timed out:')) {
+        return s.failure_transportHttpConnectionLost;
+      }
+    }
+  }
   final message =
       _messages[failure.code] ??
       (failure.code == 'transport.disk.insufficient'
           ? (AppStrings s) => s.failure_transportDiskInsufficient
           : null);
   if (message != null) {
-    final detail = _networkCodes.contains(failure.code)
-        ? networkCauseDetail(failure.cause)
-        : null;
-    return detail == null ? message(s) : '${message(s)}\n$detail';
+    return message(s);
   }
   onUnknown?.call(failure.code, failure);
   return s.failure_unknown(failure.code);
 }
+
+/// Optional technical diagnostic detail kept separate from the primary
+/// user-facing message body (shown inside expandable error details / clipboard).
+String? technicalDetailForFailure(AppFailure failure) =>
+    _networkCodes.contains(failure.code)
+        ? networkCauseDetail(failure.cause)
+        : null;
 
 Set<String> get knownFailureCodes => _messages.keys.toSet();
 

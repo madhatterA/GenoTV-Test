@@ -102,14 +102,16 @@ class _FocusRingState extends State<FocusRing> {
       skipTraversal: true,
       includeSemantics: false,
       onFocusChange: (focused) => setState(() => _focused = focused),
-      child: CustomPaint(
-        foregroundPainter: ring
-            ? FocusRingPainter.of(
-                context,
-                radius: widget.radius,
-                color: RivuletTokens.of(context).colors.accent,
-              )
-            : null,
+        child: CustomPaint(
+          foregroundPainter: ring
+              ? FocusRingPainter.of(
+                  context,
+                  radius: widget.radius,
+                  color: RivuletTokens.of(context).colors.focusRingColor(
+                    highContrast: MediaQuery.highContrastOf(context),
+                  ),
+                )
+              : null,
         child: widget.child,
       ),
     );
@@ -117,9 +119,9 @@ class _FocusRingState extends State<FocusRing> {
 }
 
 /// A generic focusable/activatable control: owns its focus node, exposes
-/// button semantics, and plays the press feedback of DESIGN_SPEC §5.2 —
-/// scale to `RivuletFocusMetrics.pressScale` (0.97) on press-down, back on
-/// release, 120 ms `easeOut` — as a paint transform, never a resize.
+/// button semantics, and plays the press feedback of `apple-design` §1 —
+/// scale to `RivuletFocusMetrics.pressScale` (0.97) on pointer-down, back on
+/// release, 100 ms `easeOut` — as a paint transform, never a resize.
 ///
 /// Focus (keyboard/remote only) paints the [FocusRingPainter] and the
 /// `tintFillHover` background; pointer hover shows the same background and
@@ -259,7 +261,9 @@ class _FocusableActionState extends State<FocusableAction>
             ? FocusRingPainter.of(
                 context,
                 radius: widget.focusRadius,
-                color: colors.accent,
+                color: colors.focusRingColor(
+                  highContrast: MediaQuery.highContrastOf(context),
+                ),
               )
             : null,
         child: AnimatedContainer(

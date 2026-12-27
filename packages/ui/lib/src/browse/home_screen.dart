@@ -25,6 +25,7 @@ import '../states/empty_view.dart';
 import '../states/error_view.dart';
 import 'hero_backdrop.dart';
 import 'home_view_model.dart';
+import 'lookahead_precacher.dart';
 import 'media_row.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -33,6 +34,8 @@ class HomeScreen extends StatefulWidget {
     this.progress = const <String, PlaybackProgress>{},
     this.onRowBuild,
     this.onItemTap,
+    this.onItemFocused,
+    this.onItemHovered,
     this.onSeeAll,
     this.onRetry,
     this.onRemove,
@@ -45,6 +48,12 @@ class HomeScreen extends StatefulWidget {
   final Map<String, PlaybackProgress> progress;
   final ValueChanged<String>? onRowBuild;
   final ValueChanged<MediaItem>? onItemTap;
+
+  /// Fired when a shelf card receives focus (drives `S46` focus-dwell prefetch).
+  final ValueChanged<MediaItem>? onItemFocused;
+
+  /// Fired when a pointer hovers a shelf card (drives predictive metadata prefetch).
+  final ValueChanged<MediaItem>? onItemHovered;
   final ValueChanged<HomeRow>? onSeeAll;
   final VoidCallback? onRetry;
 
@@ -68,6 +77,7 @@ const int _tvHeroPreloadCount = 3;
 class _HomeScreenState extends State<HomeScreen> {
   final FocusMemory _memory = FocusMemory();
   final ScrollController _scroll = ScrollController();
+  final LookaheadPrecacher _heroPrecacher = LookaheadPrecacher();
 
   /// Row titles already drawn; a row that shows up later (its data arrived)
   /// fades in instead of popping.
@@ -212,6 +222,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (model.loadState != HomeLoadState.content) return;
     final resolve = ArtworkResolverScope.of(context);
     final width = MediaQuery.sizeOf(context).width;
+    final height = AdaptiveBehavior.sizesOf(context).heroHeight;
     final dpr = MediaQuery.devicePixelRatioOf(context);
     final items = AdaptiveBehavior.formFactorOf(context) == FormFactor.tv
         ? model.heroItems.take(_tvHeroPreloadCount)
@@ -220,7 +231,12 @@ class _HomeScreenState extends State<HomeScreen> {
       final url = model.heroArtwork[item.id] ?? item.artwork;
       if (url == null) continue;
       await precacheImage(
-        ArtworkView.sized(resolve(url.toString()), width, dpr),
+        ArtworkView.sized(
+          resolve(url.toString()),
+          width,
+          dpr,
+          logicalHeight: height,
+        ),
         context,
         onError: (error, stack) => widget.logger?.warn(
           'Hero artwork failed to load: $url',
@@ -230,6 +246,25 @@ class _HomeScreenState extends State<HomeScreen> {
       );
       if (!mounted || widget.viewModel != model) return;
     }
+  }
+
+  void _precacheHeroNeighbors(int currentIndex) {
+    final model = widget.viewModel;
+    final heroItems = model.heroItems;
+    if (!mounted || heroItems.length <= 1) return;
+    final width = MediaQuery.sizeOf(context).width;
+    final height = AdaptiveBehavior.sizesOf(context).heroHeight;
+    _heroPrecacher.precacheNeighbors(
+      context,
+      currentIndex: currentIndex,
+      itemCount: heroItems.length,
+      urlForIndex: (index) {
+        final item = heroItems[index];
+        return model.heroArtwork[item.id] ?? item.artwork;
+      },
+      logicalWidth: width,
+      logicalHeight: height,
+    );
   }
 
   void _onHeroFocusScopeChanged() {
@@ -396,6 +431,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    _heroPrecacher.dispose();
     _unregisterBack?.call();
     _unregisterBack = null;
     _backDispatcher = null;
@@ -509,14 +545,10 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
       ];
     }
-    final children = <Widget>[
-      ListenableBuilder(
-        listenable: model,
-        builder: (_, _) => loading ? _skeletonHero() : _hero(context),
-      ),
-      ..._rowWidgets,
-      SizedBox(height: RivuletSpacing.rowGap(formFactor)),
-    ];
+    final rowGap = RivuletSpacing.rowGap(formFactor);
+    final sizes = AdaptiveBehavior.sizesOf(context);
+    final shelfCacheExtent = math.max(250.0, sizes.posterHeight + rowGap);
+    final totalItems = _rowWidgets.length + 2;
     return Focus(
       canRequestFocus: false,
       // Back-staging key handler — see `_onKeyEvent`. Wraps the whole
@@ -535,7 +567,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 : PulseEffect(
                     from: colors.tintFill,
                     to: colors.tintFillHover,
-                    duration: const Duration(milliseconds: 900),
+                    duration: RivuletMotion.skeletonPulse,
                   ),
             enableSwitchAnimation: !still,
             switchAnimationConfig: const SwitchAnimationConfig(
@@ -545,11 +577,25 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
             child: PullRefresh(
               onRefresh: () async => widget.onRetry?.call(),
-              child: ListView(
+              child: ListView.builder(
                 key: const ValueKey<String>('home-scroll'),
                 controller: _scroll,
                 padding: EdgeInsets.zero,
-                children: children,
+                cacheExtent: shelfCacheExtent,
+                itemCount: totalItems,
+                itemBuilder: (context, index) {
+                  if (index == 0) {
+                    return ListenableBuilder(
+                      listenable: model,
+                      builder: (_, _) =>
+                          loading ? _skeletonHero() : _hero(context),
+                    );
+                  }
+                  if (index == totalItems - 1) {
+                    return SizedBox(height: rowGap);
+                  }
+                  return _rowWidgets[index - 1];
+                },
               ),
             ),
           ),
@@ -597,11 +643,16 @@ class _HomeScreenState extends State<HomeScreen> {
           onDetails: model.hero == null
               ? null
               : () => widget.onItemTap?.call(model.hero!),
-          onPage: (index) => model.focus(heroItems[index]),
+          onPage: (index) {
+            model.focus(heroItems[index]);
+            _precacheHeroNeighbors(index);
+          },
           onNext: heroItems.length > 1
-              ? () => model.focus(
-                  heroItems[(currentIndex + 1) % heroItems.length],
-                )
+              ? () {
+                  final nextIndex = (currentIndex + 1) % heroItems.length;
+                  model.focus(heroItems[nextIndex]);
+                  _precacheHeroNeighbors(nextIndex);
+                }
               : null,
         ),
       ),
@@ -625,7 +676,11 @@ class _HomeScreenState extends State<HomeScreen> {
       onSeeAll: !loading && row.query != null && widget.onSeeAll != null
           ? () => widget.onSeeAll!(row)
           : null,
-      onFocused: widget.viewModel.focus,
+      onFocused: (item) {
+        widget.viewModel.focus(item);
+        widget.onItemFocused?.call(item);
+      },
+      onHovered: widget.onItemHovered,
       rowIndex: index,
       isContinue: row.isContinue,
       onRemove: loading ? null : widget.onRemove,

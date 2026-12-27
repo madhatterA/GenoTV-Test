@@ -61,7 +61,16 @@ class DiscoveryManager {
       final providerIndex = i;
 
       _activeProviders.add(provider);
-      final stream = provider.startDiscovery(timeout: timeout);
+      final Stream<List<CastDevice>> stream;
+      try {
+        stream = provider.startDiscovery(timeout: timeout);
+      } catch (error) {
+        CastLogger.warning(
+          'Discovery: provider ${provider.protocol} failed to start: $error',
+        );
+        _activeProviders.remove(provider);
+        continue;
+      }
       final subscription = stream.listen(
         (devices) {
           _providerDevices[providerIndex] = devices;
@@ -141,13 +150,19 @@ class DiscoveryManager {
     _timeoutTimer?.cancel();
     _timeoutTimer = null;
 
-    for (final sub in _subscriptions) {
-      sub.cancel();
+    for (final sub in List<StreamSubscription<List<CastDevice>>>.of(_subscriptions)) {
+      unawaited(sub.cancel().catchError((Object _) {}));
     }
     _subscriptions.clear();
 
-    for (final provider in _activeProviders) {
-      provider.stopDiscovery();
+    for (final provider in List<DeviceDiscoveryProvider>.of(_activeProviders)) {
+      try {
+        provider.stopDiscovery();
+      } catch (error) {
+        CastLogger.warning(
+          'Discovery: error stopping ${provider.protocol}: $error',
+        );
+      }
     }
     _activeProviders.clear();
 

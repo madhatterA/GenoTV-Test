@@ -33,7 +33,7 @@ final _contract = RegExp(
   r'episode-\d+|library-query|library-refresh|'
   r'section-.+|setting-.+|skip-forward-setting|verbose-logging-switch|'
   r'advanced-toggle|expert-toggle|search-field|'
-  r'provider-row-.+|stream-row-\d+|filter-chip-\d+|title-kind-.+)$',
+  r'provider-row-.+|stream-row-\d+|filter-panel-trigger|filter-chip-\d+|title-kind-.+)$',
 );
 
 String? _focusedKey() {
@@ -808,11 +808,11 @@ void main() {
     });
     const w = 'movies';
     // §8.2: on TV the filter bar is the first focus row.
-    _expectKey(w, '0 entry', 'filter-chip-0');
+    _expectKey(w, '0 entry', 'filter-panel-trigger');
     await _press(tester, LogicalKeyboardKey.arrowRight);
-    _expectKey(w, '1 Right to the next chip', 'filter-chip-1');
+    _expectKey(w, '1 Right to the next chip', 'filter-chip-0');
     await _press(tester, LogicalKeyboardKey.arrowLeft);
-    _expectKey(w, '1 Left back to the first chip', 'filter-chip-0');
+    _expectKey(w, '1 Left back to the first chip', 'filter-panel-trigger');
     await _press(tester, LogicalKeyboardKey.arrowDown);
     _expectKey(w, '1 Down to the first poster', 'grid-item-0');
     final top0 = _rect(tester, 'grid-item-0').top;

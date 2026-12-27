@@ -481,5 +481,93 @@ void main() {
       expect(direct.hits, hasLength(2));
       expect(table.stateOf(key, 'direct').result, RouteResult.blocked, reason: 'media does not touch the table');
     });
+
+    test('idempotent POST on hanging direct fails over to proxy rapidly and promotes proxy', () async {
+      final silent = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(silent.close);
+      final closedEarly = Completer<void>();
+      silent.listen((socket) {
+        socket.listen(
+          (_) {},
+          onDone: () {
+            if (!closedEarly.isCompleted) closedEarly.complete();
+          },
+          onError: (Object _) {},
+        );
+      });
+      final target = Uri.parse('http://127.0.0.1:${silent.port}/api/search');
+      final table = RouteTable()
+        ..define(target.authority, ['direct', 'proxy'])
+        // Even if direct was previously marked working before sleep, idempotent POST demotes it.
+        ..confirm(target.authority, 'direct', ms: 40);
+      final r = BackupRouter(
+        proxy: proxy.origin,
+        deadline: const Duration(milliseconds: 250),
+        idempotentPostDeadline: const Duration(milliseconds: 250),
+        routeTimeout: const Duration(seconds: 30),
+        proxyUriOf: mapped,
+        table: table,
+      );
+      final watch = Stopwatch()..start();
+      final res = await r.send(
+        client,
+        'POST',
+        target,
+        const {'Content-Type': 'application/x-www-form-urlencoded'},
+        body: utf8.encode('query=tt107113'),
+        idempotent: true,
+      );
+      final text = await utf8.decodeStream(res);
+      expect(text, 'ok');
+      expect(watch.elapsedMilliseconds, lessThan(2000));
+      expect(proxy.where('POST'), hasLength(1));
+      await closedEarly.future.timeout(const Duration(seconds: 2));
+      expect(table.routesFor(target.authority).first, 'proxy');
+
+      // Second idempotent POST goes straight to proxy with zero direct delay.
+      final second = await r.send(
+        client,
+        'POST',
+        target,
+        const {'Content-Type': 'application/x-www-form-urlencoded'},
+        body: utf8.encode('query=tt107113'),
+        idempotent: true,
+      );
+      await second.drain<void>();
+      expect(proxy.where('POST'), hasLength(2));
+    });
+
+    test('non-idempotent POST (default) still never fails over after sending', () async {
+      direct.handle = (r) async {
+        if (r.method == 'POST') {
+          await Future<void>.delayed(const Duration(seconds: 2));
+        }
+        await r.response.close();
+      };
+      final table = RouteTable()
+        ..define(direct.origin.authority, ['direct', 'proxy'])
+        ..confirm(direct.origin.authority, 'direct');
+      final r = BackupRouter(
+        proxy: proxy.origin,
+        deadline: const Duration(milliseconds: 200),
+        idempotentPostDeadline: const Duration(milliseconds: 200),
+        routeTimeout: const Duration(milliseconds: 300),
+        proxyUriOf: mapped,
+        table: table,
+      );
+      await expectLater(
+        r.send(
+          client,
+          'POST',
+          direct.origin.resolve('/login'),
+          const {},
+          body: utf8.encode('user=a'),
+          idempotent: false,
+        ),
+        throwsA(isA<TimeoutException>()),
+      );
+      expect(direct.where('POST'), hasLength(1));
+      expect(proxy.hits, isEmpty);
+    });
   });
 }

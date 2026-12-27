@@ -107,11 +107,13 @@ void main() {
   );
 
   test(
-    'real StreamSourceImpl HTTP 404 rethrows and never instantiates controllerFactory()',
+    'real StreamSourceImpl HTTP 404 rethrows with zero HEAD preflight and zero controllerFactory() calls',
     () async {
+      final methods = <String>[];
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => server.close(force: true));
       server.listen((req) async {
+        methods.add(req.method);
         req.response.statusCode = HttpStatus.notFound;
         await req.response.close();
       });
@@ -151,6 +153,76 @@ void main() {
       );
       expect(controllerCreations, 0);
       expect(session.controller, isNull);
+      expect(
+        methods,
+        isNot(contains('HEAD')),
+        reason: 'must not send a duplicate serial HEAD preflight before RangeSupportProbe',
+      );
+      expect(methods, ['GET']);
+    },
+  );
+
+  test(
+    'real StreamSourceImpl HTTP 206 skips serial HEAD preflight and opens via single RangeSupportProbe GET',
+    () async {
+      const total = 256 * 1024;
+      final payload = List<int>.filled(total, 0x42);
+      final methods = <String>[];
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((req) async {
+        methods.add(req.method);
+        if (req.method == 'HEAD') {
+          // Presigned GET-only origins (e.g. R2/S3) reject HEAD with 403.
+          req.response.statusCode = HttpStatus.forbidden;
+          await req.response.close();
+          return;
+        }
+        final match = RegExp(
+          r'bytes=(\d+)-(\d*)',
+        ).firstMatch(req.headers.value(HttpHeaders.rangeHeader) ?? '');
+        final start = match == null ? 0 : int.parse(match[1]!);
+        final end = match == null || match[2]!.isEmpty
+            ? total - 1
+            : int.parse(match[2]!).clamp(start, total - 1);
+        req.response.statusCode = HttpStatus.partialContent;
+        req.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+        req.response.headers.set(
+          HttpHeaders.contentRangeHeader,
+          'bytes $start-$end/$total',
+        );
+        req.response.contentLength = end - start + 1;
+        req.response.add(payload.sublist(start, end + 1));
+        await req.response.close();
+      });
+      final cache = await Directory.systemTemp.createTemp('session-no-head-');
+      addTearDown(() => cache.delete(recursive: true));
+      final source = StreamSourceImpl(
+        logger: MemoryLogger(),
+        cacheDir: cache,
+        measureDiskSpeed: false,
+      );
+      addTearDown(source.dispose);
+
+      final controller = FakePlaybackController();
+      final session = PlaybackSession(
+        media: _media,
+        streamSource: source,
+        source: SourceSpec(
+          kind: SourceKind.httpUrl,
+          uri: Uri.parse('http://127.0.0.1:${server.port}/clip.mp4'),
+        ),
+        controllerFactory: () => controller,
+      );
+      addTearDown(session.dispose);
+
+      await session.start();
+      expect(controller.openedUris, hasLength(1));
+      expect(
+        methods,
+        isNot(contains('HEAD')),
+        reason: 'must never issue a serial HEAD preflight on HTTP video open',
+      );
     },
   );
 

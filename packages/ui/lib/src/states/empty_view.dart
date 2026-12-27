@@ -49,10 +49,28 @@ class EmptyView extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           ExcludeSemantics(
-            child: Icon(
-              icon ?? PhosphorIconsRegular.filmSlate,
-              size: 40,
-              color: opaque ? colors.textPrimary : colors.decorative,
+            child: SizedBox(
+              width: 120,
+              height: 84,
+              child: Stack(
+                alignment: Alignment.center,
+                children: <Widget>[
+                  CustomPaint(
+                    key: const ValueKey<String>('empty-motif'),
+                    size: const Size(120, 84),
+                    painter: _EmptyMotif(
+                      frameColor: opaque ? colors.textPrimary : colors.hairline,
+                      accentStroke:
+                          opaque ? colors.textPrimary : colors.decorative,
+                    ),
+                  ),
+                  Icon(
+                    icon ?? PhosphorIconsRegular.filmSlate,
+                    size: 40,
+                    color: opaque ? colors.textPrimary : colors.decorative,
+                  ),
+                ],
+              ),
             ),
           ),
           const SizedBox(height: RivuletSpacing.s16),
@@ -108,4 +126,63 @@ class EmptyView extends StatelessWidget {
     );
     return fullScreen ? SizedBox.expand(child: child) : child;
   }
+}
+
+/// Calm monochrome geometric motif behind the [EmptyView] glyph (zero assets).
+class _EmptyMotif extends CustomPainter {
+  const _EmptyMotif({required this.frameColor, required this.accentStroke});
+
+  final Color frameColor;
+  final Color accentStroke;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final framePaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1
+      ..color = frameColor;
+    final accentPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1
+      ..color = accentStroke.withValues(alpha: 0.35);
+    final back = RRect.fromRectAndRadius(
+      Rect.fromCenter(
+        center: Offset(size.width / 2 - 12, size.height / 2 + 4),
+        width: 58,
+        height: 44,
+      ),
+      const Radius.circular(RivuletRadius.medium),
+    );
+    final front = RRect.fromRectAndRadius(
+      Rect.fromCenter(
+        center: Offset(size.width / 2 + 6, size.height / 2 - 2),
+        width: 66,
+        height: 50,
+      ),
+      const Radius.circular(RivuletRadius.medium),
+    );
+    canvas.drawRRect(back, framePaint);
+    canvas.drawRRect(front, framePaint);
+    const tick = 8.0;
+    final left = size.width * 0.08;
+    final right = size.width * 0.92;
+    final top = size.height * 0.1;
+    final bottom = size.height * 0.9;
+    canvas.drawLine(Offset(left, top), Offset(left + tick, top), accentPaint);
+    canvas.drawLine(Offset(left, top), Offset(left, top + tick), accentPaint);
+    canvas.drawLine(
+      Offset(right, bottom),
+      Offset(right - tick, bottom),
+      accentPaint,
+    );
+    canvas.drawLine(
+      Offset(right, bottom),
+      Offset(right, bottom - tick),
+      accentPaint,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_EmptyMotif old) =>
+      old.frameColor != frameColor || old.accentStroke != accentStroke;
 }

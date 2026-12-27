@@ -29,10 +29,12 @@ SourceSpec _spec(int port, [String path = '/a.mkv']) => SourceSpec(
 
 void main() {
   test(
-    'probe is one ranged GET: a HEAD-403 (presigned) origin works',
+    'probe is one ranged GET for 128 KiB (bytes=0-131071): a HEAD-403 (presigned) origin works',
     () async {
+      String? seenRange;
       final (port, methods) = await _origin((request) async {
         final response = request.response;
+        seenRange = request.headers.value(HttpHeaders.rangeHeader);
         if (request.method != 'GET') {
           response.statusCode = HttpStatus.forbidden;
         } else {
@@ -48,6 +50,8 @@ void main() {
       expect(result.totalBytes, 12345);
       expect(result.validator, '"abc"');
       expect(methods, ['GET']);
+      expect(seenRange, 'bytes=0-${RangeSupportProbe.defaultHeadBytes - 1}');
+      expect(RangeSupportProbe.defaultHeadBytes, 131072);
     },
   );
 

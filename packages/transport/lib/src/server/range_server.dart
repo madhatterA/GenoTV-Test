@@ -5,6 +5,7 @@ import 'dart:math';
 
 import 'package:contracts/contracts.dart';
 import 'package:core/core.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../open_timing.dart';
 import 'range_parser.dart';
@@ -16,10 +17,19 @@ const int rangeServeWindow = 4 * 1024 * 1024;
 const Duration rangeWaitTimeout = Duration(minutes: 10);
 
 class RangeServer {
-  RangeServer._(this._server, this._logger);
+  RangeServer._(this._server, this._logger)
+    : _serverLogger = _logger?.scoped('transport.server'),
+      _port = _server.port,
+      _address = _server.address;
 
-  final HttpServer _server;
+  HttpServer _server;
+  int _port;
+  InternetAddress _address;
   final AppLogger? _logger;
+  final AppLogger? _serverLogger;
+  StreamSubscription<HttpRequest>? _subscription;
+  Future<void>? _rebindInFlight;
+  bool _listening = true;
   final Map<String, _Registration> _streams = <String, _Registration>{};
   // Tokens unregistered a moment ago: mpv reconnects to one right after its player closes.
   final Map<String, DateTime> _recentlyClosed = <String, DateTime>{};
@@ -31,20 +41,120 @@ class RangeServer {
   bool _closed = false;
   int _requestId = 0;
 
-  static Future<RangeServer> start({AppLogger? logger}) async {
-    HttpServer server;
+  static Future<HttpServer> _bindLoopback() async {
     try {
-      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      return await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     } on SocketException {
-      server = await HttpServer.bind(InternetAddress.loopbackIPv6, 0);
+      return HttpServer.bind(InternetAddress.loopbackIPv6, 0);
     }
+  }
+
+  static Future<RangeServer> start({AppLogger? logger}) async {
+    final server = await _bindLoopback();
     final result = RangeServer._(server, logger);
-    server.listen(result._handle);
+    result._attach(server);
+    result._serverLogger?.info(
+      'transport.server bound',
+      data: <String, Object?>{
+        'kind': 'range',
+        'previousPort': null,
+        'port': server.port,
+        'reason': 'initial',
+      },
+    );
     return result;
   }
 
-  int get port => _server.port;
-  InternetAddress get address => _server.address;
+  void _attach(HttpServer server) {
+    _server = server;
+    _port = server.port;
+    _address = server.address;
+    _listening = true;
+    _subscription = server.listen(
+      _handle,
+      onError: (Object error, StackTrace stack) {
+        if (!identical(_server, server) || _closed) return;
+        _listening = false;
+        _serverLogger?.warn(
+          'transport.server socket error',
+          error: error,
+          stack: stack,
+        );
+      },
+      onDone: () {
+        if (!identical(_server, server) || _closed) return;
+        _listening = false;
+      },
+    );
+  }
+
+  int get port => _port;
+  InternetAddress get address => _address;
+
+  /// Verifies the loopback listening socket still accepts connections and
+  /// transparently rebinds a fresh socket when OS suspension closed it.
+  Future<void> ensureListening({String reason = 'pre_open_rebind'}) {
+    if (_closed) throw StateError('RangeServer is closed');
+    return _rebindInFlight ??= _ensureListening(reason).whenComplete(
+      () => _rebindInFlight = null,
+    );
+  }
+
+  Future<void> _ensureListening(String reason) async {
+    if (_closed) return;
+    if (_listening && await _probeSocket(_address, _port)) {
+      return;
+    }
+    final previousPort = _port;
+    final oldSub = _subscription;
+    final oldServer = _server;
+    _subscription = null;
+    try {
+      await oldSub?.cancel();
+    } on Object {
+      // Old subscription may already be closed.
+    }
+    try {
+      await oldServer.close(force: true);
+    } on Object {
+      // Old socket may already be reclaimed by OS.
+    }
+    if (_closed) return;
+    final fresh = await _bindLoopback();
+    if (_closed) {
+      await fresh.close(force: true);
+      return;
+    }
+    _attach(fresh);
+    _serverLogger?.info(
+      'transport.server rebound',
+      data: <String, Object?>{
+        'kind': 'range',
+        'previousPort': previousPort,
+        'port': fresh.port,
+        'reason': reason,
+      },
+    );
+  }
+
+  static Future<bool> _probeSocket(InternetAddress address, int port) async {
+    try {
+      final socket = await Socket.connect(
+        address,
+        port,
+        timeout: const Duration(milliseconds: 500),
+      );
+      socket.destroy();
+      return true;
+    } on Object {
+      return false;
+    }
+  }
+
+  /// Test helper simulating OS suspension closing the listening socket without
+  /// calling [close].
+  @visibleForTesting
+  Future<void> closeSocketForTesting() => _server.close(force: true);
 
   Uri register(
     SparseSource source, {
@@ -63,8 +173,8 @@ class RangeServer {
     );
     return Uri(
       scheme: 'http',
-      host: _server.address.address,
-      port: port,
+      host: _address.address,
+      port: _port,
       path: '/s/$token/$name',
     );
   }
@@ -408,12 +518,15 @@ class RangeServer {
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
+    _listening = false;
     for (final active in _activeByToken.values.toList()) {
       for (final cancel in List<void Function()>.of(active)) {
         cancel();
       }
     }
     _activeByToken.clear();
+    await _subscription?.cancel();
+    _subscription = null;
     await _server.close(force: true);
     await Future.wait(_inFlight, eagerError: false);
     _streams.clear();

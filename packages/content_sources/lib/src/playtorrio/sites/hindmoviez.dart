@@ -187,10 +187,8 @@ class HindMoviezScraper extends StreamScraper {
       final res = await http.get(Uri.parse(url), headers: _defaultHeaders).timeout(const Duration(seconds: 10));
       if (res.statusCode == 200) {
         final body = res.body;
-        Future<Object?> decodeBody(String payload) =>
-            Isolate.run(() => jsonDecode(payload));
         final decoded = body.length > 50 * 1024
-            ? await decodeBody(body)
+            ? await _decodeJsonInIsolate(body)
             : jsonDecode(body);
         if (decoded is List) {
           return decoded.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
@@ -876,3 +874,6 @@ class HindMoviezScraper extends StreamScraper {
     );
   }
 }
+
+Future<Object?> _decodeJsonInIsolate(String payload) =>
+    Isolate.run(() => jsonDecode(payload));

@@ -26,6 +26,9 @@ class AppRow extends StatelessWidget {
     this.value,
     this.caret = false,
     this.selected = false,
+    this.highlightSelected = false,
+    this.muted = false,
+    this.labelMaxLines,
     this.onActivate,
     this.focusNode,
     this.autofocus = false,
@@ -55,6 +58,17 @@ class AppRow extends StatelessWidget {
   /// dialog (DESIGN_SPEC §8.9).
   final bool selected;
 
+  /// Paints a full-row tinted fill and subtle accent border when [selected]
+  /// is true (used by persistent split-pane master lists such as providers).
+  final bool highlightSelected;
+
+  /// Visually dims the row's leading icon, label, and description (keeping any
+  /// trailing action crisp and legible).
+  final bool muted;
+
+  /// Optional maximum lines for [label]; clips with ellipsis when exceeded.
+  final int? labelMaxLines;
+
   /// Null disables the row.
   final VoidCallback? onActivate;
   final FocusNode? focusNode;
@@ -76,38 +90,50 @@ class AppRow extends StatelessWidget {
           // Leading + text share one Expanded so spare width never lands
           // after the trailing controls: they stay pinned to the right edge.
           Expanded(
-            child: Row(
-              children: <Widget>[
-                if (leading != null) ...<Widget>[
-                  leading!,
-                  const SizedBox(width: RivuletSpacing.s12),
-                ] else if (icon != null) ...<Widget>[
-                  Icon(icon, size: sizes.iconGlyph, color: colors.textPrimary),
-                  const SizedBox(width: RivuletSpacing.s12),
-                ],
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: isFarsi(context)
-                        ? CrossAxisAlignment.stretch
-                        : CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      AppText(label, style: styles.label),
-                      if (descriptionWidget != null)
-                        descriptionWidget!
-                      else if (description != null)
+            child: Opacity(
+              key: const ValueKey<String>('app-row-content-opacity'),
+              opacity: muted ? 0.55 : 1.0,
+              child: Row(
+                children: <Widget>[
+                  if (leading != null) ...<Widget>[
+                    leading!,
+                    const SizedBox(width: RivuletSpacing.s12),
+                  ] else if (icon != null) ...<Widget>[
+                    Icon(icon, size: sizes.iconGlyph, color: colors.textPrimary),
+                    const SizedBox(width: RivuletSpacing.s12),
+                  ],
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: isFarsi(context)
+                          ? CrossAxisAlignment.stretch
+                          : CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
                         AppText(
-                          description!,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: styles.caption.copyWith(
-                            color: colors.textSecondary,
-                          ),
+                          label,
+                          maxLines: labelMaxLines,
+                          overflow: labelMaxLines == null
+                              ? null
+                              : TextOverflow.ellipsis,
+                          opticalCenter: true,
+                          style: styles.label,
                         ),
-                    ],
+                        if (descriptionWidget != null)
+                          descriptionWidget!
+                        else if (description != null)
+                          AppText(
+                            description!,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: styles.caption.copyWith(
+                              color: colors.textSecondary,
+                            ),
+                          ),
+                      ],
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
           if (trailing != null)
@@ -120,6 +146,7 @@ class AppRow extends StatelessWidget {
               padding: const EdgeInsets.only(left: RivuletSpacing.s12),
               child: AppText(
                 value!,
+                opticalCenter: true,
                 style: styles.label.copyWith(color: colors.textSecondary),
               ),
             ),
@@ -138,17 +165,28 @@ class AppRow extends StatelessWidget {
               child: Icon(
                 PhosphorIconsRegular.check,
                 size: sizes.iconGlyph,
-                color: colors.accent,
+                color: colors.accentHighlight,
               ),
             ),
           if (toggle != null) AppSwitch(value: toggle!),
         ],
       ),
     );
+    final Widget rowBody = selected && highlightSelected
+        ? DecoratedBox(
+            key: const ValueKey<String>('app-row-selected-highlight'),
+            decoration: BoxDecoration(
+              color: colors.accent.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(RivuletRadius.medium),
+              border: Border.all(color: colors.accent.withValues(alpha: 0.4)),
+            ),
+            child: content,
+          )
+        : content;
     if (onActivate == null) {
       return ConstrainedBox(
         constraints: BoxConstraints(minHeight: sizes.settingsRowMinHeight),
-        child: content,
+        child: rowBody,
       );
     }
     return MergeSemantics(
@@ -161,7 +199,7 @@ class AppRow extends StatelessWidget {
           semanticLabel: label,
           minSize: sizes.settingsRowMinHeight,
           focusRadius: BorderRadius.circular(RivuletRadius.medium),
-          child: content,
+          child: rowBody,
         ),
       ),
     );
@@ -201,7 +239,15 @@ class AppRowGroup extends StatelessWidget {
       ],
     );
     return overMedia
-        ? TintedSurface.overMedia(radius: RivuletRadius.large, child: column)
-        : TintedSurface(radius: RivuletRadius.large, child: column);
+        ? TintedSurface.overMedia(
+            radius: RivuletRadius.large,
+            topHighlight: true,
+            child: column,
+          )
+        : TintedSurface(
+            radius: RivuletRadius.large,
+            topHighlight: true,
+            child: column,
+          );
   }
 }

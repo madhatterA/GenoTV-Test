@@ -1,6 +1,10 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:content_sources/content_sources.dart';
 import 'package:contracts/contracts.dart';
 import 'package:contracts/fakes.dart';
+import 'package:core/core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ui/ui.dart';
@@ -92,4 +96,56 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets(
+    'S35: warm startup with preloaded JsonDiskCache paints Home rows on frame 1 with 0 skeleton frame',
+    (tester) async {
+      final dir = Directory.systemTemp.createTempSync('home_preload_');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final disk = JsonDiskCache(dir, MemoryLogger(), maxBytes: 1 << 20);
+      await tester.runAsync(() async {
+        await disk.write('/trending/movie/week?language=en-US&page=1', {
+          'page': 1,
+          'total_pages': 1,
+          'results': [
+            {
+              'id': 27205,
+              'title': 'Preloaded Inception',
+              'release_date': '2010-07-16',
+              'poster_path': '/p.jpg',
+              'backdrop_path': '/b.jpg',
+            },
+          ],
+        });
+      });
+
+      final http = ProviderHttp();
+      addTearDown(http.close);
+      final networkGate = Completer<Object?>();
+      final client = TmdbClient(
+        http: http,
+        disk: disk,
+        fetchJson: (_) => networkGate.future,
+      );
+      await tester.runAsync(() => client.preloadFromDisk());
+      final catalogue = TmdbCatalogue(client: client);
+      addTearDown(catalogue.dispose);
+
+      await tester.pumpWidget(
+        _home(
+          catalogue,
+          FakeFavouritesRepository(),
+          FakeProgressRepository(),
+        ),
+      );
+      // Frame 1 (immediately after pumpWidget, 0 ms elapsed): HomeScreen is painted
+      // with real preloaded rows and ZERO LoadingView/Skeletonizer!
+      expect(find.byType(LoadingView), findsNothing);
+      expect(find.byType(HomeScreen), findsOneWidget);
+      final model = tester.widget<HomeScreen>(find.byType(HomeScreen)).viewModel;
+      expect(model.loadState, HomeLoadState.content);
+      expect(model.rows.map((r) => r.title), contains('Trending Movies'));
+      expect(model.rows.first.items.first.title, 'Preloaded Inception');
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 }

@@ -152,6 +152,60 @@ final class PlaybackGrant {
 typedef _Key = (PlaybackWriter, Object);
 typedef _Charge = ({int ram, int disk, Object volume});
 
+/// Immutable diagnostic entry for one active reservation in [PlaybackLedger].
+final class PlaybackLeaseSnapshot {
+  const PlaybackLeaseSnapshot({
+    required this.writer,
+    required this.generation,
+    required this.ram,
+    required this.disk,
+  });
+
+  final PlaybackWriter writer;
+  final int generation;
+  final int ram;
+  final int disk;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'writer': writer.name,
+    'generation': generation,
+    'ram': ram,
+    'disk': disk,
+  };
+}
+
+/// Immutable accounting snapshot of [PlaybackLedger] for structured logging.
+final class PlaybackLedgerSnapshot {
+  const PlaybackLedgerSnapshot({
+    required this.promisedRam,
+    required this.promisedDisk,
+    required this.pressureLevel,
+    required this.activePressureCap,
+    required this.capacityStep,
+    required this.activeLeases,
+    this.requestedBytes,
+  });
+
+  final int promisedRam;
+  final int promisedDisk;
+  final MemoryPressureLevel pressureLevel;
+  final bool activePressureCap;
+  final int capacityStep;
+  final List<PlaybackLeaseSnapshot> activeLeases;
+  final int? requestedBytes;
+
+  Map<String, Object?> toLogData() => <String, Object?>{
+    'promisedRam': promisedRam,
+    'promisedDisk': promisedDisk,
+    'pressureLevel': pressureLevel.name,
+    'pressureCap': activePressureCap,
+    'capacityStep': capacityStep,
+    'activeLeasesCount': activeLeases.length,
+    'activeLeases': [for (final lease in activeLeases) lease.toJson()],
+    if (requestedBytes != null) 'requestedBytes': requestedBytes,
+  };
+}
+
 /// Synchronous bookkeeping on the app isolate. Each owner reserves before
 /// allocation. An existing grant can shrink only after its owner has trimmed.
 /// A migration or queued copy gets a distinct lease while both buffers live.
@@ -164,6 +218,7 @@ final class PlaybackLedger {
   late final Duration Function() _elapsed;
   final _readers = <_Key, int>{};
   final _charges = <_Key, _Charge>{};
+  final _generations = <_Key, int>{};
   int _next = 0;
 
   Duration get now => _elapsed();
@@ -297,21 +352,69 @@ final class PlaybackLedger {
   }
   int get promisedRam => _charges.values.fold(0, (n, c) => n + c.ram);
   int get promisedDisk => _charges.values.fold(0, (n, c) => n + c.disk);
+  int get activeLeaseCount => _charges.length;
+
+  /// Returns an immutable diagnostic snapshot of current reservations and
+  /// memory-pressure state.
+  PlaybackLedgerSnapshot snapshot({int? requestedBytes}) =>
+      PlaybackLedgerSnapshot(
+        promisedRam: promisedRam,
+        promisedDisk: promisedDisk,
+        pressureLevel: _pressureLevel,
+        activePressureCap: activePressureCap,
+        capacityStep: _capacityStep,
+        activeLeases: List<PlaybackLeaseSnapshot>.unmodifiable([
+          for (final entry in _charges.entries)
+            PlaybackLeaseSnapshot(
+              writer: entry.key.$1,
+              generation: _generations[entry.key] ?? 0,
+              ram: entry.value.ram,
+              disk: entry.value.disk,
+            ),
+        ]),
+        requestedBytes: requestedBytes,
+      );
+
+  /// Reclaims orphaned/stale reservations and clears suspend-era pressure-cap
+  /// step reductions when resuming from background with zero active playback
+  /// sessions. Returns the number of stale lease charges reclaimed.
+  int reclaimIdleOnResume({required bool hasActiveSessions}) {
+    if (hasActiveSessions) return 0;
+    final reclaimed = _charges.length;
+    _charges.clear();
+    _pressureLevel = MemoryPressureLevel.normal;
+    _pressureUntil = Duration.zero;
+    _capacityStep = maxCapacityStep;
+    _stableHeadroomSince = null;
+    return reclaimed;
+  }
 
   PlaybackLease open(PlaybackWriter writer, {Object? shared}) {
     final key = (writer, shared ?? Object());
     _readers[key] = (_readers[key] ?? 0) + 1;
-    return PlaybackLease._(this, key, ++_next);
+    final generation = ++_next;
+    _generations[key] = generation;
+    return PlaybackLease._(this, key, generation);
+  }
+
+  void _clearCharge(_Key key) {
+    _charges.remove(key);
   }
 
   void _release(_Key key) {
-    final readers = _readers[key]!;
+    final readers = _readers[key];
+    if (readers == null) {
+      _charges.remove(key);
+      _generations.remove(key);
+      return;
+    }
     if (readers > 1) {
       _readers[key] = readers - 1;
       return;
     }
     _readers.remove(key);
     _charges.remove(key);
+    _generations.remove(key);
   }
 
   PlaybackGrant _reserve(
@@ -404,6 +507,13 @@ final class PlaybackLease {
       throw ArgumentError('Playback byte requests must be nonnegative');
     }
     return _ledger._reserve(this, sample, ram, disk, minimumRam);
+  }
+
+  /// Releases any previously committed charge for this lease while keeping the
+  /// lease open (used to roll back stale charges after a failed reservation).
+  void releaseCharge() {
+    if (_closed) return;
+    _ledger._clearCharge(_key);
   }
 
   void close() {

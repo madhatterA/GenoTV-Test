@@ -46,6 +46,7 @@ class AppVersionMark extends StatelessWidget {
           child: AppText(
             formatAppVersion(version),
             key: const ValueKey<String>('app-version-mark'),
+            opticalCenter: true,
             style: tokens.typeStyles.caption.copyWith(
               color: tokens.colors.textSecondary,
             ),

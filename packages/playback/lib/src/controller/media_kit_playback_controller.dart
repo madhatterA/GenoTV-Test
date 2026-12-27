@@ -206,6 +206,10 @@ final class MediaKitPlaybackController
   bool _opened = false;
   bool _awaitingFreshPosition = false;
   bool _seeking = false;
+  bool _engineSeeking = false;
+  bool _seekingPropertySupported = false;
+  bool _awaitingEngineSeek = false;
+  Timer? _seekRestartGuard;
   int _sessionGeneration = 0;
   int _seekGeneration = 0;
   bool _userStopped = false;
@@ -225,6 +229,7 @@ final class MediaKitPlaybackController
   bool _endedEmitted = false;
   bool _engineBuffering = false;
   Duration _engineBuffer = Duration.zero;
+  Duration? _demuxerCacheDuration;
   double? _containerFps;
   String? _containerFormat;
   DateTime? _lastPositionEmission;
@@ -268,12 +273,34 @@ final class MediaKitPlaybackController
   @override
   PlaybackState get currentState => _current;
 
+  @visibleForTesting
+  final EngineOptionBatcher optionBatcher = EngineOptionBatcher();
+
+  /// Prepares the engine's native/texture output surface ahead of [open] so
+  /// callers can overlap surface warm-up with transport startup. Idempotent.
+  Future<void> warmUp() async {
+    if (_disposed) return;
+    if (!_externalPlayer) {
+      EngineBootstrap.ensureInitialised(logger: _logger);
+    }
+    if (!_opened) {
+      await _player.stop();
+    }
+    if (_disposed) return;
+    await surfaceOutput.prepare();
+  }
+
   @override
   void resetForReuse() {
     // The engine still holds the previous file until the next open() reads its own time-pos.
     _sessionGeneration++;
     _seekGeneration++;
     _seeking = false;
+    _engineSeeking = false;
+    _awaitingEngineSeek = false;
+    _cancelSeekRestartGuard();
+    _engineBuffer = Duration.zero;
+    _demuxerCacheDuration = null;
     _seekCoalescer.reset();
     _playReadErrors.cancel();
     _transientRecovery.reset();
@@ -281,6 +308,7 @@ final class MediaKitPlaybackController
     _userStopped = false;
     _termination = PlaybackTermination.none;
     _cacheProfile = null;
+    optionBatcher.clearTransient();
     _awaitingFreshPosition = true;
     _pendingPosition = null;
     _positionTimer?.cancel();
@@ -299,6 +327,11 @@ final class MediaKitPlaybackController
     _sessionGeneration++;
     _seekGeneration++;
     _seeking = false;
+    _engineSeeking = false;
+    _awaitingEngineSeek = false;
+    _cancelSeekRestartGuard();
+    _engineBuffer = Duration.zero;
+    _demuxerCacheDuration = null;
     _seekCoalescer.reset();
     _positionTimer?.cancel();
     _positionTimer = null;
@@ -379,40 +412,42 @@ final class MediaKitPlaybackController
   int? _detectedTotalRamBytes;
   bool _totalRamDetected = false;
 
-  Future<void> _configureCache(Uri uri, Map<String, String> options) async {
+  EngineCacheProfile _prepareCacheProfile(
+    Uri uri,
+    Map<String, String> options,
+  ) {
     _checkUsable();
     final transport = EngineCacheProfile.viaTransport(uri);
     final owner = _cacheOwner ??= cacheOwner?.call();
-    final bytes = owner?.reserve(transport: transport, requested: directCacheBytes) ??
+    final bytes =
+        owner?.reserve(transport: transport, requested: directCacheBytes) ??
         (transport ? directCacheBytes ~/ 4 : directCacheBytes);
     if (!_totalRamDetected) {
       _totalRamDetected = true;
       _detectedTotalRamBytes = EngineCacheProfile.detectTotalRamBytes();
     }
-    final profile = EngineCacheProfile(
+    return EngineCacheProfile(
       uri,
       bytes,
       options,
       totalRamBytes: _detectedTotalRamBytes,
     );
-    await _writeCache(profile);
-    _logger.info('engine cache grant=$bytes transport=$transport disk=no');
   }
 
   Future<void> _writeCache(EngineCacheProfile profile) async {
     final backend = _player.platform as mk.NativePlayer;
-    for (final entry in profile.properties.entries) {
-      await _setMpvProperty(backend, entry.key, entry.value);
-    }
+    await _applyBatchedProperties(backend, profile.properties);
     await _verifyCache(profile);
     _cacheProfile = profile;
   }
 
   Future<void> _verifyCache(EngineCacheProfile profile) async {
     final backend = _player.platform as mk.NativePlayer;
-    final values = <String, String>{
-      for (final key in profile.properties.keys) key: await backend.getProperty(key),
-    };
+    final entries = await Future.wait([
+      for (final key in profile.properties.keys)
+        backend.getProperty(key).then((value) => MapEntry(key, value)),
+    ]);
+    final values = Map<String, String>.fromEntries(entries);
     final mismatch = profile.mismatch(values);
     if (mismatch != null) {
       throw StateError('Playback cache setting did not take effect: $mismatch');
@@ -475,6 +510,11 @@ final class MediaKitPlaybackController
     final openGen = ++_sessionGeneration;
     _seekGeneration++;
     _seeking = false;
+    _engineSeeking = false;
+    _awaitingEngineSeek = false;
+    _cancelSeekRestartGuard();
+    _engineBuffer = Duration.zero;
+    _demuxerCacheDuration = null;
     _seekCoalescer.reset();
     _userStopped = false;
     _termination = PlaybackTermination.none;
@@ -526,64 +566,64 @@ final class MediaKitPlaybackController
       );
       if (_disposed || openGen != _sessionGeneration) return;
       await _liveOptionTail;
-      await _applyEngineOptions(engineOptions);
       final backend = _player.platform as mk.NativePlayer;
-      // Software decoding that cannot keep up (a file the device has no hardware decoder for) must
-      // run at real time with fewer frames, like Kodi and VLC: a late frame is dropped at the decoder
-      // (framedrop acts only when behind) and the loop filter of non-reference frames is skipped.
-      // Not conditional: the decoder is created before the picture size is known, and hardware
-      // decoders never run lavc's loop filter. Options passed to open() win.
-      for (final MapEntry(:key, :value) in const {
-        'framedrop': 'decoder+vo',
-        'vd-lavc-skiploopfilter': 'nonref',
-      }.entries) {
-        if (!engineOptions.containsKey(key)) await _setMpvProperty(backend, key, value);
-      }
       final loopback = const {
         '127.0.0.1',
         '::1',
         'localhost',
       }.contains(mediaUri.host);
-      if (!engineOptions.containsKey('network-timeout')) {
-        // Our range server parks reads while a torrent/aria2 window fills (10 min);
-        // a remote origin that stops answering must fail fast and reconnect.
-        await _setMpvProperty(backend, 'network-timeout', loopback ? '600' : '30');
-      }
-      if (loopback) {
-        // Our own range server: a connection it ends on purpose (a far seek)
-        // must fail the read at once, not after ffmpeg's 1+3+7 s backoff.
-        await _setMpvProperty(backend, 'stream-lavf-o', 'reconnect_delay_max=0');
-        await _startCacheGate();
-      } else {
-        // Set on every remote open: a kept-alive engine must not keep the loopback value.
-        // multiple_requests: reuse a finished connection for the next range
-        // (an MKV open reads the start, the end, then the start again).
-        // Without it that is three new connections in a second, and some CDNs
-        // (CCloud's) silently drop the third: the open hangs 30 s.
-        await _setMpvProperty(
-          backend,
-          'stream-lavf-o',
-          'reconnect=1,reconnect_on_network_error=1,multiple_requests=1',
-        );
-        _stopCacheGate();
-      }
-      await _configureCache(mediaUri, engineOptions);
-      await _setMpvProperty(
-        _player.platform as mk.NativePlayer,
-        'tls-verify',
-        verifyCertificates ? 'yes' : 'no',
-      );
-      _openReadErrors.begin();
-      _playReadErrors.cancel();
-      // mpv's own `start` for this file (a seek after open could land while the previous file unloads).
-      // media_kit's on_unload hook resets it to none after this file.
-      await _setMpvProperty(
-        backend,
-        'start',
-        startAt != null && startAt > Duration.zero
+      // Combine caller engine options with open-time defaults and cache profile
+      // properties so unchanged values are skipped on reused engines and
+      // remaining changes execute in <= 2 concurrent barriers.
+      final openBatch = <String, String>{
+        for (final entry in engineOptions.entries)
+          if (!EngineCacheProfile.managed(entry.key)) entry.key: entry.value,
+        // Software decoding that cannot keep up (a file the device has no hardware decoder for) must
+        // run at real time with fewer frames, like Kodi and VLC: a late frame is dropped at the decoder
+        // (framedrop acts only when behind) and the loop filter of non-reference frames is skipped.
+        // Not conditional: the decoder is created before the picture size is known, and hardware
+        // decoders never run lavc's loop filter. Options passed to open() win.
+        if (!engineOptions.containsKey('framedrop')) 'framedrop': 'decoder+vo',
+        if (!engineOptions.containsKey('vd-lavc-skiploopfilter'))
+          'vd-lavc-skiploopfilter': 'nonref',
+        if (!engineOptions.containsKey('network-timeout'))
+          // Our range server parks reads while a torrent/aria2 window fills (10 min);
+          // a remote origin that stops answering must fail fast and reconnect.
+          'network-timeout': loopback ? '600' : '30',
+        // Set on every open: a kept-alive engine must not keep a loopback value for remote streams.
+        // multiple_requests: reuse a finished connection for the next range (MKV start/end/start).
+        'stream-lavf-o': loopback
+            ? 'reconnect_delay_max=0'
+            : 'reconnect=1,reconnect_on_network_error=1,multiple_requests=1',
+        'tls-verify': verifyCertificates ? 'yes' : 'no',
+        // mpv's own `start` for this file (a seek after open could land while the previous file unloads).
+        // media_kit's on_unload hook resets it to none after this file.
+        'start': startAt != null && startAt > Duration.zero
             ? (startAt.inMilliseconds / 1000).toStringAsFixed(3)
             : 'none',
+      };
+      if (openBatch.containsKey('sub-codepage')) {
+        _subtitleEncoding = openBatch['sub-codepage']!;
+      }
+      final cacheProfile = _prepareCacheProfile(mediaUri, engineOptions);
+      openBatch.addAll(cacheProfile.properties);
+      // `start` is reset to `none` by media_kit's on_unload hook between files,
+      // so never treat a previous non-none `start` as still active.
+      optionBatcher.forget('start');
+      await _applyBatchedProperties(backend, openBatch);
+      await _verifyCache(cacheProfile);
+      _cacheProfile = cacheProfile;
+      _logger.info(
+        'engine cache grant=${cacheProfile.bytes} '
+        'transport=${EngineCacheProfile.viaTransport(mediaUri)} disk=no',
       );
+      if (loopback) {
+        await _startCacheGate();
+      } else {
+        _stopCacheGate();
+      }
+      _openReadErrors.begin();
+      _playReadErrors.cancel();
       markNative('mpv open');
       await _player.open(
         mk.Media(
@@ -689,6 +729,17 @@ final class MediaKitPlaybackController
     return _demuxerMaxForwardBytes;
   }
 
+  void _cancelSeekRestartGuard() {
+    _seekRestartGuard?.cancel();
+    _seekRestartGuard = null;
+  }
+
+  Duration _currentAhead() => buffering.effectiveAhead(
+    position: _current.position,
+    engineBuffer: _engineBuffer,
+    demuxerCacheDuration: _demuxerCacheDuration,
+  );
+
   /// A file that ends before its stated duration (cut off, partly
   /// downloaded) would hold the gate forever waiting for data that never
   /// comes; mpv's demuxer knows it reached the end. media_kit already
@@ -699,7 +750,21 @@ final class MediaKitPlaybackController
       markNative('mpv getProperty');
       final state = await native.getProperty('demuxer-cache-state');
       _demuxerEof = buffering.demuxerReachedEof(state);
-      final ahead = _engineBuffer - _current.position;
+      final stateDuration = buffering.demuxerCacheDurationFromState(state);
+      if (stateDuration != null && !_seeking && !_awaitingEngineSeek) {
+        _demuxerCacheDuration = stateDuration;
+      }
+      if (!_seekingPropertySupported) {
+        try {
+          final rawSeeking = await native.getProperty('seeking');
+          if (rawSeeking.isNotEmpty) {
+            _engineSeeking = buffering.mpvFlagTrue(rawSeeking);
+          }
+        } on Object {
+          // Fake or older backends may not expose seeking via getProperty.
+        }
+      }
+      final ahead = _currentAhead();
       _demuxerCacheFull = buffering.demuxerCacheFull(
         state,
         _effectiveDemuxerMaxForwardBytes,
@@ -729,18 +794,22 @@ final class MediaKitPlaybackController
         _current.failure != null) {
       return;
     }
-    final ahead = _engineBuffer - _current.position;
+    final mpvSeeking = _engineSeeking || _awaitingEngineSeek;
+    final ahead = _currentAhead();
     final duration = _current.duration;
     final atEnd =
         _current.isCompleted ||
         _demuxerEof ||
         (duration > Duration.zero &&
-            _engineBuffer >= duration - const Duration(seconds: 1));
+            (_engineBuffer >= duration - const Duration(seconds: 1) ||
+                _current.position + ahead >=
+                    duration - const Duration(seconds: 1)));
     switch (gate.update(
       ahead: ahead,
       atEnd: atEnd,
       wantsPlay: _current.isPlaying,
       cacheFull: _demuxerCacheFull,
+      seeking: mpvSeeking,
     )) {
       case buffering.CacheGateAction.pause:
         unawaited(_player.pause());
@@ -756,6 +825,8 @@ final class MediaKitPlaybackController
       case buffering.CacheGateAction.none:
         if (gate.holding) {
           _emit(_current.copyWith(bufferingProgress: gate.progress(ahead)));
+        } else if (!mpvSeeking && _current.isBuffering && !_engineBuffering) {
+          _emit(_current.copyWith(isBuffering: false, bufferingProgress: 1));
         }
     }
   }
@@ -817,6 +888,16 @@ final class MediaKitPlaybackController
     final seekGen = _seekGeneration;
     // A coalesced tick belongs to the old position even if its timer fires after the seek.
     _seeking = true;
+    final wasGateHolding = _gate?.holding ?? false;
+    _gate?.release();
+    // Reset buffer baseline to the seek target so stale pre-seek buffer never
+    // computes a fake positive ahead (e.g. stalePreSeekBuffer - target).
+    _engineBuffer = target;
+    _demuxerCacheDuration = null;
+    _demuxerEof = false;
+    _demuxerCacheFull = false;
+    _cancelSeekRestartGuard();
+    _awaitingEngineSeek = _seekingPropertySupported;
     _positionTimer?.cancel();
     _positionTimer = null;
     _pendingPosition = null;
@@ -831,14 +912,33 @@ final class MediaKitPlaybackController
         return;
       }
       final actual = _player.state.position;
+      _engineBuffer = target;
+      if (_awaitingEngineSeek && !_engineSeeking) {
+        _seekRestartGuard = Timer(const Duration(milliseconds: 300), () {
+          _seekRestartGuard = null;
+          if (_disposed ||
+              sessionGen != _sessionGeneration ||
+              seekGen != _seekGeneration) {
+            return;
+          }
+          if (_awaitingEngineSeek) {
+            _awaitingEngineSeek = false;
+            _evaluateGate();
+          }
+        });
+      }
       _lastPositionEmission = DateTime.now();
       _emit(
         buffering.applyBuffered(
           mapper.applyPosition(_current, actual),
           _engineBuffer,
+          demuxerCacheDuration: _demuxerCacheDuration,
         ),
       );
       _emitEvent(SeekCompleted(actual));
+      if (wasGateHolding && _current.isPlaying) {
+        unawaited(_player.play());
+      }
     } catch (error, stack) {
       if (!_disposed && sessionGen == _sessionGeneration) {
         _emitFailure(PlaybackFailure.engineCrashed(cause: error, stack: stack));
@@ -1016,7 +1116,7 @@ final class MediaKitPlaybackController
     final result = <String, String>{};
     for (final name in names) {
       try {
-        markNative('mpv getProperty');
+        markNative('mpv getProperty $name');
         final value = await native.getProperty(name);
         if (value.isNotEmpty) result[name] = value;
       } on Object {
@@ -1037,10 +1137,38 @@ final class MediaKitPlaybackController
       if (_disposed || progress == null) return;
       _emit(_current.copyWith(bufferingProgress: progress));
     });
+    await backend.observeProperty('seeking', (value) async {
+      if (_disposed) return;
+      _seekingPropertySupported = true;
+      final nowSeeking = buffering.mpvFlagTrue(value);
+      final wasSeeking = _engineSeeking || _awaitingEngineSeek;
+      _engineSeeking = nowSeeking;
+      _awaitingEngineSeek = false;
+      _cancelSeekRestartGuard();
+      if (!nowSeeking && wasSeeking) {
+        _evaluateGate();
+      }
+    });
     for (final name in diagnosticProperties) {
       await backend.observeProperty(name, (value) async {
         if (_disposed) return;
         _diagnostics[name] = value;
+        if (name == 'demuxer-cache-duration' &&
+            !_seeking &&
+            !_awaitingEngineSeek) {
+          final parsed = buffering.demuxerCacheDurationFromMpv(value);
+          _demuxerCacheDuration = parsed;
+          if (_opened && parsed != null) {
+            _emit(
+              buffering.applyBuffered(
+                _current,
+                _engineBuffer,
+                demuxerCacheDuration: _demuxerCacheDuration,
+              ),
+            );
+            _evaluateGate();
+          }
+        }
         if (_diagnosticsScheduled) return;
         _diagnosticsScheduled = true;
         scheduleMicrotask(() {
@@ -1053,28 +1181,45 @@ final class MediaKitPlaybackController
     }
   }
 
+  Future<void> _applyBatchedProperties(
+    mk.NativePlayer backend,
+    Map<String, String> options,
+  ) async {
+    final batches = optionBatcher.planBatches(options);
+    for (final batch in batches) {
+      await Future.wait([
+        for (final entry in batch.entries)
+          _setMpvProperty(backend, entry.key, entry.value),
+      ]);
+    }
+  }
+
   Future<void> _applyEngineOptions(Map<String, String> options) async {
     _checkUsable();
     final backend = _player.platform as mk.NativePlayer;
+    final filtered = <String, String>{};
+    var hasSubCodepage = false;
     for (final MapEntry(:key, :value) in options.entries) {
       if (EngineCacheProfile.managed(key)) continue;
-      if (key == 'sub-codepage') _subtitleEncoding = value;
-      await _setMpvProperty(backend, key, value);
-      if (key == 'sub-codepage' &&
-          _opened &&
-          _externalSubtitleUris.isNotEmpty) {
-        final tracks = await trackMetadata();
-        for (final track in tracks.values) {
-          if (track['type'] != 'sub' || track['external'] != true) continue;
-          final path = track['external-filename'] as String?;
-          if (path == null) {
-            throw StateError('External subtitle path is missing');
-          }
-          final uri = Uri.parse(path);
-          await _resolveSubtitleEncoding(uri.hasScheme ? uri : Uri.file(path));
-          markNative('mpv command');
-          await backend.command(['sub-reload', track['id'].toString()]);
+      if (key == 'sub-codepage') {
+        _subtitleEncoding = value;
+        hasSubCodepage = true;
+      }
+      filtered[key] = value;
+    }
+    await _applyBatchedProperties(backend, filtered);
+    if (hasSubCodepage && _opened && _externalSubtitleUris.isNotEmpty) {
+      final tracks = await trackMetadata();
+      for (final track in tracks.values) {
+        if (track['type'] != 'sub' || track['external'] != true) continue;
+        final path = track['external-filename'] as String?;
+        if (path == null) {
+          throw StateError('External subtitle path is missing');
         }
+        final uri = Uri.parse(path);
+        await _resolveSubtitleEncoding(uri.hasScheme ? uri : Uri.file(path));
+        markNative('mpv command');
+        await backend.command(['sub-reload', track['id'].toString()]);
       }
     }
   }
@@ -1150,6 +1295,7 @@ final class MediaKitPlaybackController
   }) async {
     if (setPropertyOverride case final override?) {
       await override(name, value, skipRejected: skipRejected);
+      optionBatcher.record(name, value);
       return;
     }
     await backend.waitForPlayerInitialization;
@@ -1176,6 +1322,7 @@ final class MediaKitPlaybackController
       if (skipRejected) return;
       throw error;
     }
+    optionBatcher.record(name, value);
   }
 
   @override
@@ -1492,6 +1639,9 @@ final class MediaKitPlaybackController
     _sessionGeneration++;
     _seekGeneration++;
     _seeking = false;
+    _engineSeeking = false;
+    _awaitingEngineSeek = false;
+    _cancelSeekRestartGuard();
     _seekCoalescer.reset();
     _positionTimer?.cancel();
     _positionTimer = null;
@@ -1532,6 +1682,10 @@ final class MediaKitPlaybackController
       _pendingPosition = null;
       return;
     }
+    if (_awaitingEngineSeek && !_engineSeeking && position != _current.position) {
+      _awaitingEngineSeek = false;
+      _cancelSeekRestartGuard();
+    }
     _transientRecovery.observeDecodedProgress(
       position: position,
       playing: _current.isPlaying,
@@ -1552,6 +1706,7 @@ final class MediaKitPlaybackController
             buffering.applyBuffered(
               mapper.applyPosition(_current, pending),
               _engineBuffer,
+              demuxerCacheDuration: _demuxerCacheDuration,
             ),
           );
         }
@@ -1563,6 +1718,7 @@ final class MediaKitPlaybackController
       buffering.applyBuffered(
         mapper.applyPosition(_current, position),
         _engineBuffer,
+        demuxerCacheDuration: _demuxerCacheDuration,
       ),
     );
   }
@@ -1573,6 +1729,7 @@ final class MediaKitPlaybackController
       buffering.applyBuffered(
         mapper.applyDuration(_current, duration),
         _engineBuffer,
+        demuxerCacheDuration: _demuxerCacheDuration,
       ),
     );
   }
@@ -1596,9 +1753,15 @@ final class MediaKitPlaybackController
   }
 
   void _onBuffer(Duration value) {
-    if (!_opened) return; // the previous file's; _refreshFromPlayer reads the new one
+    if (!_opened || _seeking || _awaitingEngineSeek) return;
     _engineBuffer = value;
-    _emit(buffering.applyBuffered(_current, value));
+    _emit(
+      buffering.applyBuffered(
+        _current,
+        value,
+        demuxerCacheDuration: _demuxerCacheDuration,
+      ),
+    );
     _evaluateGate();
   }
 
@@ -1668,6 +1831,9 @@ final class MediaKitPlaybackController
       return;
     }
     _emit(_current.copyWith(tracks: mapped));
+    if (_opened && _current.chapters.isEmpty) {
+      unawaited(_refreshChapters());
+    }
     _publishMediaInfo();
   }
 
@@ -1686,7 +1852,7 @@ final class MediaKitPlaybackController
     final native = _player.platform as mk.NativePlayer;
     Future<String?> read(String name) async {
       try {
-        markNative('mpv getProperty');
+        markNative('mpv getProperty $name');
         final value = await native.getProperty(name);
         return value.isEmpty ? null : value;
       } on Object {
@@ -1863,6 +2029,11 @@ final class MediaKitPlaybackController
   }
 
   static final _trackAlreadySelected = RegExp(r'^Track \d+ is already selected\.$');
+  static final _noAudioDevice = RegExp(
+    r'^(?:There are no playback devices available|'
+    r"Failed to initialize audio driver '[^']+'|"
+    r'Could not open/initialize audio device -> no sound\.)$',
+  );
 
   Future<void> _handlePlayReadError(String held, int sessionGen) async {
     if (_disposed ||
@@ -1934,6 +2105,11 @@ final class MediaKitPlaybackController
     // mpv tags this informational line as an error; playback is fine.
     if (_trackAlreadySelected.hasMatch(message.trim())) {
       _logger.debug('ignored mpv message: $message');
+      return;
+    }
+    // Missing/unusable audio output drops sound but mpv keeps playing video.
+    if (_noAudioDevice.hasMatch(message.trim())) {
+      _logger.warn('audio output unavailable (playing without sound): $message');
       return;
     }
     // media_kit forwards log errors without their prefix. Keep the ordered
@@ -2027,26 +2203,30 @@ final class MediaKitPlaybackController
     );
   }
 
+  Future<void> _refreshChapters() async {
+    if (!_opened || _disposed) return;
+    final dynamic native = _player.platform;
+    try {
+      markNative('mpv getProperty');
+      final rawChapters = await native.getProperty('chapter-list');
+      if (rawChapters is String) {
+        final chapters = chaptersFromChapterListJson(rawChapters);
+        if (!_disposed && _opened && chapters.isNotEmpty) {
+          _emit(_current.copyWith(chapters: chapters));
+        }
+      }
+    } catch (error, stack) {
+      _logger.warn('media chapters unavailable', error: error, stack: stack);
+    }
+  }
+
   Future<void> _loadNativeMetadata() async {
     final dynamic native = _player.platform;
     try {
       markNative('mpv getProperty');
       final rawChapters = await native.getProperty('chapter-list');
-      final decoded = jsonDecode(rawChapters);
-      if (decoded is List) {
-        final chapters = <({Duration start, String? title})>[];
-        for (final item in decoded) {
-          if (item is! Map) continue;
-          final time = (item['time'] as num?)?.toDouble();
-          if (time == null || !time.isFinite || time < 0) continue;
-          chapters.add((
-            start: Duration(
-              microseconds: (time * Duration.microsecondsPerSecond).round(),
-            ),
-            title: item['title']?.toString(),
-          ));
-        }
-        _emit(_current.copyWith(chapters: mapChapters(chapters)));
+      if (rawChapters is String) {
+        _emit(_current.copyWith(chapters: chaptersFromChapterListJson(rawChapters)));
       }
     } catch (error, stack) {
       _logger.warn('media chapters unavailable', error: error, stack: stack);
@@ -2166,4 +2346,99 @@ Duration clampSeekTarget(Duration position, {required Duration duration}) {
   if (position < Duration.zero) return Duration.zero;
   if (duration > Duration.zero && position > duration) return duration;
   return position;
+}
+
+/// Tracks the last successfully applied mpv property values on an engine so
+/// kept-alive reopens skip unchanged options and group independent property
+/// updates into at most two sequential barriers (dependent options first, then
+/// all remaining independent options concurrently).
+final class EngineOptionBatcher {
+  /// Session-scoped transient properties cleared on `resetForReuse()`, while
+  /// stable engine configuration (`vo`, `hwdec`, cache defaults, audio pipeline,
+  /// rendering options) is preserved across kept-alive reopens.
+  static const Set<String> transientProperties = <String>{
+    'start',
+    'sub-delay',
+    'audio-delay',
+    'sub-scale',
+    'sub-pos',
+    'panscan',
+    'video-aspect-override',
+    'stream-lavf-o',
+    'network-timeout',
+    'cache-pause',
+  };
+
+  static const Set<String> _preBarrierProperties = <String>{
+    'vo',
+    'gpu-api',
+    'gpu-context',
+    'vd-lavc-software-fallback',
+  };
+
+  final Map<String, String> _applied = <String, String>{};
+
+  Map<String, String> get appliedSnapshot => Map.unmodifiable(_applied);
+
+  void record(String key, String value) {
+    _applied[key] = value;
+  }
+
+  void forget(String key) {
+    _applied.remove(key);
+  }
+
+  void clearTransient() {
+    for (final key in transientProperties) {
+      _applied.remove(key);
+    }
+  }
+
+  void clearAll() {
+    _applied.clear();
+  }
+
+  /// Returns only entries whose value differs from the last applied snapshot.
+  Map<String, String> diff(Map<String, String> incoming) => <String, String>{
+    for (final entry in incoming.entries)
+      if (_applied[entry.key] != entry.value) entry.key: entry.value,
+  };
+
+  /// Splits changed options into at most two sequential barriers:
+  /// - Barrier 1: prerequisite options (`vo`, `gpu-api`, `gpu-context`,
+  ///   `vd-lavc-software-fallback`, plus whichever of `vf`/`hwdec` must precede
+  ///   the other when both change together).
+  /// - Barrier 2: all remaining independent changed options (applied concurrently).
+  /// When only one barrier is needed, returns a single-element list.
+  List<Map<String, String>> planBatches(Map<String, String> incoming) {
+    final changed = diff(incoming);
+    if (changed.isEmpty) return const <Map<String, String>>[];
+
+    final keys = changed.keys.toList(growable: false);
+    final vfIndex = keys.indexOf('vf');
+    final hwdecIndex = keys.indexOf('hwdec');
+    final hasVo = changed.containsKey('vo');
+
+    final barrier1 = <String, String>{};
+    final barrier2 = <String, String>{};
+
+    for (final entry in changed.entries) {
+      final key = entry.key;
+      if (_preBarrierProperties.contains(key)) {
+        barrier1[key] = entry.value;
+      } else if (key == 'vf' && vfIndex >= 0 && hwdecIndex >= 0 && vfIndex < hwdecIndex) {
+        // Removing a CPU filter before restoring opaque hwdec surface output.
+        barrier1[key] = entry.value;
+      } else if (key == 'hwdec' && !hasVo && vfIndex >= 0 && hwdecIndex >= 0 && hwdecIndex < vfIndex) {
+        // Switching hwdec to -copy before attaching a CPU filter.
+        barrier1[key] = entry.value;
+      } else {
+        barrier2[key] = entry.value;
+      }
+    }
+
+    if (barrier1.isEmpty) return <Map<String, String>>[barrier2];
+    if (barrier2.isEmpty) return <Map<String, String>>[barrier1];
+    return <Map<String, String>>[barrier1, barrier2];
+  }
 }

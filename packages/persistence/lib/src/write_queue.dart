@@ -31,6 +31,7 @@ class WriteQueue<K, V> {
   final Map<K, V> _pending = {};
   final Map<K, Timer> _timers = {};
   final Set<Future<void>> _inFlight = {};
+  final Map<K, Future<void>> _inFlightByKey = {};
   final StreamController<K> _changes = StreamController<K>.broadcast();
 
   /// The latest queued (not yet flushed) value for [key], or null if
@@ -69,9 +70,26 @@ class WriteQueue<K, V> {
     final value = _pending.remove(key) as V;
     _timers.remove(key)?.cancel();
     late final Future<void> work;
-    work = _write(key, value).whenComplete(() => _inFlight.remove(work));
+    work = _write(key, value).whenComplete(() {
+      _inFlight.remove(work);
+      if (_inFlightByKey[key] == work) _inFlightByKey.remove(key);
+    });
     _inFlight.add(work);
+    _inFlightByKey[key] = work;
     return work;
+  }
+
+  /// Cancels any pending (unflushed) write for [key] and awaits any write
+  /// currently in flight for [key] so a subsequent delete cannot be undone by
+  /// an earlier queued write.
+  Future<void> cancel(K key) {
+    _timers.remove(key)?.cancel();
+    final removed = _pending.containsKey(key);
+    _pending.remove(key);
+    if (removed && !_changes.isClosed) {
+      _changes.add(key);
+    }
+    return _inFlightByKey[key] ?? Future<void>.value();
   }
 
   Future<void> _write(K key, V value) async {

@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:content_sources/content_sources.dart';
 import 'package:contracts/contracts.dart';
 import 'package:core/core.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -182,6 +183,213 @@ void main() {
       expect(refreshed, hasLength(1));
     },
   );
+
+  group('S20 negative cache and S15 telemetry', () {
+    test(
+      'verified provider.not_found caches for 5 min, expires after 5 min, and clears on Refresh',
+      () async {
+        final dir = Directory.systemTemp.createTempSync('source_cache_nf_');
+        addTearDown(() => dir.deleteSync(recursive: true));
+        var clock = DateTime(2026, 12, 18, 12, 0, 0);
+        final log = MemoryLogger();
+        final cache = SourceCache(dir, log, now: () => clock);
+        final inner = _ErrorProvider('moviejavan', () {
+          throw const ContentSourceFailure.notFound('No title found');
+        });
+        final provider = CachedSourceProvider(inner, cache);
+
+        // First call hits live provider and writes 5-minute negative cache.
+        await expectLater(
+          provider.resolve(movie),
+          throwsA(
+            isA<ProviderFailure>().having(
+              (f) => f.code,
+              'code',
+              'provider.not_found',
+            ),
+          ),
+        );
+        expect(inner.calls, 1);
+
+        // Second call within 5 min hits negative cache with 0 provider calls.
+        clock = clock.add(const Duration(minutes: 4, seconds: 59));
+        await expectLater(
+          provider.resolve(movie),
+          throwsA(
+            isA<ProviderFailure>().having(
+              (f) => f.code,
+              'code',
+              'provider.not_found',
+            ),
+          ),
+        );
+        expect(inner.calls, 1);
+        expect(
+          log.records.any(
+            (r) =>
+                r.scope.contains('sources') &&
+                r.message.startsWith('negative_cache_hit'),
+          ),
+          isTrue,
+        );
+
+        // Manual Refresh (forget) purges negative cache immediately.
+        await cache.forget('moviejavan', movie);
+        await expectLater(
+          provider.resolve(movie),
+          throwsA(isA<ProviderFailure>()),
+        );
+        expect(inner.calls, 2);
+
+        // Expiry after 5 minutes triggers a fresh live lookup.
+        clock = clock.add(const Duration(minutes: 5, seconds: 1));
+        await expectLater(
+          provider.resolve(movie),
+          throwsA(isA<ProviderFailure>()),
+        );
+        expect(inner.calls, 3);
+      },
+    );
+
+    test(
+      'HTTP 429, provider.network, subscription_required, and auth errors NEVER enter negative cache',
+      () async {
+        final dir = Directory.systemTemp.createTempSync('source_cache_no_nf_');
+        addTearDown(() => dir.deleteSync(recursive: true));
+        final cache = SourceCache(dir, MemoryLogger());
+
+        for (final failure in const [
+          ContentSourceFailure.quotaReached(429),
+          ContentSourceFailure.network(),
+          ContentSourceFailure.subscriptionRequired(),
+          ContentSourceFailure.authRequired(),
+          ContentSourceFailure.unavailable(503),
+        ]) {
+          final inner = _ErrorProvider('prov-${failure.code}', () {
+            throw failure;
+          });
+          final provider = CachedSourceProvider(inner, cache);
+          await expectLater(
+            provider.resolve(movie),
+            throwsA(isA<ProviderFailure>()),
+          );
+          await expectLater(
+            provider.resolve(movie),
+            throwsA(isA<ProviderFailure>()),
+          );
+          expect(
+            inner.calls,
+            2,
+            reason: '${failure.code} must never be negative-cached',
+          );
+          expect(await cache.readNotFound(inner.id, movie), isNull);
+        }
+      },
+    );
+
+    test(
+      'logs cache_hit and live durationMs telemetry including Film2Media and TorrentSearchProvider',
+      () async {
+        final dir = Directory.systemTemp.createTempSync('source_cache_tel_');
+        addTearDown(() => dir.deleteSync(recursive: true));
+        final log = MemoryLogger();
+        final cache = SourceCache(dir, log);
+
+        // Positive cache_hit telemetry.
+        final cached = CachedSourceProvider(_Provider(), cache);
+        await cached.resolve(movie);
+        await cached.resolve(movie);
+        expect(
+          log.records.any(
+            (r) =>
+                r.scope.contains('sources') &&
+                r.message.startsWith('cache_hit') &&
+                (r.data as Map?)?['durationMs'] == 0,
+          ),
+          isTrue,
+        );
+        expect(
+          log.records.any(
+            (r) =>
+                r.scope.contains('sources') &&
+                r.message.startsWith('resolve_done') &&
+                (r.data as Map?)?['durationMs'] is int,
+          ),
+          isTrue,
+        );
+
+        // TorrentSearchProvider emits structured timing logs.
+        final torrents = TorrentSearchProvider(
+          searches: [
+            (_) async => [
+              TorrentResult.fromMagnet(
+                'magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                releaseName: 'Movie.2026.1080p.WEB-DL',
+                source: 'knaben',
+                seeders: 42,
+                leechers: 5,
+                sizeBytes: 1500000000,
+              ),
+            ],
+          ],
+          logger: log,
+        );
+        final tSpecs = await torrents.resolve(movie);
+        expect(tSpecs, hasLength(1));
+        expect(
+          log.records.any(
+            (r) =>
+                r.message.contains('Resolved torrents') &&
+                (r.data as Map?)?['durationMs'] is int,
+          ),
+          isTrue,
+        );
+
+        // Film2MediaProvider emits structured timing logs even on not_found.
+        final f2m = Film2MediaProvider(
+          account: Film2MediaAccount(http: ProviderHttp()),
+          logger: log,
+        );
+        await expectLater(
+          f2m.resolve(const MediaItem(id: 'x', title: 'X', kind: MediaKind.other)),
+          throwsA(isA<ContentSourceFailure>()),
+        );
+        expect(
+          log.records.any(
+            (r) =>
+                r.message.contains('Resolve film2media') &&
+                r.message.contains('ms'),
+          ),
+          isTrue,
+        );
+      },
+    );
+  });
+}
+
+final class _ErrorProvider implements SourceProvider {
+  _ErrorProvider(this.id, this.onResolve);
+  @override
+  final String id;
+  final List<SourceSpec> Function() onResolve;
+  int calls = 0;
+
+  @override
+  String get displayName => id;
+  @override
+  Future<MediaPage> browse(BrowseQuery query) async =>
+      MediaPage(items: const [], hasMore: false);
+  @override
+  Future<MediaPage> search(String query, {int limit = 50}) async =>
+      MediaPage(items: const [], hasMore: false);
+  @override
+  Future<List<SourceSpec>> resolve(MediaItem item) async {
+    calls++;
+    return onResolve();
+  }
+
+  @override
+  Future<void> dispose() async {}
 }
 
 final class _ToggleProvider implements SourceProvider {

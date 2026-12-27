@@ -21,6 +21,7 @@ import '../components/app_icon_button.dart';
 import '../components/app_dialog.dart';
 import '../components/app_text_button.dart';
 import '../components/artwork.dart';
+import '../components/routed_network_image.dart';
 import '../components/tinted_surface.dart';
 import '../focus/focusable_action.dart';
 import '../l10n/app_text.dart';
@@ -39,6 +40,7 @@ import 'rating_mark.dart';
 class DetailHero extends StatelessWidget {
   const DetailHero({
     required this.presentation,
+    this.heroTag,
     this.playFocusNode,
     this.onPlay,
     this.onTrailer,
@@ -47,6 +49,10 @@ class DetailHero extends StatelessWidget {
   });
 
   final MovieDetailPresentation presentation;
+
+  /// Optional unique route-scoped Hero tag wrapping the poster artwork on
+  /// non-TV surfaces when animations are enabled.
+  final String? heroTag;
   final FocusNode? playFocusNode;
 
   /// Missing callback == disabled Play.
@@ -65,6 +71,7 @@ class DetailHero extends StatelessWidget {
     final poster = phone ? null : presentation.poster;
     final text = _TextBlock(
       phonePoster: phone ? presentation.poster : null,
+      heroTag: heroTag,
       presentation: presentation,
       playFocusNode: playFocusNode,
       onPlay: onPlay,
@@ -102,6 +109,8 @@ class DetailHero extends StatelessWidget {
                   child: AmbientFade(
                     child: HeroBackdropArt(
                       artwork: item.artwork,
+                      lowResPlaceholder: presentation.poster,
+                      seedKey: item.id,
                       kind: item.kind,
                       height: sizes.heroHeight,
                     ),
@@ -126,6 +135,7 @@ class DetailHero extends StatelessWidget {
                             poster: poster,
                             kind: item.kind,
                             width: sizes.posterWidth * 1.4,
+                            heroTag: heroTag,
                           ),
                           const SizedBox(width: RivuletSpacing.s24),
                         ],
@@ -152,27 +162,68 @@ class _Poster extends StatelessWidget {
     required this.poster,
     required this.kind,
     required this.width,
+    this.heroTag,
   });
 
   final Uri poster;
   final MediaKind kind;
   final double width;
+  final String? heroTag;
 
   @override
-  Widget build(BuildContext context) => SizedBox(
-    key: const ValueKey<String>('detail-poster'),
-    width: width,
-    height: width * 1.5,
-    child: ClipRRect(
-      borderRadius: BorderRadius.circular(RivuletRadius.medium),
-      child: ArtworkView(
-        requestId: poster.toString(),
-        provider: ArtworkResolverScope.of(context)(poster.toString()),
-        aspect: 2 / 3,
-        fallbackKind: kind,
+  Widget build(BuildContext context) {
+    final radius = BorderRadius.circular(RivuletRadius.medium);
+    final tv = AdaptiveBehavior.formFactorOf(context) == FormFactor.tv;
+    final tokens = RivuletTokens.of(context);
+    final useHero =
+        heroTag != null &&
+        !tv &&
+        !MediaQuery.disableAnimationsOf(context);
+    final frame = DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: radius,
+        boxShadow: tv
+            ? null
+            : <BoxShadow>[
+                BoxShadow(
+                  color: tokens.colors.scrim.withValues(alpha: 0.45),
+                  blurRadius: RivuletSpacing.s16,
+                  offset: const Offset(0, RivuletSpacing.s8),
+                ),
+              ],
       ),
-    ),
-  );
+      child: DecoratedBox(
+        position: DecorationPosition.foreground,
+        decoration: BoxDecoration(
+          borderRadius: radius,
+          border: Border.all(color: tokens.colors.artworkOutline),
+        ),
+        child: ClipRRect(
+          borderRadius: radius,
+          child: ArtworkView(
+            requestId: poster.toString(),
+            provider: ArtworkResolverScope.of(context)(poster.toString()),
+            aspect: 2 / 3,
+            decodeWidthPx: RoutedNetworkImage.decodeDimension(
+              width,
+              MediaQuery.devicePixelRatioOf(context),
+            ),
+            decodeHeightPx: RoutedNetworkImage.decodeDimension(
+              width * 1.5,
+              MediaQuery.devicePixelRatioOf(context),
+            ),
+            fallbackKind: kind,
+          ),
+        ),
+      ),
+    );
+    return SizedBox(
+      key: const ValueKey<String>('detail-poster'),
+      width: width,
+      height: width * 1.5,
+      child: useHero ? Hero(tag: heroTag!, child: frame) : frame,
+    );
+  }
 }
 
 class _TextBlock extends StatelessWidget {
@@ -183,10 +234,12 @@ class _TextBlock extends StatelessWidget {
     required this.onPlay,
     required this.onTrailer,
     required this.onLinkTap,
+    this.heroTag,
   });
 
   /// Phone only: a small poster left of the title.
   final Uri? phonePoster;
+  final String? heroTag;
   final MovieDetailPresentation presentation;
   final FocusNode? playFocusNode;
   final VoidCallback? onPlay;
@@ -213,22 +266,43 @@ class _TextBlock extends StatelessWidget {
     final description = isTagline ? presentation.tagline : overview;
     DetailLink? linkWhere(bool Function(DetailLink) test) =>
         presentation.links.where(test).firstOrNull;
-    Widget link(DetailLink link, String text) => AppTextButton(
-      key: ValueKey<String>('detail-link-${link.filter}-${link.value}'),
-      label: text,
-      onActivate: onLinkTap == null ? null : () => onLinkTap!(link),
-    );
+    Widget link(DetailLink link, String text, {bool leading = false}) =>
+        leading
+        ? _FlushFactLink(
+            key: ValueKey<String>('detail-link-${link.filter}-${link.value}'),
+            label: text,
+            onActivate: onLinkTap == null ? null : () => onLinkTap!(link),
+          )
+        : AppTextButton(
+            key: ValueKey<String>('detail-link-${link.filter}-${link.value}'),
+            label: text,
+            onActivate: onLinkTap == null ? null : () => onLinkTap!(link),
+          );
     // Runtime and ratings in solid white, not the muted caption grey
     // (owner 2026-10-10).
-    final strong = styles.caption.copyWith(color: tokens.colors.textPrimary);
+    final strong = styles.caption.copyWith(
+      color: tokens.colors.textPrimary,
+      fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+    );
     final facts = <Widget>[
       if (presentation.year case final rawYear?)
         if (linkWhere((l) => l.isYear) case final yearLink?)
-          link(yearLink, _year(context, rawYear))
+          link(yearLink, _year(context, rawYear), leading: true)
         else
-          AppText(_year(context, rawYear), style: styles.caption),
+          AppText(
+            _year(context, rawYear),
+            opticalCenter: true,
+            style: styles.caption.copyWith(
+              fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+            ),
+          ),
       for (final country in presentation.links.where((l) => l.isCountry))
-        link(country, country.label),
+        link(
+          country,
+          country.label,
+          leading: presentation.year == null &&
+              identical(country, presentation.links.where((l) => l.isCountry).first),
+        ),
       if (presentation.runtimeLabel ??
               (presentation.runtime == null
                   ? null
@@ -238,7 +312,7 @@ class _TextBlock extends StatelessWidget {
                       includeZeroMinutes: true,
                     ))
           case final runtime?)
-        AppText(runtime, style: strong),
+        AppText(runtime, opticalCenter: true, style: strong),
       if (presentation.imdbRating case final imdb? when imdb.isNotEmpty)
         RatingMark(imdb: imdb, scale: 1, textStyle: strong),
       if (presentation.rottenTomatoes case final rt? when rt.isNotEmpty)
@@ -246,12 +320,20 @@ class _TextBlock extends StatelessWidget {
       if (presentation.tmdbRating case final tmdb? when tmdb.isNotEmpty)
         RatingMark(tmdb: tmdb, scale: 1, textStyle: strong),
     ];
-    final title = AppText.content(
-      item.title,
-      key: const ValueKey<String>('detail-hero-title'),
-      maxLines: 4,
-      overflow: TextOverflow.ellipsis,
-      style: phone ? styles.title : styles.display,
+    final sizes = AdaptiveBehavior.sizesOf(context);
+    final title = LayoutBuilder(
+      builder: (context, constraints) => TitleLogoOrText(
+        title: item.title,
+        logo: presentation.logo,
+        textKey: const ValueKey<String>('detail-hero-title'),
+        maxLines: 4,
+        overflow: TextOverflow.ellipsis,
+        phone: phone,
+        maxWidth: constraints.hasBoundedWidth
+            ? constraints.maxWidth
+            : sizes.heroTextMaxWidth,
+        style: phone ? styles.title : styles.display,
+      ),
     );
     final progress = presentation.progress;
     final resume = _resumeLabel(context, progress);
@@ -282,24 +364,10 @@ class _TextBlock extends StatelessWidget {
           runSpacing: RivuletSpacing.s4,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: <Widget>[
-            // A leading link button carries 8 px of padding; pull it back
-            // so its text lines up with the title.
             for (var i = 0; i < facts.length; i++)
               // The year (first fact) stays while the page is loading.
               if (i == 0 && presentation.year != null)
-                Skeleton.keep(
-                  child: facts[i] is AppTextButton
-                      ? Transform.translate(
-                          offset: Offset(
-                            Directionality.of(context) == ui.TextDirection.rtl
-                                ? RivuletSpacing.s8
-                                : -RivuletSpacing.s8,
-                            0,
-                          ),
-                          child: facts[i],
-                        )
-                      : facts[i],
-                )
+                Skeleton.keep(child: facts[i])
               else
                 facts[i],
           ],
@@ -318,6 +386,7 @@ class _TextBlock extends StatelessWidget {
                 poster: poster,
                 kind: item.kind,
                 width: RivuletSizes.phoneDetailPoster,
+                heroTag: heroTag,
               ),
               const SizedBox(width: RivuletSpacing.s16),
               Expanded(
@@ -377,7 +446,7 @@ class _TextBlock extends StatelessWidget {
           overMedia: true,
           onActivate: onTrailer,
         ),
-      if (liked) _LikeToggle(mediaId: presentation.item.id),
+      if (liked) Skeleton.keep(child: _LikeToggle(mediaId: presentation.item.id)),
     ];
     if (phone) {
       return Row(
@@ -426,6 +495,59 @@ class _TextBlock extends StatelessWidget {
   }
 }
 
+/// Flush-aligned accent text link for the leading hero fact so its text sits
+/// directly on the title column edge without a `Transform.translate` offset.
+class _FlushFactLink extends StatefulWidget {
+  const _FlushFactLink({
+    required this.label,
+    this.onActivate,
+    super.key,
+  });
+
+  final String label;
+  final VoidCallback? onActivate;
+
+  @override
+  State<_FlushFactLink> createState() => _FlushFactLinkState();
+}
+
+class _FlushFactLinkState extends State<_FlushFactLink> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = RivuletTokens.of(context);
+    final underline =
+        _hovered && AdaptiveBehavior.of(context).inputMode == InputMode.pointer;
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: FocusableAction(
+        onActivate: widget.onActivate,
+        enabled: widget.onActivate != null,
+        semanticLabel: widget.label,
+        minSize: AdaptiveBehavior.hitTargetOf(context),
+        centered: false,
+        child: Align(
+          widthFactor: 1,
+          alignment: AlignmentDirectional.centerStart,
+          child: AppText(
+            widget.label,
+            opticalCenter: true,
+            style: tokens.typeStyles.label.copyWith(
+              color: tokens.colors.accentHighlight,
+              decoration: underline
+                  ? TextDecoration.underline
+                  : TextDecoration.none,
+              decorationColor: tokens.colors.accentHighlight,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// The content-rating and quality marks: a small non-interactive chip over
 /// the backdrop (DESIGN_SPEC §3.2, §8.5).
 class _Badge extends StatelessWidget {
@@ -442,6 +564,7 @@ class _Badge extends StatelessWidget {
     ),
     child: AppText(
       text,
+      opticalCenter: true,
       style: RivuletTokens.of(context).typeStyles.caption
           .copyWith(fontWeight: FontWeight.w600),
     ),
@@ -482,7 +605,9 @@ class _LikeToggleState extends State<_LikeToggle>
     ],
   ).animate(_pulse);
   bool _liked = false;
+  bool _loaded = false;
   FavouritesRepository? _repository;
+  Future<void>? _loadFuture;
 
   @override
   void didChangeDependencies() {
@@ -490,9 +615,43 @@ class _LikeToggleState extends State<_LikeToggle>
     final repository = FavouritesScope.maybeOf(context);
     if (repository == _repository) return;
     _repository = repository;
-    repository?.isFavourite(widget.mediaId).then((liked) {
-      if (mounted) setState(() => _liked = liked);
-    });
+    _startLoad(repository);
+  }
+
+  @override
+  void didUpdateWidget(covariant _LikeToggle oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.mediaId != widget.mediaId && _repository != null) {
+      _startLoad(_repository);
+    }
+  }
+
+  void _startLoad(FavouritesRepository? repository) {
+    _loaded = false;
+    if (repository == null) {
+      _loadFuture = null;
+      return;
+    }
+    _loadFuture = _loadFavourite(repository);
+  }
+
+  Future<void> _loadFavourite(FavouritesRepository repository) async {
+    final mediaId = widget.mediaId;
+    try {
+      final liked = await repository.isFavourite(mediaId);
+      if (!mounted || widget.mediaId != mediaId || _repository != repository) {
+        return;
+      }
+      setState(() {
+        _liked = liked;
+        _loaded = true;
+      });
+    } on Object {
+      if (!mounted || widget.mediaId != mediaId || _repository != repository) {
+        return;
+      }
+      _loaded = true;
+    }
   }
 
   @override
@@ -502,6 +661,12 @@ class _LikeToggleState extends State<_LikeToggle>
   }
 
   Future<void> _toggle() async {
+    final repository = _repository;
+    if (repository == null) return;
+    if (!_loaded) {
+      await _loadFuture;
+      if (!mounted || !_loaded) return;
+    }
     final next = !_liked;
     AppHaptics.selection(context);
     setState(() => _liked = next);
@@ -509,7 +674,7 @@ class _LikeToggleState extends State<_LikeToggle>
     unawaited(_pulse.forward(from: 0));
     final ok = await setLikedWithFeedback(
       context,
-      _repository!,
+      repository,
       widget.mediaId,
       next,
       onChanged: (liked) {

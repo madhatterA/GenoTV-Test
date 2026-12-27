@@ -1,6 +1,8 @@
 import '../l10n_gen/app_strings.dart';
 import '../l10n/formatters.dart';
 
+import 'dart:ui' as ui;
+
 import 'package:contracts/contracts.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -10,6 +12,7 @@ import 'package:skeletonizer/skeletonizer.dart';
 import '../components/ambient_background.dart';
 import '../components/app_button.dart';
 import '../components/artwork.dart';
+import '../components/routed_network_image.dart';
 import '../focus/focusable_action.dart';
 import '../l10n/app_text.dart';
 import '../navigation/input_timing.dart';
@@ -25,6 +28,7 @@ class HeroBackdrop extends StatelessWidget {
   const HeroBackdrop({
     required this.item,
     this.artworkOverride,
+    this.logo,
     this.pageIndex = 0,
     this.pageCount = 1,
     this.playFocusNode,
@@ -42,6 +46,9 @@ class HeroBackdrop extends StatelessWidget {
   /// A wide backdrop picture to show instead of [item]'s own artwork (which
   /// is a small portrait poster).
   final Uri? artworkOverride;
+
+  /// Optional title logo rendered above the hero meta line when available.
+  final Uri? logo;
   final int pageIndex;
   final int pageCount;
 
@@ -95,6 +102,10 @@ class HeroBackdrop extends StatelessWidget {
                 child: HeroBackdropArt(
                   key: ValueKey<String>('hero-slide-${slide?.id}'),
                   artwork: artwork,
+                  lowResPlaceholder: artworkOverride != null
+                      ? slide?.artwork
+                      : null,
+                  seedKey: slide?.id ?? artwork?.toString(),
                   kind: slide?.kind ?? MediaKind.other,
                   height: sizes.heroHeight,
                 ),
@@ -128,6 +139,8 @@ class HeroBackdrop extends StatelessWidget {
                       : _HeroText(
                           key: ValueKey<String>('hero-text-${slide.id}'),
                           item: slide,
+                          logo: logo,
+                          maxWidth: sizes.heroTextMaxWidth,
                         ),
                 ),
                 const SizedBox(height: RivuletSpacing.s16),
@@ -147,7 +160,17 @@ class HeroBackdrop extends StatelessWidget {
             ),
           ),
           if (!phone && dots != null)
-            Positioned(right: gutter, bottom: RivuletSpacing.s24, child: dots),
+            Positioned(
+              right: gutter,
+              // Align dots vertically with the Play/Details button centerline
+              // while keeping the full touch hit-target height.
+              bottom:
+                  RivuletSpacing.s24 -
+                  (RivuletSizes.touchHitTarget -
+                          RivuletControlSize.m.height(formFactor)) /
+                      2,
+              child: dots,
+            ),
         ],
       ),
     );
@@ -165,18 +188,110 @@ class HeroBackdropArt extends StatelessWidget {
     required this.artwork,
     required this.kind,
     required this.height,
+    this.lowResPlaceholder,
+    this.seedKey,
     super.key,
   });
 
   final Uri? artwork;
+
+  /// Optional already-cached poster URI blurred softly behind the loading
+  /// backdrop (`S40`); never fetched from the network if not already in cache.
+  final Uri? lowResPlaceholder;
+
+  /// Stable seed for the deterministic muted dominant-color gradient shown
+  /// immediately on frame 1 while the backdrop decodes (`S40`).
+  final String? seedKey;
+
   final MediaKind kind;
 
   /// Height the picture is decoded for.
   final double height;
 
+  /// Deterministic muted dominant-color gradient for [seed] blended gently into
+  /// the dark backdrop surface so frame 1 is never a harsh blank rectangle.
+  static LinearGradient placeholderGradientFor(
+    String? seed,
+    RivuletColors colors,
+  ) {
+    var hash = 0x811c9dc5;
+    final text = seed ?? '';
+    for (final unit in text.codeUnits) {
+      hash = ((hash ^ unit) * 0x01000193) & 0x7fffffff;
+    }
+    final hue = (hash % 360).toDouble();
+    final primary = HSLColor.fromAHSL(1, hue, 0.28, 0.17).toColor();
+    final secondary = HSLColor.fromAHSL(
+      1,
+      (hue + 28) % 360,
+      0.22,
+      0.11,
+    ).toColor();
+    return LinearGradient(
+      begin: Alignment.topLeft,
+      end: Alignment.bottomRight,
+      colors: <Color>[primary, secondary, colors.tintFill],
+    );
+  }
+
+  static ImageProvider? _cachedLowResProvider(
+    BuildContext context,
+    Uri? lowResPlaceholder,
+  ) {
+    if (lowResPlaceholder == null) return null;
+    final resolve = ArtworkResolverScope.of(context);
+    final raw = resolve(lowResPlaceholder.toString());
+    final sizes = AdaptiveBehavior.sizesOf(context);
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final candidates = <ImageProvider>[
+      raw,
+      ArtworkView.sized(
+        raw,
+        sizes.posterWidth,
+        dpr,
+        logicalHeight: sizes.posterHeight,
+      ),
+      ArtworkView.sized(raw, sizes.posterWidth, dpr),
+    ];
+    final cache = PaintingBinding.instance.imageCache;
+    for (final candidate in candidates) {
+      Object? syncKey;
+      candidate.obtainKey(ImageConfiguration.empty).then((Object key) {
+        syncKey = key;
+      });
+      if (syncKey != null && cache.containsKey(syncKey!)) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = RivuletTokens.of(context).colors;
+    final width = MediaQuery.sizeOf(context).width;
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final cachedLowRes = _cachedLowResProvider(context, lowResPlaceholder);
+    final progressivePlaceholder = DecoratedBox(
+      key: const ValueKey<String>('hero-progressive-placeholder'),
+      decoration: BoxDecoration(
+        gradient: placeholderGradientFor(seedKey ?? artwork?.toString(), colors),
+      ),
+      child: cachedLowRes == null
+          ? const SizedBox.expand()
+          : ClipRect(
+              child: ImageFiltered(
+                key: const ValueKey<String>('hero-lowres-blur'),
+                imageFilter: ui.ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                child: Image(
+                  image: cachedLowRes,
+                  fit: BoxFit.cover,
+                  alignment: Alignment.topCenter,
+                  excludeFromSemantics: true,
+                ),
+              ),
+            ),
+    );
     return Stack(
       fit: StackFit.expand,
       children: <Widget>[
@@ -185,11 +300,36 @@ class HeroBackdropArt extends StatelessWidget {
           provider: artwork == null
               ? null
               : ArtworkResolverScope.of(context)(artwork.toString()),
-          aspect: MediaQuery.sizeOf(context).width / height,
+          aspect: width / height,
+          decodeWidthPx: RoutedNetworkImage.decodeDimension(width, dpr),
+          decodeHeightPx: RoutedNetworkImage.decodeDimension(height, dpr),
+          placeholder: progressivePlaceholder,
           fallbackKind: kind,
           alignment: Alignment.topCenter,
           onPainted: () => InputTiming.flowMark('start', 'hero'),
         ),
+        if (AdaptiveBehavior.formFactorOf(context) == FormFactor.desktop)
+          Skeleton.ignore(
+            child: Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: FractionallySizedBox(
+                widthFactor: 0.14,
+                heightFactor: 1,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: AlignmentDirectional.centerStart,
+                      end: AlignmentDirectional.centerEnd,
+                      colors: <Color>[
+                        colors.bgBase.withValues(alpha: 0.52),
+                        colors.bgBase.withValues(alpha: 0),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
         Skeleton.ignore(
           child: Align(
             alignment: Alignment.centerLeft,
@@ -219,11 +359,98 @@ class HeroBackdropArt extends StatelessWidget {
   }
 }
 
+/// Renders an official title [logo] inside bounded dimensions with DPR-scaled
+/// decoding, falling back cleanly to [AppText.content] when [logo] is null,
+/// loading, or fails to decode.
+class TitleLogoOrText extends StatelessWidget {
+  const TitleLogoOrText({
+    required this.title,
+    required this.style,
+    required this.maxWidth,
+    this.logo,
+    this.maxLines = 2,
+    this.overflow = TextOverflow.ellipsis,
+    this.phone = false,
+    this.textKey,
+    super.key,
+  });
+
+  final String title;
+  final Uri? logo;
+  final TextStyle style;
+  final double maxWidth;
+  final int maxLines;
+  final TextOverflow overflow;
+  final bool phone;
+  final Key? textKey;
+
+  @override
+  Widget build(BuildContext context) {
+    final uri = logo;
+    if (uri == null) {
+      return AppText.content(
+        title,
+        key: textKey,
+        maxLines: maxLines,
+        overflow: overflow,
+        style: style,
+      );
+    }
+    final maxLogoHeight = phone ? 64.0 : 96.0;
+    final maxLogoWidth = maxWidth * 0.75;
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final provider = ArtworkResolverScope.of(context)(uri.toString());
+    final fallback = AppText.content(
+      title,
+      maxLines: maxLines,
+      overflow: overflow,
+      style: style,
+    );
+    return Semantics(
+      key: textKey,
+      label: title,
+      excludeSemantics: true,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: maxLogoHeight,
+          maxWidth: maxLogoWidth,
+        ),
+        child: Image(
+          image: ArtworkView.sized(
+            provider,
+            maxLogoWidth,
+            dpr,
+            logicalHeight: maxLogoHeight,
+          ),
+          fit: BoxFit.contain,
+          alignment: Alignment.bottomLeft,
+          excludeFromSemantics: true,
+          gaplessPlayback: true,
+          frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+            if (wasSynchronouslyLoaded || frame != null) {
+              return child;
+            }
+            return fallback;
+          },
+          errorBuilder: (_, _, _) => fallback,
+        ),
+      ),
+    );
+  }
+}
+
 /// Title and the runtime meta line of one slide (no year, owner 2026-10-10).
 class _HeroText extends StatelessWidget {
-  const _HeroText({required this.item, super.key});
+  const _HeroText({
+    required this.item,
+    required this.maxWidth,
+    this.logo,
+    super.key,
+  });
 
   final MediaItem item;
+  final Uri? logo;
+  final double maxWidth;
 
   @override
   Widget build(BuildContext context) {
@@ -237,10 +464,13 @@ class _HeroText extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        AppText.content(
-          item.title,
+        TitleLogoOrText(
+          title: item.title,
+          logo: logo,
           maxLines: 2,
           overflow: TextOverflow.ellipsis,
+          maxWidth: maxWidth,
+          phone: phone,
           style: phone ? styles.title : styles.display,
         ),
         if (meta.isNotEmpty) ...<Widget>[
@@ -250,6 +480,7 @@ class _HeroText extends StatelessWidget {
             maxLines: 1,
             style: styles.caption.copyWith(
               color: RivuletTokens.of(context).colors.textPrimary,
+              fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
             ),
           ),
         ],
@@ -401,15 +632,23 @@ class _PageDots extends StatelessWidget {
                     key: ValueKey<String>('hero-dot-$i'),
                     width: _cell,
                     child: Center(
-                      child: SizedBox.square(
-                        dimension: _dot,
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: i == index
-                                ? colors.textPrimary
-                                : colors.textTertiary,
+                      child: AnimatedContainer(
+                        duration: effectiveDuration(
+                          context,
+                          AdaptiveBehavior.formFactorOf(context) == FormFactor.tv
+                              ? Duration.zero
+                              : RivuletMotion.fast,
+                        ),
+                        curve: RivuletMotion.easeOut,
+                        width: i == index ? _dot * 2.25 : _dot * 0.75,
+                        height: _dot * 0.75,
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(
+                            RivuletRadius.full,
                           ),
+                          color: i == index
+                              ? colors.textPrimary
+                              : colors.textPrimary.withValues(alpha: 0.36),
                         ),
                       ),
                     ),

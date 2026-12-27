@@ -3,11 +3,20 @@ import '../l10n/app_text.dart';
 import 'package:flutter/material.dart';
 import 'package:phosphor_flutter/phosphor_flutter.dart';
 
+import '../components/app_chip.dart';
 import '../theme/rivulet_tokens.dart';
 import 'panel_row.dart';
 
 /// Where one Up Next row sits relative to what's currently playing.
 enum UpNextState { watched, nowPlaying, upNext, future }
+
+/// A selectable season chip inside [UpNextPanel].
+class UpNextSeason {
+  const UpNextSeason({required this.number, required this.label});
+
+  final int number;
+  final String label;
+}
 
 /// One row's display data. `contracts`/`content_sources` own no episode/
 /// queue model (Part 06 is intentionally empty per `CLAUDE.md`) — this is a
@@ -35,10 +44,20 @@ const double upNextRowExtent = 108;
 /// upcoming rows are selectable, and the list opens already scrolled so the
 /// now-playing (or, if none, the first upNext) row is visible.
 class UpNextPanel extends StatefulWidget {
-  const UpNextPanel({required this.items, required this.onSelected, super.key});
+  const UpNextPanel({
+    required this.items,
+    required this.onSelected,
+    this.seasons = const <UpNextSeason>[],
+    this.selectedSeason,
+    this.onSeasonSelected,
+    super.key,
+  });
 
   final List<UpNextItem> items;
   final ValueChanged<UpNextItem> onSelected;
+  final List<UpNextSeason> seasons;
+  final int? selectedSeason;
+  final ValueChanged<int>? onSeasonSelected;
 
   @override
   State<UpNextPanel> createState() => _UpNextPanelState();
@@ -70,7 +89,7 @@ class _UpNextPanelState extends State<UpNextPanel> {
   @override
   Widget build(BuildContext context) {
     final tokens = RivuletTokens.of(context);
-    return ListView.builder(
+    final list = ListView.builder(
       key: const ValueKey<String>('up-next-list'),
       controller: _scroll,
       itemExtent: upNextRowExtent,
@@ -133,6 +152,35 @@ class _UpNextPanelState extends State<UpNextPanel> {
           ),
         );
       },
+    );
+    if (widget.seasons.isEmpty) return list;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        SingleChildScrollView(
+          key: const ValueKey<String>('up-next-seasons'),
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.only(bottom: RivuletSpacing.s8),
+          child: Row(
+            children: <Widget>[
+              for (var i = 0; i < widget.seasons.length; i++) ...<Widget>[
+                if (i > 0) const SizedBox(width: RivuletSpacing.s8),
+                AppChip(
+                  key: ValueKey<String>(
+                    'up-next-season-${widget.seasons[i].number}',
+                  ),
+                  label: widget.seasons[i].label,
+                  selected: widget.seasons[i].number == widget.selectedSeason,
+                  onActivate: widget.onSeasonSelected == null
+                      ? null
+                      : () => widget.onSeasonSelected!(widget.seasons[i].number),
+                ),
+              ],
+            ],
+          ),
+        ),
+        Expanded(child: list),
+      ],
     );
   }
 }

@@ -1,4 +1,6 @@
 // Section D: search.
+import 'package:ui/ui.dart' show InputTiming;
+
 import 'journey_core.dart';
 import 'steps_b_sidebar.dart';
 
@@ -33,21 +35,61 @@ Future<void> _open(JourneyContext c) async {
   await c.waitFor(_field, timeout: 4, record: false);
 }
 
+bool _hasSearchPerf(int from, String mark) => InputTiming.perfLines
+    .skip(from)
+    .any((line) => line.startsWith('perf search.$mark '));
+
+/// Waits for a remote search started at [from] to settle, ignoring instant local
+/// prefix previews (`perf search.local`) that do not yet reflect remote results.
+Future<void> _waitSearchSettled(
+  JourneyContext c,
+  int from,
+  Stopwatch sw,
+  double timeout, {
+  required String before,
+  required String Function() shown,
+}) async {
+  final deadlineMs = (timeout * 1000).round();
+  var sawActivity = false;
+  var idlePolls = 0;
+  while (sw.elapsedMilliseconds < deadlineMs) {
+    if (_hasSearchPerf(from, 'results') || c.d.exists(k('search-error'))) {
+      // Let notifyListeners() rebuild the widget tree after flowMark('results').
+      await c.pause(100);
+      break;
+    }
+    if (_hasSearchPerf(from, 'local') || c.d.exists(k('search-loading'))) {
+      sawActivity = true;
+    } else if (!sawActivity && (shown() != before || ++idlePolls >= 40)) {
+      break;
+    }
+    await c.pause(100);
+  }
+  if (!c.d.exists(k('search-error'))) {
+    final remaining = (timeout - sw.elapsedMilliseconds / 1000)
+        .clamp(0.1, timeout);
+    await c.waitAny(_results, timeout: remaining, record: false);
+  }
+  while (c.d.exists(k('search-loading')) &&
+      sw.elapsedMilliseconds < deadlineMs) {
+    await c.pause(100);
+  }
+}
+
 Future<double> _search(JourneyContext c, String q, {double timeout = 12}) async {
   final sw = Stopwatch()..start();
+  final from = InputTiming.perfLines.length;
   String shown() => '${c.d.keysWithPrefix('grid-').join(',')}|${c.d.exists(k('search-no-results'))}|${c.d.exists(k('search-groups'))}';
   final before = shown();
   await c.d.typeInto(_field, q);
-  // The search starts 350 ms after the typing stops; results already on screen
-  // belong to the previous query: wait for the loading state or a changed screen
-  // (on a slow device the loading state can be missed between two polls).
-  for (var i = 0; i < 40 && !c.d.exists(k('search-loading')) && shown() == before; i++) {
-    await c.pause(100);
-  }
-  await c.waitAny(_results, timeout: timeout, record: false);
-  while (c.d.exists(k('search-loading')) && sw.elapsedMilliseconds < timeout * 1000) {
-    await c.pause(100);
-  }
+  await _waitSearchSettled(
+    c,
+    from,
+    sw,
+    timeout,
+    before: before,
+    shown: shown,
+  );
   return sw.elapsedMilliseconds / 1000;
 }
 
@@ -132,15 +174,23 @@ StepList stepsD() => [
     await c.d.typeInto(_field, '');
     await c.pause(500);
     const q = 'avengers dd';
+    final from = InputTiming.perfLines.length;
+    String shown() => '${c.d.keysWithPrefix('grid-').join(',')}|${c.d.exists(k('search-no-results'))}|${c.d.exists(k('search-groups'))}';
+    final before = shown();
     for (var i = 1; i <= q.length; i++) {
       await c.d.typeInto(_field, q.substring(0, i));
       await c.pause(i == 1 ? 600 : 40);
     }
-    await c.pause(900); // the search starts 350 ms after the last key
-    await c.waitAny(_results, timeout: 12, record: false);
-    for (var i = 0; i < 150 && c.d.exists(k('search-loading')); i++) {
-      await c.pause(100);
-    }
+    await c.pause(900); // wait past the typing debounce for the final key
+    final sw = Stopwatch()..start();
+    await _waitSearchSettled(
+      c,
+      from,
+      sw,
+      12,
+      before: before,
+      shown: shown,
+    );
     final a = c.d.keysWithPrefix('grid-').join(',');
     await c.pause(2500);
     final b = c.d.keysWithPrefix('grid-').join(',');

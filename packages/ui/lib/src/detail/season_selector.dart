@@ -143,15 +143,27 @@ class SeasonSelectorState extends State<SeasonSelector> {
           children: <Widget>[
             for (var index = 0; index < widget.seasons.length; index++) ...[
               if (index > 0) const SizedBox(width: RivuletSpacing.s8),
-              Center(
-                child: AppChip(
-                  key: ValueKey<String>('season-chip-$index'),
-                  focusNode: _nodeFor(widget.seasons[index].number),
-                  label: widget.seasons[index].title,
-                  selected: widget.seasons[index].number == widget.selected,
-                  onActivate: () =>
-                      widget.onSelected(widget.seasons[index].number),
-                ),
+              Builder(
+                builder: (_) {
+                  final season = widget.seasons[index];
+                  final isSelected = season.number == widget.selected;
+                  final chip = AppChip(
+                    key: ValueKey<String>('season-chip-$index'),
+                    focusNode: _nodeFor(season.number),
+                    label: season.title,
+                    selected: isSelected,
+                    onActivate: () => widget.onSelected(season.number),
+                  );
+                  return Center(
+                    child: season.allWatched
+                        ? Opacity(
+                            key: ValueKey<String>('season-chip-watched-$index'),
+                            opacity: isSelected ? 0.72 : 0.58,
+                            child: chip,
+                          )
+                        : chip,
+                  );
+                },
               ),
             ],
           ],

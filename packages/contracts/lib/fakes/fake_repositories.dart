@@ -20,6 +20,18 @@ class FakeProgressRepository implements ProgressRepository {
   Future<PlaybackProgress?> get(String mediaId) async => _byMediaId[mediaId];
 
   @override
+  Future<Map<String, PlaybackProgress>> getMany(
+    Iterable<String> mediaIds,
+  ) async {
+    final result = <String, PlaybackProgress>{};
+    for (final id in mediaIds) {
+      final entry = _byMediaId[id];
+      if (entry != null) result[id] = entry;
+    }
+    return result;
+  }
+
+  @override
   Future<void> upsert(PlaybackProgress progress) async {
     _byMediaId[progress.mediaId] = progress;
     _watcherFor(progress.mediaId).add(progress);

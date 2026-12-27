@@ -38,7 +38,7 @@ void main() {
     expect(networkCauseDetail(null), isNull);
   });
 
-  test('unwraps a nested failure and joins it to the message', () {
+  test('unwraps a nested failure into technicalDetailForFailure without polluting messageForFailure', () {
     final failure = TransportFailure.httpUnreachable(
       cause: TransportFailure.httpUnreachable(
         cause: const SocketException(
@@ -47,7 +47,10 @@ void main() {
         ),
       ),
     );
-    final text = messageForFailure(failure);
-    expect(text, contains('\nConnection refused'));
+    final plain = messageForFailure(failure);
+    expect(plain, isNot(contains('Connection refused')));
+    expect(plain, isNot(contains('\n')));
+    final tech = technicalDetailForFailure(failure);
+    expect(tech, startsWith('Connection refused'));
   });
 }

@@ -70,16 +70,10 @@ void main() {
       },
     );
 
-    testWidgets('2 characters issues exactly one request after 350ms', (
+    testWidgets('2 characters issues exactly one request after 180ms', (
       tester,
     ) async {
-      // Was flaky under load with a real `Future.delayed` clock ("349ms
-      // must not have fired the debounce yet" firing early/late depending
-      // on scheduler jitter). `testWidgets` already runs inside
-      // flutter_test's own fake-async zone, so `tester.pump(duration)`
-      // advances the controller's internal debounce `Timer`
-      // (search_controller.dart) deterministically without any extra
-      // dependency. Same assertions, same 349ms/350ms boundary.
+      // Deterministic fake-async pump around the S43 180ms default debounce.
       var calls = 0;
       final controller = LibrarySearchController(
         search: (_) async {
@@ -89,10 +83,10 @@ void main() {
       );
       controller.updateQuery('al');
       expect(controller.status, LibrarySearchStatus.loading);
-      await tester.pump(const Duration(milliseconds: 349));
-      expect(calls, 0, reason: '349ms must not have fired the debounce yet');
+      await tester.pump(const Duration(milliseconds: 179));
+      expect(calls, 0, reason: '179ms must not have fired the debounce yet');
       await tester.pump(const Duration(milliseconds: 10));
-      expect(calls, 1, reason: '350ms+ must have fired exactly once');
+      expect(calls, 1, reason: '180ms+ must have fired exactly once');
       controller.dispose();
     });
 
@@ -654,7 +648,7 @@ void main() {
         );
         await tester.pumpWidget(host());
         await tester.pump();
-        await tester.tap(find.byKey(const ValueKey<String>('filter-chip-1')));
+        await tester.tap(find.byKey(const ValueKey<String>('filter-chip-0')));
         await tester.pumpAndSettle();
         await tester.tap(find.text('Title A–Z').last);
         await tester.pumpAndSettle();

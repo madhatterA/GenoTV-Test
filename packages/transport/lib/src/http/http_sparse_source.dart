@@ -155,6 +155,13 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
 
   /// Ranges were punched out of [file]: it is no longer a reusable prefix.
   bool hasEvicted = false;
+  double _bytesPerSecond = 0;
+  int _peersOrConnections = 0;
+  double get bytesPerSecond => _bytesPerSecond;
+  int get peersOrConnections => _peersOrConnections;
+  bool get keepFull => _governor?.keepFull ?? false;
+  bool get inRam => _governor?.inRam ?? ram != null;
+  void setKeepFull(bool value) => _governor?.setKeepFull(value);
   @override
   RangeSet get available => _available;
   Object? get failure => _failure;
@@ -319,6 +326,7 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
 
   Future<void> _limitAhead(int head, int aheadBytes) async {
     if (_disposed || backend == null || jobId == null) return;
+    final gen = _seekGeneration;
     final size = totalBytes;
     if (size == null || size <= 0 || head >= size) return;
     if (aheadBytes <= 0) {
@@ -331,6 +339,7 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
       final whole = ByteRange(0, size - 1);
       if (_available.containsRange(whole)) return;
       final tail = ByteRange(head, size - 1);
+      if (_disposed || gen != _seekGeneration) return;
       await backend!.changeWindow(
         jobId!,
         _available.containsRange(tail) ? whole : tail,
@@ -339,6 +348,7 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
       );
       return;
     }
+    if (_disposed || gen != _seekGeneration) return;
     await backend!.changeWindow(
       jobId!,
       ByteRange(head, (head + aheadBytes - 1).clamp(head, size - 1)),
@@ -410,6 +420,7 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
     } finally {
       _evicting--;
     }
+    if (hasEvicted && _evicting == 0 && !_disposed) unawaited(_poll());
     if (!_changed.isClosed) _changed.add(null);
   }
 
@@ -462,6 +473,18 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
       }
       paused = status.paused;
       _originWaitUntil = status.waitUntil;
+      final speedChanged =
+          (status.bytesPerSecond - _bytesPerSecond).abs() >= 1024 ||
+          (status.bytesPerSecond == 0 && _bytesPerSecond != 0) ||
+          (status.bytesPerSecond > 0 && _bytesPerSecond == 0);
+      if (speedChanged) {
+        _bytesPerSecond = status.bytesPerSecond;
+        changed = true;
+      }
+      if (status.peersOrConnections != _peersOrConnections) {
+        _peersOrConnections = status.peersOrConnections;
+        changed = true;
+      }
       if (totalBytes == null && status.totalBytes != null) {
         totalBytes = status.totalBytes;
         changed = true;
@@ -474,6 +497,7 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
         _stall = status.stall;
         changed = true;
       }
+      if (_disposed) return;
       if (changed && !_changed.isClosed) _changed.add(null);
       _governor?.poke();
     } catch (error) {
@@ -526,6 +550,10 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
     }
   }
   int _waitOrder = 0;
+  // Minimum reader order allowed to steer the download window after an
+  // uncached seek, so a pre-seek reader can never reclaim the window while
+  // the post-seek reader briefly leaves [_waiters] between chunks.
+  int _steerFloorOrder = 0;
 
   /// Where the last seek landed. Until a read arrives near it (or 15 s pass),
   /// a read for missing bytes far from it is a leftover of the old position:
@@ -542,22 +570,41 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
   /// reconnect too turned a one-time "end this read" into a hard EOF (bug_history 2026-11-11 P14).
   int? _refusedStart;
 
-  bool _superseded(ByteRange range) {
+  /// When mpv issues an authoritative HTTP Range request at the real container
+  /// cue offset after a seek, immediately supersede any speculative linear
+  /// [seekHint] window so the speculative window never competes with or evicts
+  /// the active mpv read offset.
+  bool _acceptAuthoritativeSeekRead(ByteRange range) {
     final hint = _hintOffset;
     if (hint == null) return false;
     if (_hintAge.elapsed > _hintLife) {
       _hintOffset = null;
+      _steerFloorOrder = 0;
       return false;
     }
     if (range.start >= hint - _hintBehind && range.start <= hint + _hintAhead) {
       _hintOffset = null;
-      if ((range.start - hint).abs() >= _reanchorDelta) {
+      if (range.start < hint || (range.start - hint).abs() >= _reanchorDelta) {
+        _seekGeneration++;
         _logicalOffset = range.start;
-        readWindow?.seek(range.start, held: false);
-        if (_governor != null) unawaited(_governor!.seekTo(range.start));
+        _lastThroughOffset = null;
+        _sinceThrough
+          ..stop()
+          ..reset();
+        readWindow?.seek(range.start, held: _available.containsRange(range));
+        if (_governor != null) {
+          unawaited(_governor!.seekTo(range.start, authoritative: true));
+        }
       }
-      return false;
+      return true;
     }
+    return false;
+  }
+
+  bool _superseded(ByteRange range) {
+    if (_hintOffset == null) return false;
+    if (_acceptAuthoritativeSeekRead(range)) return false;
+    if (_hintOffset == null) return false;
     return !_available.containsRange(range);
   }
 
@@ -699,11 +746,17 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
         range = ByteRange(range.start, knownSize - 1);
       }
     }
+    _acceptAuthoritativeSeekRead(range);
     if (_available.containsRange(range)) return;
+    final waitReader = Object();
+    _governor?.readAt(waitReader, range.start);
     final me = _Wait(order ?? ++_waitOrder);
     if (readWindow != null && _waiters.length >= 8) {
       final oldest = _waiters.reduce((a, b) => a.order < b.order ? a : b);
-      if (oldest.order >= me.order) throw const SparseSourceSuperseded();
+      if (oldest.order >= me.order) {
+        _governor?.readDone(waitReader);
+        throw const SparseSourceSuperseded();
+      }
       _waiters.remove(oldest);
       _changed.add(null);
     }
@@ -732,16 +785,27 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
         final mine = identical(newest, me);
         if (!mine) steering = false;
         final seekGen = _seekGeneration;
-        if (mine && !steering && !_movingWindow && backend != null && jobId != null) {
+        if (_steerFloorOrder > 0 &&
+            _hintOffset == null &&
+            _hintAge.elapsed > _hintLife) {
+          _steerFloorOrder = 0;
+        }
+        final allowSteer = mine && me.order >= _steerFloorOrder;
+        if (allowSteer &&
+            !steering &&
+            !_movingWindow &&
+            backend != null &&
+            jobId != null) {
           // A player range can run to EOF. Only demand the next chunk.
           steering = true;
           unawaited(_steer(readWindow == null ? downloadRange ?? range : range, generation: seekGen));
         }
-        if (mine) await _unstick(range, generation: seekGen);
+        if (allowSteer) await _unstick(range, generation: seekGen);
         await _changeOrTick();
       }
       timing?.mark('read at ${range.start} waited ${waited.elapsedMilliseconds} ms');
     } finally {
+      _governor?.readDone(waitReader);
       _waiters.remove(me);
       if (_waiters.isEmpty) {
         _idle.stop();
@@ -912,6 +976,7 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
     // 2026-11-08 G8b). Only a seek to missing bytes ends the reads it left behind.
     final held = _available.containsRange(ByteRange(start, (start + 1024 * 1024 - 1).clamp(start, size - 1)));
     _hintOffset = held ? null : start;
+    if (!held) _steerFloorOrder = _waitOrder + 1;
     _hintAge
       ..reset()
       ..start();
@@ -930,7 +995,10 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
     // The window change goes first: the governor's evaluation can sit behind
     // a long status copy, and the seek must not wait for it.
     await Future.wait([
-      backend!.changeWindow(jobId!, ByteRange(start, end)),
+      (() async {
+        if (_disposed || gen != _seekGeneration) return;
+        await backend!.changeWindow(jobId!, ByteRange(start, end));
+      })(),
       if (_governor != null) _governor!.seekTo(start),
     ]);
   }

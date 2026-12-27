@@ -64,7 +64,22 @@ class _StatsPopoverState extends State<StatsPopover> {
 
   List<(String, String)> _rows(PlayerStatsSnapshot snap) {
     final t = snap.transport;
-    if (t == null) return const [];
+    if (t == null) {
+      final source = widget.controller.source;
+      if (source.hasTransferStats) return const [];
+      final scheme = source.uri?.scheme;
+      final protocol = scheme == 'https'
+          ? 'HTTPS'
+          : scheme == 'http'
+          ? 'HTTP/1.1'
+          : statsUnknown;
+      return [
+        if (source.providerName != null && source.providerName!.isNotEmpty)
+          ('Provider', source.providerName!),
+        if (source.uri?.host.isNotEmpty ?? false) ('Host', source.uri!.host),
+        ('Protocol', protocol),
+      ];
+    }
     final torrent = t.torrent;
     return [
       ('Download speed', formatSpeed(t.downloadBytesPerSecond)),

@@ -4,8 +4,127 @@
 // variant itself and hands mpv a master playlist of just that variant and its
 // group's audio renditions (each stays a selectable track). Subtitle renditions stay out of
 // it: FFmpeg's HLS demuxer would read every WebVTT segment at open (hls_subtitles.dart).
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+
+/// Maximum age of a persisted HLS bandwidth estimate before cold-start fallback.
+const Duration hlsBandwidthMaxAge = Duration(days: 7);
+
+/// Age after which a persisted HLS bandwidth estimate begins decaying smoothly.
+const Duration hlsBandwidthDecayStart = Duration(days: 1);
+
+/// Maximum height and bitrate allowed on a cold start (no fresh `< 7 d` estimate)
+/// so playback avoids stalling on heavy 4K initial probes before `HlsAbr` ramps.
+const int coldStartMaxHeight = 1080;
+const int coldStartMaxBandwidth = 6000000;
+
+/// One persisted per-host EWMA throughput estimate.
+final class HlsBandwidthRecord {
+  const HlsBandwidthRecord({
+    required this.bitsPerSecond,
+    required this.updatedAt,
+  });
+
+  final double bitsPerSecond;
+  final DateTime updatedAt;
+}
+
+/// Lightweight JSON-backed cache for per-host HLS EWMA throughput estimates
+/// with 7-day expiry and smooth staleness decay.
+final class HlsBandwidthStore {
+  HlsBandwidthStore(this.file);
+
+  final File file;
+  final Map<String, HlsBandwidthRecord> _records = {};
+  Future<void> _writeTail = Future<void>.value();
+
+  /// Loads persisted entries from [file], discarding expired (`>= 7 d`) or
+  /// malformed entries safely.
+  Future<void> load({DateTime? now}) async {
+    if (!await file.exists()) return;
+    try {
+      final raw = jsonDecode(await file.readAsString());
+      if (raw is! Map) return;
+      final clock = (now ?? DateTime.now()).toUtc();
+      _records.clear();
+      for (final entry in raw.entries) {
+        final host = entry.key;
+        final value = entry.value;
+        if (host is! String || value is! Map) continue;
+        final bps = (value['bps'] as num?)?.toDouble();
+        final updatedMs = (value['updatedAtMs'] as num?)?.toInt();
+        if (bps == null || !bps.isFinite || bps <= 0 || updatedMs == null) {
+          continue;
+        }
+        final updatedAt = DateTime.fromMillisecondsSinceEpoch(
+          updatedMs,
+          isUtc: true,
+        );
+        if (clock.difference(updatedAt) >= hlsBandwidthMaxAge) continue;
+        _records[host] = HlsBandwidthRecord(
+          bitsPerSecond: bps,
+          updatedAt: updatedAt,
+        );
+      }
+    } on Object {
+      // Corrupt or unreadable cache falls back cleanly to cold-start caps.
+    }
+  }
+
+  /// Persists the current in-memory map atomically to [file].
+  Future<void> save() {
+    final snapshot = <String, Map<String, Object>>{
+      for (final entry in _records.entries)
+        entry.key: {
+          'bps': entry.value.bitsPerSecond,
+          'updatedAtMs': entry.value.updatedAt.toUtc().millisecondsSinceEpoch,
+        },
+    };
+    _writeTail = _writeTail.then((_) async {
+      try {
+        await file.parent.create(recursive: true);
+        final tmp = File('${file.path}.tmp');
+        await tmp.writeAsString(jsonEncode(snapshot), flush: true);
+        await tmp.rename(file.path);
+      } on Object {
+        // Non-fatal: cache persistence never interrupts playback.
+      }
+    });
+    return _writeTail;
+  }
+
+  void record(String host, double bitsPerSecond, {DateTime? now}) {
+    if (host.isEmpty || !bitsPerSecond.isFinite || bitsPerSecond <= 0) return;
+    _records[host] = HlsBandwidthRecord(
+      bitsPerSecond: bitsPerSecond,
+      updatedAt: (now ?? DateTime.now()).toUtc(),
+    );
+    unawaited(save());
+  }
+
+  /// Returns the effective bandwidth estimate for [host] at [now], or `null`
+  /// when absent or older than [hlsBandwidthMaxAge] (7 days). Entries older
+  /// than [hlsBandwidthDecayStart] decay linearly to 50% at 7 days.
+  double? estimateFor(String host, {DateTime? now}) {
+    final entry = _records[host];
+    if (entry == null) return null;
+    final age = (now ?? DateTime.now()).toUtc().difference(entry.updatedAt);
+    if (age >= hlsBandwidthMaxAge) {
+      _records.remove(host);
+      return null;
+    }
+    if (age <= hlsBandwidthDecayStart) return entry.bitsPerSecond;
+    final windowUs =
+        hlsBandwidthMaxAge.inMicroseconds -
+        hlsBandwidthDecayStart.inMicroseconds;
+    final elapsedUs = age.inMicroseconds - hlsBandwidthDecayStart.inMicroseconds;
+    final fraction = (elapsedUs / windowUs).clamp(0.0, 1.0);
+    return entry.bitsPerSecond * (1.0 - 0.5 * fraction);
+  }
+
+  void clear() => _records.clear();
+}
 
 class HlsRendition {
   const HlsRendition({required this.uri, this.name, this.language, this.isDefault = false});
@@ -86,20 +205,57 @@ HlsMaster? parseHlsMaster(String text, Uri base) {
   return variants.isEmpty ? null : HlsMaster(variants, audio, subtitles);
 }
 
-/// Speed (bit/s) the connection to a server last measured, kept while the app runs.
-// ponytail: in memory only; save it with the settings if starts after a restart should use it too.
-final Map<String, double> _knownSpeeds = {};
+/// Speed (bit/s) the connection to a server last measured, persisted when
+/// [configureHlsBandwidthStore] attaches an app-cache store.
+final Map<String, HlsBandwidthRecord> _knownSpeeds = {};
+HlsBandwidthStore? _bandwidthStore;
 
-void rememberHlsSpeed(String host, double bitsPerSecond) => _knownSpeeds[host] = bitsPerSecond;
+/// Attaches (or detaches when `null`) the persistent HLS bandwidth store.
+void configureHlsBandwidthStore(HlsBandwidthStore? store) {
+  _bandwidthStore = store;
+}
 
-double? knownHlsSpeed(String host) => _knownSpeeds[host];
+/// Clears in-memory speed estimates (primarily for isolated tests).
+void clearKnownHlsSpeeds() {
+  _knownSpeeds.clear();
+}
+
+void rememberHlsSpeed(String host, double bitsPerSecond, {DateTime? now}) {
+  if (host.isEmpty || !bitsPerSecond.isFinite || bitsPerSecond <= 0) return;
+  final timestamp = (now ?? DateTime.now()).toUtc();
+  _knownSpeeds[host] = HlsBandwidthRecord(
+    bitsPerSecond: bitsPerSecond,
+    updatedAt: timestamp,
+  );
+  _bandwidthStore?.record(host, bitsPerSecond, now: timestamp);
+}
+
+double? knownHlsSpeed(String host, {DateTime? now}) {
+  final stored = _bandwidthStore?.estimateFor(host, now: now);
+  if (stored != null) return stored;
+  final entry = _knownSpeeds[host];
+  if (entry == null) return null;
+  final age = (now ?? DateTime.now()).toUtc().difference(entry.updatedAt);
+  if (age >= hlsBandwidthMaxAge) {
+    _knownSpeeds.remove(host);
+    return null;
+  }
+  if (age <= hlsBandwidthDecayStart) return entry.bitsPerSecond;
+  final windowUs =
+      hlsBandwidthMaxAge.inMicroseconds - hlsBandwidthDecayStart.inMicroseconds;
+  final elapsedUs = age.inMicroseconds - hlsBandwidthDecayStart.inMicroseconds;
+  final fraction = (elapsedUs / windowUs).clamp(0.0, 1.0);
+  return entry.bitsPerSecond * (1.0 - 0.5 * fraction);
+}
 
 /// Part of a measured speed a start variant may use.
 const startSpeedShare = 0.7;
 
 /// The start variant. With a measured [speed] (bit/s): the highest bandwidth that fits [startSpeedShare] of it
-/// (the lowest variant when none does). Otherwise the height closest to 720 (the lower one on a tie, the
-/// highest bandwidth among equals); without any RESOLUTION, the middle bandwidth.
+/// (the lowest variant when none does). Otherwise (cold start, no fresh `< 7 d` estimate) cap below heavy 4K
+/// streams (`<= 1080p` / `<= 6 Mbps` fast-start tier) and pick the height closest to 720 (lower on a tie,
+/// higher bandwidth among equals); without any RESOLUTION, pick the middle capped bandwidth (or lowest when
+/// every variant exceeds the cold-start cap).
 HlsVariant pickVariant(HlsMaster master, {double? speed}) {
   if (speed != null) {
     final byBandwidth = [...master.variants]..sort((a, b) => a.bandwidth - b.bandwidth);
@@ -108,10 +264,19 @@ HlsVariant pickVariant(HlsMaster master, {double? speed}) {
   final sized = master.variants.where((v) => v.height != null).toList();
   if (sized.isEmpty) {
     final byBandwidth = [...master.variants]..sort((a, b) => a.bandwidth - b.bandwidth);
-    return byBandwidth[(byBandwidth.length - 1) ~/ 2];
+    final capped = byBandwidth.where((v) => v.bandwidth <= coldStartMaxBandwidth).toList();
+    if (capped.isEmpty) return byBandwidth.first;
+    return capped[(capped.length - 1) ~/ 2];
   }
+  final non4k = sized.where((v) => v.height! <= coldStartMaxHeight).toList();
+  if (non4k.isEmpty) {
+    final byBandwidth = [...sized]..sort((a, b) => a.bandwidth - b.bandwidth);
+    return byBandwidth.first;
+  }
+  final fastStart = non4k.where((v) => v.bandwidth <= coldStartMaxBandwidth).toList();
+  final pool = fastStart.isNotEmpty ? fastStart : non4k;
   int distance(HlsVariant v) => (v.height! - startHeight).abs();
-  return sized.reduce((a, b) {
+  return pool.reduce((a, b) {
     if (distance(a) != distance(b)) return distance(a) < distance(b) ? a : b;
     if (a.height != b.height) return a.height! < b.height! ? a : b;
     return b.bandwidth > a.bandwidth ? b : a;

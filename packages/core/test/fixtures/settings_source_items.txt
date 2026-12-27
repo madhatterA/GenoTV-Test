@@ -65,6 +65,7 @@
 6 | Adv: connection timeout / retry count
 6 | Adv: DNS / proxy
 6 | Exp: user-agent / custom HTTP headers / TLS options
+7 | Download retention
 7 | Bandwidth limit
 7 | Adv: torrent up/down limits
 7 | Adv: connection/peer limits

@@ -35,9 +35,7 @@ class KnabenSearch {
     );
     // Non-200 and network errors throw from ProviderHttp (not returned as []).
     final body = await http.getText(url, headers: {'User-Agent': _userAgent});
-    Future<dom.Document> parseBody(String payload) =>
-        Isolate.run(() => parser.parse(payload));
-    final document = await parseBody(body!);
+    final document = await _parseHtmlInIsolate(body!);
     if (document.querySelector('table') == null) {
       throw const ContentSourceFailure.invalidResponse(
         'Knaben page has no results table',
@@ -82,3 +80,6 @@ class KnabenSearch {
     return results;
   }
 }
+
+Future<dom.Document> _parseHtmlInIsolate(String payload) =>
+    Isolate.run(() => parser.parse(payload));

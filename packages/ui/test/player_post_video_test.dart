@@ -270,4 +270,87 @@ void main() {
       );
     },
   );
+
+  testWidgets(
+    'UpNextCornerCard appears in last 45s, pauses when controls open, cancels cleanly, and respects RTL',
+    (tester) async {
+      final controller = FakePlaybackController()
+        ..setDuration(const Duration(minutes: 10))
+        ..advanceTo(const Duration(minutes: 9, seconds: 20));
+      addTearDown(controller.dispose);
+      var playNextCalls = 0;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: AppStrings.localizationsDelegates,
+          supportedLocales: AppStrings.supportedLocales,
+          theme: AppTheme.dark(tv: false),
+          home: Directionality(
+            textDirection: TextDirection.rtl,
+            child: PlayerScreen(
+              controller: controller,
+              videoSurface: const FakeVideoSurface(),
+              setSystemUiMode: (_) async {},
+              formFactor: FormFactor.desktop,
+              nextTitle: 'Episode 2',
+              nextEyebrow: 'S1 • E2',
+              onPlayNext: () => playNextCalls++,
+            ),
+          ),
+        ),
+      );
+      await controller.play();
+      await tester.pump();
+
+      final card = find.byKey(const ValueKey<String>('up-next-corner-card'));
+      expect(card, findsOneWidget);
+      // RTL anchors the card to the trailing (left) side.
+      final positioned = tester.widget<PositionedDirectional>(
+        find.ancestor(
+          of: card,
+          matching: find.byType(PositionedDirectional),
+        ).first,
+      );
+      expect(positioned.end, isNotNull);
+      expect(playNextCalls, 0);
+
+      // While controls rail is visible, countdown is paused.
+      await tester.pump(const Duration(seconds: 12));
+      expect(playNextCalls, 0);
+
+      // Cancel dismisses the card without calling onPlayNext.
+      await tester.tap(
+        find.byKey(const ValueKey<String>('up-next-corner-cancel')),
+      );
+      await tester.pump();
+      expect(card, findsNothing);
+      expect(playNextCalls, 0);
+    },
+  );
+
+  testWidgets(
+    'UpNextCornerCard auto-triggers onPlayNext only after 10s countdown when hidden',
+    (tester) async {
+      var playNextCalls = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: AppStrings.localizationsDelegates,
+          supportedLocales: AppStrings.supportedLocales,
+          theme: AppTheme.dark(tv: false),
+          home: Scaffold(
+            body: UpNextCornerCard(
+              title: 'Episode 3',
+              eyebrow: 'S1 • E3',
+              onPlayNext: () => playNextCalls++,
+              onCancel: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(seconds: 9));
+      expect(playNextCalls, 0);
+      await tester.pump(const Duration(seconds: 1));
+      expect(playNextCalls, 1);
+    },
+  );
 }

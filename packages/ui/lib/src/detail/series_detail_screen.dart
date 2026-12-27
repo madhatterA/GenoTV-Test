@@ -3,11 +3,14 @@ import 'dart:async';
 import 'package:contracts/contracts.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:phosphor_flutter/phosphor_flutter.dart';
 
 import '../components/ambient_background.dart';
 import '../components/app_chip.dart';
+import '../components/app_icon_button.dart';
 import '../focus/focus_memory.dart';
 import '../l10n/app_text.dart' show isFarsi;
+import '../l10n_gen/app_strings.dart';
 import '../navigation/page_entry_focus.dart';
 import '../navigation/page_back_button.dart';
 import '../platform/adaptive_behavior.dart';
@@ -30,16 +33,22 @@ class SeriesDetailScreen extends StatefulWidget {
     required this.onPlay,
     this.onShowEpisodeDetails,
     this.onToggleWatched,
+    this.onToggleEpisodeWatched,
+    this.onMarkSeasonWatched,
     this.onToggleWatchlist,
     this.onInfo,
     this.onTrailerTap,
     this.onLinkTap,
     this.onCastTap,
     this.loading = false,
+    this.heroTag,
     super.key,
   });
 
   final MovieDetailPresentation presentation;
+
+  /// Optional unique route-scoped Hero tag for non-TV poster transitions.
+  final String? heroTag;
   final SeriesViewModel viewModel;
   final ValueChanged<SeriesEpisode> onPlay;
   final ValueChanged<SeriesEpisode>? onShowEpisodeDetails;
@@ -48,6 +57,8 @@ class SeriesDetailScreen extends StatefulWidget {
   /// `MovieDetailScreen` (`movie_detail_screen.dart:39-42`) — series detail
   /// shares the same resting-state rule, not a series-specific dim.
   final VoidCallback? onToggleWatched;
+  final ValueChanged<SeriesEpisode>? onToggleEpisodeWatched;
+  final ValueChanged<int>? onMarkSeasonWatched;
   final VoidCallback? onToggleWatchlist;
   final VoidCallback? onInfo;
   final ValueChanged<MediaItem>? onTrailerTap;
@@ -282,6 +293,7 @@ class SeriesDetailScreenState extends State<SeriesDetailScreen> {
                         onKeyEvent: _enterChips,
                         child: DetailHero(
                           presentation: presentation,
+                          heroTag: widget.heroTag,
                           playFocusNode: _playFocusNode,
                           onPlay: _handlePlayTop,
                           onTrailer:
@@ -295,38 +307,90 @@ class SeriesDetailScreenState extends State<SeriesDetailScreen> {
                     SliverToBoxAdapter(child: SizedBox(height: rowGap)),
                     ListenableBuilder(
                       listenable: widget.viewModel,
-                      builder: (_, _) => SliverMainAxisGroup(
-                        slivers: <Widget>[
-                          SliverToBoxAdapter(
-                            child: Focus(
-                              canRequestFocus: false,
-                              skipTraversal: true,
-                              includeSemantics: false,
-                              onKeyEvent: _exitChipsUp,
-                              child: SeasonSelector(
-                                key: _seasonSelectorKey,
-                                seasons: widget.viewModel.seasons,
-                                selected: widget.viewModel.selectedSeason,
-                                onSelected: widget.viewModel.selectSeason,
-                                padding: EdgeInsets.symmetric(horizontal: gutter),
-                                groupNode: _chipsNode,
+                      builder: (_, _) {
+                        final selectedSeason = widget.viewModel.season;
+                        final showMarkButton =
+                            widget.onMarkSeasonWatched != null &&
+                            widget.viewModel.selectedSeason != null;
+                        final allWatched = selectedSeason?.allWatched ?? false;
+                        final canToggleSeason =
+                            !widget.viewModel.seasonLoading &&
+                            selectedSeason != null &&
+                            selectedSeason.loaded &&
+                            selectedSeason.episodes.isNotEmpty;
+                        final strings = AppStrings.of(context);
+                        return SliverMainAxisGroup(
+                          slivers: <Widget>[
+                            SliverToBoxAdapter(
+                              child: Focus(
+                                canRequestFocus: false,
+                                skipTraversal: true,
+                                includeSemantics: false,
+                                onKeyEvent: _exitChipsUp,
+                                child: Row(
+                                  children: <Widget>[
+                                    Expanded(
+                                      child: SeasonSelector(
+                                        key: _seasonSelectorKey,
+                                        seasons: widget.viewModel.seasons,
+                                        selected:
+                                            widget.viewModel.selectedSeason,
+                                        onSelected:
+                                            widget.viewModel.selectSeason,
+                                        padding: EdgeInsetsDirectional.only(
+                                          start: gutter,
+                                          end: showMarkButton ? 0 : gutter,
+                                        ),
+                                        groupNode: _chipsNode,
+                                      ),
+                                    ),
+                                    if (showMarkButton) ...<Widget>[
+                                      const SizedBox(width: RivuletSpacing.s8),
+                                      Padding(
+                                        padding: EdgeInsetsDirectional.only(
+                                          end: gutter,
+                                        ),
+                                        child: AppIconButton(
+                                          key: const ValueKey<String>(
+                                            'mark-season-watched',
+                                          ),
+                                          icon: allWatched
+                                              ? PhosphorIconsRegular.eyeSlash
+                                              : PhosphorIconsRegular.eye,
+                                          size: RivuletControlSize.s,
+                                          semanticLabel: allWatched
+                                              ? strings.menu_markUnwatched
+                                              : strings
+                                                    .detail_markSeasonWatched,
+                                          onActivate: canToggleSeason
+                                              ? () => widget
+                                                    .onMarkSeasonWatched!(
+                                                  selectedSeason.number,
+                                                )
+                                              : null,
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
                               ),
                             ),
-                          ),
-                          const SliverToBoxAdapter(
-                            child: SizedBox(height: RivuletSpacing.s12),
-                          ),
-                          _EpisodeList(
-                            season: widget.viewModel.season,
-                            loading: widget.viewModel.seasonLoading,
-                            gutter: gutter,
-                            onFocused: widget.viewModel.focusEpisode,
-                            onPlay: widget.onPlay,
-                            onShowDetails: widget.onShowEpisodeDetails,
-                            onUpFromFirst: _focusSelectedSeasonChip,
-                          ),
-                        ],
-                      ),
+                            const SliverToBoxAdapter(
+                              child: SizedBox(height: RivuletSpacing.s12),
+                            ),
+                            _EpisodeList(
+                              season: selectedSeason,
+                              loading: widget.viewModel.seasonLoading,
+                              gutter: gutter,
+                              onFocused: widget.viewModel.focusEpisode,
+                              onPlay: widget.onPlay,
+                              onShowDetails: widget.onShowEpisodeDetails,
+                              onToggleWatched: widget.onToggleEpisodeWatched,
+                              onUpFromFirst: _focusSelectedSeasonChip,
+                            ),
+                          ],
+                        );
+                      },
                     ),
                     SliverToBoxAdapter(
                       child: Padding(
@@ -373,6 +437,7 @@ class _EpisodeList extends StatelessWidget {
     required this.onFocused,
     required this.onPlay,
     required this.onShowDetails,
+    this.onToggleWatched,
     this.onUpFromFirst,
   });
 
@@ -384,6 +449,7 @@ class _EpisodeList extends StatelessWidget {
   final ValueChanged<SeriesEpisode> onFocused;
   final ValueChanged<SeriesEpisode> onPlay;
   final ValueChanged<SeriesEpisode>? onShowDetails;
+  final ValueChanged<SeriesEpisode>? onToggleWatched;
   final bool Function()? onUpFromFirst;
 
   @override
@@ -394,6 +460,7 @@ class _EpisodeList extends StatelessWidget {
         sliver: SliverToBoxAdapter(
           child: DetailSkeleton(
             loading: true,
+            ignorePointers: true,
             child: Column(
               children: <Widget>[
                 for (var i = 0; i < 3; i++) ...<Widget>[
@@ -436,6 +503,9 @@ class _EpisodeList extends StatelessWidget {
             onShowDetails: onShowDetails == null
                 ? null
                 : () => onShowDetails!(episode),
+            onToggleWatched: onToggleWatched == null
+                ? null
+                : () => onToggleWatched!(episode),
           );
           if (index != 0 || onUpFromFirst == null) return row;
           return Focus(

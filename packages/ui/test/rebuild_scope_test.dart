@@ -1,4 +1,3 @@
-import 'package:contracts/contracts.dart';
 import 'package:contracts/fakes.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
@@ -45,7 +44,12 @@ void main() {
     // Before: 71.5 widgets per tick (whole chrome). After: 5.
     expect(rebuilt.length / 10, lessThanOrEqualTo(5), reason: '$counts');
     expect(counts.keys, isNot(contains('PlayerDesktopPill')));
+    expect(counts.keys, isNot(contains('FakeVideoSurface')));
     expect(counts.keys, contains('ProgressRail'));
+    expect(
+      find.byKey(const ValueKey<String>('player-progress-repaint-boundary')),
+      findsOneWidget,
+    );
   });
 
   testWidgets('an input-mode switch rebuilds only focus-ring widgets', (
