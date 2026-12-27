@@ -3445,4 +3445,8 @@ class AppStringsFa extends AppStrings {
 
   @override
   String get state_switchSource => 'تغییر منبع';
+
+  @override
+  String get providers_valaMovieSingleSessionNote =>
+      'توجه: والامووی تنها اجازه یک نشست فعال را به‌طور همزمان می‌دهد. پیش از ورود در اینجا، ابتدا از حساب والامووی در مرورگر وب خود خارج شوید.';
 }

@@ -6119,6 +6119,12 @@ abstract class AppStrings {
   /// In en, this message translates to:
   /// **'Switch source'**
   String get state_switchSource;
+
+  /// No description provided for @providers_valaMovieSingleSessionNote.
+  ///
+  /// In en, this message translates to:
+  /// **'Note: ValaMovie only allows one active session at a time. Log out of ValaMovie in your web browser before signing in here.'**
+  String get providers_valaMovieSingleSessionNote;
 }
 
 class _AppStringsDelegate extends LocalizationsDelegate<AppStrings> {

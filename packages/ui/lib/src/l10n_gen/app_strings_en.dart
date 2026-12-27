@@ -3424,4 +3424,8 @@ class AppStringsEn extends AppStrings {
 
   @override
   String get state_switchSource => 'Switch source';
+
+  @override
+  String get providers_valaMovieSingleSessionNote =>
+      'Note: ValaMovie only allows one active session at a time. Log out of ValaMovie in your web browser before signing in here.';
 }

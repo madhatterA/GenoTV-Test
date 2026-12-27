@@ -1022,5 +1022,6 @@
   "filter_decadeClassic": "کلاسیک",
   "filter_genres": "ژانرها",
   "filter_content": "محتوا",
-  "state_switchSource": "تغییر منبع"
+  "state_switchSource": "تغییر منبع",
+  "providers_valaMovieSingleSessionNote": "توجه: والامووی تنها اجازه یک نشست فعال را به‌طور همزمان می‌دهد. پیش از ورود در اینجا، ابتدا از حساب والامووی در مرورگر وب خود خارج شوید."
 }

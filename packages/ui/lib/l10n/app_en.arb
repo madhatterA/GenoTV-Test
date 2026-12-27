@@ -2240,5 +2240,6 @@
   "filter_decadeClassic": "Classic",
   "filter_genres": "Genres",
   "filter_content": "Content",
-  "state_switchSource": "Switch source"
+  "state_switchSource": "Switch source",
+  "providers_valaMovieSingleSessionNote": "Note: ValaMovie only allows one active session at a time. Log out of ValaMovie in your web browser before signing in here."
 }

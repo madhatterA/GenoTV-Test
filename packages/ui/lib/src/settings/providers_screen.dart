@@ -1105,12 +1105,46 @@ class _CaptchaLoginDialogState extends State<_CaptchaLoginDialog> {
   @override
   Widget build(BuildContext context) {
     final strings = AppStrings.of(context);
-    final styles = RivuletTokens.of(context).typeStyles;
+    final tokens = RivuletTokens.of(context);
+    final styles = tokens.typeStyles;
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         AppText(strings.providers_signInTo(widget.name), style: styles.title),
+        if (widget.providerId == 'valamovie') ...[
+          const SizedBox(height: RivuletSpacing.s12),
+          Container(
+            key: const ValueKey<String>('valamovie-single-session-note'),
+            padding: const EdgeInsets.all(RivuletSpacing.s12),
+            decoration: BoxDecoration(
+              color: tokens.colors.accent.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: tokens.colors.accent.withValues(alpha: 0.45),
+              ),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  PhosphorIconsRegular.warningCircle,
+                  size: 18,
+                  color: tokens.colors.accent,
+                ),
+                const SizedBox(width: RivuletSpacing.s8),
+                Expanded(
+                  child: AppText(
+                    strings.providers_valaMovieSingleSessionNote,
+                    style: styles.body.copyWith(
+                      color: tokens.colors.textPrimary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
         const SizedBox(height: RivuletSpacing.s16),
         AppTextField(
           key: ValueKey<String>('${widget.providerId}-user'),
