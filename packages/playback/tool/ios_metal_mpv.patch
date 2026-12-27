@@ -255,7 +255,7 @@
 +};
 --- a/video/out/hwdec/hwdec_videotoolbox_vk.m
 +++ b/video/out/hwdec/hwdec_videotoolbox_vk.m
-@@ -0,0 +1,161 @@
+@@ -0,0 +1,162 @@
 +#include <CoreVideo/CoreVideo.h>
 +#include <Metal/Metal.h>
 +#include <libavutil/hwcontext.h>
