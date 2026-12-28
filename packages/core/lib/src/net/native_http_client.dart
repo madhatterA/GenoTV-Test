@@ -1,22 +1,25 @@
 import 'dart:io';
 
-import 'package:cronet_http/cronet_http.dart';
-import 'package:cupertino_http/cupertino_http.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
 
-/// Native HTTP transport backend selected for the current runtime platform.
+/// HTTP transport backend selected for the current runtime platform.
+///
+/// Empirical Iran-ISP probing (`research/iran-network.md`) proved that QUIC/H3
+/// is blocked and HTTP/2 multiplexing (enforced by `CronetClient` on Android
+/// and `CupertinoClient` on Apple) suffers 80%–100% loss without VPN, while
+/// HTTP/1.1 `keep-alive` suffers 40%–50% loss. All platforms therefore use
+/// `dart:io` [IOClient] over HTTP/1.1 with `Connection: close`
+/// (`persistentConnection = false`).
 enum NativeHttpBackend {
-  /// Apple `NSURLSession` via `cupertino_http` (HTTP/2, HTTP/3/QUIC, TLS 1.3,
-  /// 0-RTT, and OS proxy/VPN handling on macOS, iOS, and tvOS).
+  /// Disabled legacy Apple `NSURLSession` backend (kept only for enum stability).
   cupertino,
 
-  /// Chromium Cronet via `cronet_http` (HTTP/2, HTTP/3/QUIC, TLS 1.3, 0-RTT,
-  /// and Brotli on Android).
+  /// Disabled legacy Android Chromium Cronet backend (kept only for enum stability).
   cronet,
 
-  /// `dart:io` [IOClient] fallback (Windows, Linux, and headless `flutter test`).
+  /// `dart:io` [IOClient] over HTTP/1.1 with `Connection: close` (all platforms).
   io,
 }
 
@@ -29,6 +32,7 @@ final class NativeHttpClientConfig {
     this.userAgent,
     this.useCache = true,
     this.autoUncompress = true,
+    this.persistentConnection = false,
   });
 
   final Duration connectTimeout;
@@ -37,95 +41,79 @@ final class NativeHttpClientConfig {
   final String? userAgent;
   final bool useCache;
   final bool autoUncompress;
+
+  /// When `false` (the default), every outgoing request sets
+  /// `persistentConnection = false` and `Connection: close` so each request
+  /// uses a fresh HTTP/1.1 TCP+TLS connection and never accumulates bytes
+  /// across keep-alive sockets.
+  final bool persistentConnection;
 }
 
 /// Signature for overriding [createNativeHttpClient] in tests.
 typedef NativeHttpClientFactory =
     http.Client Function(NativeHttpClientConfig config);
 
-/// Optional test hook overriding native HTTP client creation across packages.
+/// Optional test hook overriding HTTP client creation across packages.
 @visibleForTesting
 NativeHttpClientFactory? nativeHttpClientFactoryOverride;
 
-/// True when running inside the headless `flutter test` VM harness where native
-/// Objective-C/JNI HTTP plugins are not loaded.
+/// True when running inside the headless `flutter test` VM harness.
 bool get isHeadlessFlutterTest =>
     Platform.environment.containsKey('FLUTTER_TEST');
 
-/// Selects the [NativeHttpBackend] for [operatingSystem] (defaults to
-/// [Platform.operatingSystem]).
-///
-/// In headless `flutter test` runs ([isTest] defaults to
-/// [isHeadlessFlutterTest]), this always returns [NativeHttpBackend.io] so unit
-/// tests never crash loading native Objective-C or JNI bindings.
+/// Always returns [NativeHttpBackend.io] across all platforms (Android, iOS,
+/// macOS, Windows, Linux, tvOS, and headless tests) so HTTP/1.1 with
+/// `Connection: close` is honored consistently everywhere.
 NativeHttpBackend resolveNativeHttpBackend({
   String? operatingSystem,
   bool? isTest,
-}) {
-  if (isTest ?? isHeadlessFlutterTest) {
-    return NativeHttpBackend.io;
+}) => NativeHttpBackend.io;
+
+/// `dart:io` [IOClient] subclass that enforces HTTP/1.1 `Connection: close`
+/// (`persistentConnection = false`) on every outgoing request when
+/// [persistentConnection] is `false`.
+final class ClosingIoClient extends IOClient {
+  ClosingIoClient(super.inner, {this.persistentConnection = false});
+
+  final bool persistentConnection;
+
+  @override
+  Future<IOStreamedResponse> send(http.BaseRequest request) {
+    if (!persistentConnection) {
+      request.persistentConnection = false;
+      request.headers[HttpHeaders.connectionHeader] = 'close';
+    }
+    return super.send(request);
   }
-  return switch (operatingSystem ?? Platform.operatingSystem) {
-    'macos' || 'ios' || 'tvos' => NativeHttpBackend.cupertino,
-    'android' => NativeHttpBackend.cronet,
-    _ => NativeHttpBackend.io,
-  };
 }
 
-/// Builds a [CupertinoClient] backed by Apple's `NSURLSession` for HTTP/2,
-/// HTTP/3 (QUIC), TLS 1.3, 0-RTT, and OS proxy/VPN handling.
-http.Client _createCupertinoClient(NativeHttpClientConfig config) {
-  final sessionConfig = config.useCache
-      ? URLSessionConfiguration.defaultSessionConfiguration()
-      : URLSessionConfiguration.ephemeralSessionConfiguration();
-  sessionConfig
-    ..timeoutIntervalForRequest = config.connectTimeout
-    ..httpMaximumConnectionsPerHost = config.maxConnectionsPerHost
-    ..waitsForConnectivity = false
-    ..allowsCellularAccess = true
-    ..allowsConstrainedNetworkAccess = true
-    ..allowsExpensiveNetworkAccess = true;
-  final userAgent = config.userAgent;
-  if (userAgent != null && userAgent.isNotEmpty) {
-    sessionConfig.httpAdditionalHeaders = <String, String>{
-      'User-Agent': userAgent,
-    };
-  }
-  return CupertinoClient.fromSessionConfiguration(sessionConfig);
-}
-
-/// Builds a [CronetClient] backed by Chromium Cronet with HTTP/2, QUIC/HTTP/3,
-/// and Brotli enabled.
-http.Client _createCronetClient(NativeHttpClientConfig config) {
-  final engine = CronetEngine.build(
-    cacheMode: config.useCache ? CacheMode.memory : CacheMode.disabled,
-    cacheMaxSize: config.useCache ? 4 * 1024 * 1024 : null,
-    enableHttp2: true,
-    enableQuic: true,
-    enableBrotli: true,
-    userAgent: config.userAgent,
-  );
-  return CronetClient.fromCronetEngine(engine, closeEngine: true);
-}
-
-/// Builds the [IOClient] fallback used on Windows, Linux, headless tests, and
-/// if a native HTTP plugin fails to initialize at runtime.
+/// Builds the unified `dart:io` [IOClient] used across all platforms.
+///
+/// Configured for HTTP/1.1 with `persistentConnection = false` and
+/// `Connection: close` by default so fresh TCP+TLS sockets overlap across up to
+/// [NativeHttpClientConfig.maxConnectionsPerHost] concurrent slots without
+/// triggering per-flow DPI byte caps.
 http.Client createIoHttpClient(NativeHttpClientConfig config) {
   final io = HttpClient()
     ..connectionTimeout = config.connectTimeout
-    ..idleTimeout = config.idleTimeout
+    ..idleTimeout = config.persistentConnection
+        ? config.idleTimeout
+        : Duration.zero
     ..maxConnectionsPerHost = config.maxConnectionsPerHost
     ..autoUncompress = config.autoUncompress;
   final userAgent = config.userAgent;
   if (userAgent != null && userAgent.isNotEmpty) {
     io.userAgent = userAgent;
   }
-  return IOClient(io);
+  return ClosingIoClient(
+    io,
+    persistentConnection: config.persistentConnection,
+  );
 }
 
-/// Creates a platform-aware [http.Client] supporting HTTP/2, HTTP/3 (QUIC),
-/// and 0-RTT on Apple platforms (`cupertino_http`) and Android (`cronet_http`),
-/// with a clean [IOClient] fallback on desktop/headless test runs.
+/// Creates the unified `dart:io` HTTP/1.1 [http.Client] across all OSes
+/// (Android, iOS, macOS, Windows, tvOS, Linux) with `Connection: close`
+/// (`persistentConnection = false`) enabled by default.
 http.Client createNativeHttpClient({
   Duration connectTimeout = const Duration(seconds: 5),
   Duration idleTimeout = const Duration(seconds: 30),
@@ -133,6 +121,7 @@ http.Client createNativeHttpClient({
   String? userAgent,
   bool useCache = true,
   bool autoUncompress = true,
+  bool persistentConnection = false,
   @visibleForTesting void Function(Object error, StackTrace stack)? onFallback,
 }) {
   final config = NativeHttpClientConfig(
@@ -142,28 +131,11 @@ http.Client createNativeHttpClient({
     userAgent: userAgent,
     useCache: useCache,
     autoUncompress: autoUncompress,
+    persistentConnection: persistentConnection,
   );
   final override = nativeHttpClientFactoryOverride;
   if (override != null) {
     return override(config);
   }
-  final backend = resolveNativeHttpBackend();
-  switch (backend) {
-    case NativeHttpBackend.cupertino:
-      try {
-        return _createCupertinoClient(config);
-      } on Object catch (error, stack) {
-        onFallback?.call(error, stack);
-        return createIoHttpClient(config);
-      }
-    case NativeHttpBackend.cronet:
-      try {
-        return _createCronetClient(config);
-      } on Object catch (error, stack) {
-        onFallback?.call(error, stack);
-        return createIoHttpClient(config);
-      }
-    case NativeHttpBackend.io:
-      return createIoHttpClient(config);
-  }
+  return createIoHttpClient(config);
 }

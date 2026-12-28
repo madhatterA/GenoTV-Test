@@ -134,6 +134,17 @@ void main() {
     final name = partial.uri.pathSegments.last;
     final copy = File('${cache2.path}/$name');
     await partial.copy(copy.path);
+    final srcBlocks = Directory('${partial.path}.blocks');
+    if (await srcBlocks.exists()) {
+      final dstBlocks = Directory('${copy.path}.blocks');
+      await dstBlocks.create(recursive: true);
+      await for (final entry in srcBlocks.list()) {
+        if (entry is File) {
+          final bName = entry.uri.pathSegments.last;
+          await entry.copy('${dstBlocks.path}/$bName');
+        }
+      }
+    }
     // The kill came when only the first 8 MiB were saved as covered.
     prefix = 8 * _mib;
     await File('${copy.path}.aria2').writeAsString(

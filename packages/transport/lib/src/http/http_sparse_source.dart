@@ -14,6 +14,7 @@ import '../cache/storage_policy.dart' show isDiskFullErrno;
 import '../open_timing.dart';
 import '../server/sparse_source.dart';
 import 'aria2_backend.dart';
+import 'block_disk_store.dart';
 import 'ffi/aria2_ffi_backend.dart' show Aria2FfiBackend;
 import 'ffi/aria2_ffi_session.dart' show Aria2RamStore;
 import 'origin_lane.dart' show isPermanentAuthCause;
@@ -42,6 +43,7 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
 
   /// The stream's bytes live in this memory store instead of [file] (no disk budget, or a full disk).
   Aria2RamStore? ram;
+  late final BlockDiskStore _diskStore = BlockDiskStore(file.path);
   final HttpReadWindow? readWindow;
   @override
   int? totalBytes;
@@ -410,6 +412,8 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
             _availabilityEpoch++;
             if (store != null) {
               store.drop(range.start, range.length);
+            } else if (_diskStore.existsSync()) {
+              await _diskStore.evict(range);
             } else {
               _fs!.punchHole(file.path, range.start, range.length);
             }
@@ -860,6 +864,13 @@ class HttpSparseSource implements SparseSource, TransportStatsProvider {
             return _ReadStep(_ReadStepKind.ok, bytes);
           }
           try {
+            if (_diskStore.existsSync()) {
+              final bytes = await _diskStore.read(chunk.start, chunk.length);
+              if (bytes.length != chunk.length) {
+                return _ReadStep(_ReadStepKind.diskShort, bytes);
+              }
+              return _ReadStep(_ReadStepKind.ok, bytes);
+            }
             final handle = reader.handle ??= await file.open();
             await handle.setPosition(chunk.start);
             final bytes = await handle.read(chunk.length);

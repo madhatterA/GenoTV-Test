@@ -9,6 +9,14 @@ const builtInMetaRoute = 'https://meta.genotv.net$cataloguePath';
 const directMetaRoute = 'https://direct.genotv.net$cataloguePath';
 const imageRoutes = <String>['https://img.genotv.net'];
 
+/// Returns `true` when [host] is a GenoTV / Cloudflare / Direct endpoint that
+/// must use HTTP/1.1 `Connection: close` (`persistentConnection = false`) to
+/// avoid Iran-ISP per-flow byte-cap stalls (`research/iran-network.md`).
+bool isGenoCloseConnectionHost(String host) {
+  final lower = host.toLowerCase();
+  return lower == 'genotv.net' || lower.endsWith('.genotv.net');
+}
+
 Uri tmdbImage(String path, String size) =>
     Uri.parse('https://img.genotv.net/t/p/$size$path');
 

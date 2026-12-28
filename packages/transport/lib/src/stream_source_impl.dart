@@ -20,6 +20,7 @@ import 'cache/fs_native.dart';
 import 'cache/range_ops.dart';
 import 'cache/resume_pack.dart';
 import 'http/aria2_backend.dart';
+import 'http/block_disk_store.dart';
 import 'http/http_backend_factory.dart';
 import 'http/http_sparse_source.dart';
 import 'http/origin_lane.dart';
@@ -1897,7 +1898,12 @@ class StreamSourceImpl implements StreamSource {
       return (have: 0, total: record?.totalBytes);
     }
     final file = File(path);
-    if (!await file.exists() || await file.length() == 0) {
+    final blockStore = BlockDiskStore(path);
+    final hasBlocks = await blockStore.exists();
+    if (!hasBlocks && (!await file.exists() || await file.length() == 0)) {
+      return (have: 0, total: record.totalBytes);
+    }
+    if (hasBlocks && await blockStore.allocatedBytes() == 0) {
       return (have: 0, total: record.totalBytes);
     }
     final total = record.totalBytes;
@@ -1928,6 +1934,10 @@ class StreamSourceImpl implements StreamSource {
 
   Future<bool> _cachedHttpIsHtml(String path) async {
     try {
+      final blockStore = BlockDiskStore(path);
+      if (await blockStore.exists()) {
+        return isHtmlMediaResponse(await blockStore.read(0, 512));
+      }
       final file = await File(path).open();
       try {
         return isHtmlMediaResponse(await file.read(512));
@@ -1946,10 +1956,16 @@ class StreamSourceImpl implements StreamSource {
     if (path == null || total == null || total <= 0) return false;
     final file = File(path);
     final control = File('$path.aria2');
-    if (!await file.exists() ||
-        await file.length() < total ||
-        !await control.exists() ||
-        await File('$path.evicted').exists()) {
+    final blockStore = BlockDiskStore(path);
+    final hasBlocks = await blockStore.exists();
+    if (!await control.exists() || await File('$path.evicted').exists()) {
+      return false;
+    }
+    if (hasBlocks) {
+      if (!await blockStore.hasRange(ByteRange(0, total - 1))) {
+        return false;
+      }
+    } else if (!await file.exists() || await file.length() < total) {
       return false;
     }
     try {

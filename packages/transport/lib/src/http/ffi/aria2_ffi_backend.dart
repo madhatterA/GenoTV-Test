@@ -16,6 +16,7 @@ import '../../cache/range_ops.dart';
 import '../../cache/storage_policy.dart'
     show aria2DiskFullCode, isDiskFullErrno;
 import '../aria2_window.dart';
+import '../block_disk_store.dart';
 import '../http_options.dart';
 import '../origin_lane.dart';
 import '../range_support_probe.dart';
@@ -155,18 +156,17 @@ final class Aria2FfiBackend implements Aria2Backend {
     final control = File('$outPath.aria2');
     var reusable = false;
     // A memory download keeps nothing on disk: no partial, no coverage file.
-    if (ram == null && await control.exists() && await output.exists()) {
+    if (ram == null && await control.exists() && await job.diskStore.exists()) {
       try {
         final record =
             jsonDecode(await control.readAsString()) as Map<String, dynamic>;
         if (record['total'] == totalBytes) {
           var ranges = RangeSet.empty();
-          final length = await output.length();
           for (final pair in record['ranges'] as List) {
             final range = ByteRange(pair[0] as int, pair[1] as int);
             if (range.start < 0 ||
                 range.endInclusive >= totalBytes ||
-                range.endInclusive >= length) {
+                !await job.diskStore.hasRange(range)) {
               throw const FormatException('invalid cached HTTP range');
             }
             ranges = ranges.add(range);
@@ -181,8 +181,18 @@ final class Aria2FfiBackend implements Aria2Backend {
       }
     }
     if (!reusable && ram == null) {
+      await job.diskStore.deleteAll();
       if (await output.exists()) await output.delete();
       if (await control.exists()) await control.delete();
+      try {
+        await job.diskStore.ensureCreated();
+        // Zero-byte anchor file so CacheBudget/orphan scans track this entry
+        // cleanly while all cached bytes live in 4 MiB block files.
+        await output.create(recursive: true);
+      } on Object catch (error) {
+        if (!_isDiskFull(error)) rethrow;
+        _noteDiskFull(job);
+      }
     }
     final jobId = 'bounded-${_nextJob++}';
     _jobs[jobId] = job;
@@ -450,16 +460,12 @@ final class Aria2FfiBackend implements Aria2Backend {
   }
 
   Future<void> _runReadThrough(_Job job, _ReadThrough run) async {
-    RandomAccessFile? out;
     try {
       for (var attempt = 1; !run.cancelled; attempt++) {
         try {
-          if (job.ram == null) {
-            if (job.diskFrozen || job.closing) return;
-            out ??= await job.file.open(mode: FileMode.writeOnlyAppend);
-          }
+          if (job.ram == null && (job.diskFrozen || job.closing)) return;
           if (run.cancelled) return;
-          await _streamThrough(job, run, out);
+          await _streamThrough(job, run);
           return;
         } on TransportFailure catch (error) {
           // The origin answered for good (no range support, changed file): retrying cannot help.
@@ -492,23 +498,10 @@ final class Aria2FfiBackend implements Aria2Backend {
       }
     } finally {
       run.finished = true;
-      try {
-        await out?.close();
-      } on FileSystemException catch (error, stack) {
-        _logger?.warn(
-          'read-through file close failed',
-          error: error,
-          stack: stack,
-        );
-      }
     }
   }
 
-  Future<void> _streamThrough(
-    _Job job,
-    _ReadThrough run,
-    RandomAccessFile? out,
-  ) async {
+  Future<void> _streamThrough(_Job job, _ReadThrough run) async {
     final total = job.totalBytes!;
     while (!run.cancelled && !job.closing && run.position < total) {
       final beforePos = run.position;
@@ -557,9 +550,9 @@ final class Aria2FfiBackend implements Aria2Backend {
         } else {
           if (job.diskFrozen) return;
           beforeDiskWrite?.call('readThrough', run.position);
-          await out!.setPosition(run.position);
           if (run.cancelled || job.diskFrozen) return;
-          await out.writeFrom(chunk);
+          final bytes = chunk is Uint8List ? chunk : Uint8List.fromList(chunk);
+          await job.diskStore.write(run.position, bytes);
           if (run.cancelled) return;
         }
         final written = ByteRange(run.position, run.position + chunk.length - 1);
@@ -775,7 +768,8 @@ final class Aria2FfiBackend implements Aria2Backend {
         if (job.ram == null) beforeDiskWrite?.call('status', window.range.start);
         await window.copyAvailable(
           wanted,
-          job.ram == null ? job.file : null,
+          null,
+          destinationStore: job.ram == null ? job.diskStore : null,
           releaseCopied: true,
           shouldStop: () =>
               job.seekEpoch != epoch ||
@@ -841,14 +835,7 @@ final class Aria2FfiBackend implements Aria2Backend {
     } else {
       if (job.diskFrozen || job.closing) return;
       beforeDiskWrite?.call(start == 0 ? 'head' : 'tail', start);
-      final out = await job.file.open(mode: FileMode.writeOnlyAppend);
-      try {
-        await out.setPosition(start);
-        await out.writeFrom(bytes);
-        await out.flush();
-      } finally {
-        await out.close();
-      }
+      await job.diskStore.write(start, bytes);
     }
     final range = ByteRange(start, start + bytes.length - 1);
     job.copied = job.copied.add(range);
@@ -957,6 +944,10 @@ final class Aria2FfiBackend implements Aria2Backend {
     );
   }
 
+  /// Hard upper bound (`512 MiB`) for a single aria2 staging window so
+  /// `window.bin` offsets stay well beneath 2 GiB on 32-bit platforms.
+  static const int _maxWindowBytes = 512 * 1024 * 1024;
+
   Future<void> _queueBounded(_Job job) async {
     if (job.window != null) return;
     if (job.ram == null && job.diskFrozen) return;
@@ -970,6 +961,9 @@ final class Aria2FfiBackend implements Aria2Backend {
     var end = gapEnd != null && gapEnd < desired.endInclusive
         ? gapEnd
         : desired.endInclusive;
+    if (end > gap.start + _maxWindowBytes - 1) {
+      end = gap.start + _maxWindowBytes - 1;
+    }
     // After an outage the player is starved: a small first window keeps all
     // the bandwidth on the bytes it waits for instead of striping it over
     // eight pieces far ahead.
@@ -1242,6 +1236,7 @@ final class Aria2FfiBackend implements Aria2Backend {
             )
           : null;
       job.demand = job.desired;
+      await job.diskStore.deleteAll();
       for (final path in [
         job.file.path,
         '${job.file.path}.aria2',
@@ -1409,10 +1404,12 @@ final class Aria2FfiBackend implements Aria2Backend {
 }
 
 class _Job {
-  _Job(this.spec, this.file, this.options);
+  _Job(this.spec, this.file, this.options)
+    : diskStore = BlockDiskStore(file.path);
   final SourceSpec spec;
   TransportOptions options;
   final File file;
+  final BlockDiskStore diskStore;
   int? totalBytes;
   ByteRange? desired;
   ByteRange? demand;

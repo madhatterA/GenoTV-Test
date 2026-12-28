@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'cancel_token.dart';
+import 'geno_routes.dart';
 import 'route_table.dart';
 
 /// Provider proxy, with a direct-server door when Cloudflare is unavailable.
@@ -395,6 +396,10 @@ class BackupRouter {
             : TimeoutException('request abandoned', limit);
       }
       opened.followRedirects = false;
+      if (isGenoCloseConnectionHost(uri.host)) {
+        opened.persistentConnection = false;
+        opened.headers.set(HttpHeaders.connectionHeader, 'close');
+      }
       for (final e in headers.entries) {
         opened.headers.set(e.key, e.value);
       }

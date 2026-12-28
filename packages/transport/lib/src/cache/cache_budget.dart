@@ -8,6 +8,7 @@ import 'package:contracts/contracts.dart';
 import 'package:core/core.dart';
 
 import '../torrent/lt_ffi_session.dart' show clearResumePieces;
+import '../http/block_disk_store.dart';
 import '../torrent/piece_mapper.dart';
 import 'fs_native.dart';
 import 'resume_pack.dart';
@@ -251,11 +252,13 @@ class CacheBudget {
         }
         var bytes = await _bytes(entity);
         if (name.endsWith('.partial')) {
-          // Its control and marker files go with it.
+          // Its control, marker, and block-store files go with it.
           for (final side in ['$name.aria2', '$name.evicted']) {
             final file = File('${dir.path}/$side');
             if (await file.exists()) bytes += await _allocated(file.path);
           }
+          final blocksDir = Directory('${dir.path}/$name.blocks');
+          if (await blocksDir.exists()) bytes += await _bytes(blocksDir);
         }
         entries.add(CacheEntry(entity, mine, lastUsed, bytes, pack));
       } on PathNotFoundException {
@@ -272,9 +275,10 @@ class CacheBudget {
     final path = entry.entity.path;
     await _deleteIfPresent(entry.entity);
     if (path.endsWith('.partial')) {
-      // Its control and eviction-marker files go with it.
+      // Its control, eviction-marker, and block-store files go with it.
       await _deleteIfPresent(File('$path.aria2'));
       await _deleteIfPresent(File('$path.evicted'));
+      await _deleteIfPresent(Directory('$path.blocks'));
     }
     for (final record in entry.records) {
       await forgetRecord(record);
@@ -354,6 +358,7 @@ class CacheBudget {
           name.endsWith('.partial') ||
           name.endsWith('.partial.aria2') ||
           name.endsWith('.partial.evicted') ||
+          name.endsWith('.partial.blocks') ||
           name.startsWith('aria2-window-') ||
           name.startsWith('torrent-window-') ||
           name.startsWith('torrent-ephemeral-');
@@ -361,7 +366,12 @@ class CacheBudget {
           open.contains(name) ||
           open.contains('$name.aria2') ||
           protectedTops.contains(name) ||
-          protectedTops.any((t) => name == '$t.aria2' || name == '$t.evicted')) {
+          protectedTops.any(
+            (t) =>
+                name == '$t.aria2' ||
+                name == '$t.evicted' ||
+                name == '$t.blocks',
+          )) {
         continue;
       }
       if (name.startsWith('aria2-window-') && keys.isNotEmpty) {
@@ -371,6 +381,8 @@ class CacheBudget {
           ? name.substring(0, name.length - '.aria2'.length)
           : name.endsWith('.partial.evicted')
           ? name.substring(0, name.length - '.evicted'.length)
+          : name.endsWith('.partial.blocks')
+          ? name.substring(0, name.length - '.blocks'.length)
           : null;
       if (partial != null && await File('${dir.path}/$partial').exists()) {
         continue;
@@ -403,6 +415,8 @@ class CacheBudget {
             final sideFile = File('${dir.path}/$side');
             if (await sideFile.exists()) bytes += await _allocated(sideFile.path);
           }
+          final blocksDir = Directory('${dir.path}/$name.blocks');
+          if (await blocksDir.exists()) bytes += await _bytes(blocksDir);
         }
         freed += await remove(CacheEntry(entity, mine, lastUsed, bytes));
         removed++;
@@ -588,8 +602,14 @@ class CacheBudget {
       }),
       flush: true,
     );
+    final blockStore = BlockDiskStore(path);
+    final useBlocks = await blockStore.exists();
     for (final range in gone.ranges) {
-      fs.punchHole(path, range.start, range.length);
+      if (useBlocks) {
+        await blockStore.evict(range);
+      } else {
+        fs.punchHole(path, range.start, range.length);
+      }
     }
     return true;
   }

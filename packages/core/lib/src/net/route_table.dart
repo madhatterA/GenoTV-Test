@@ -79,8 +79,17 @@ class RouteTable {
   RouteState stateOf(String target, String route) =>
       _states[target]?[route] ?? RouteState.untested;
 
+  /// Whether [target] is defined with at most one route (no fallback to switch
+  /// to). Single-route targets such as `img.genotv.net` must never open a
+  /// 30s–60s blackout circuit breaker because there is no alternate route.
+  bool _isSingleRoute(String target) {
+    final defined = _routes[target];
+    return defined != null && defined.length <= 1;
+  }
+
   /// Current circuit-breaker state for [route] of [target].
   RouteCircuitState circuitStateOf(String target, String route) {
+    if (_isSingleRoute(target)) return RouteCircuitState.closed;
     final until = _openUntil[_key(target, route)];
     if (until == null) return RouteCircuitState.closed;
     return _now().isBefore(until)
@@ -209,7 +218,8 @@ class RouteTable {
     } else {
       _failures[key] = (_failures[key] ?? 0) + 1;
       _halfOpenProbeStartedAt.remove(key);
-      if (!_openUntil.containsKey(key) || !now.isBefore(_openUntil[key]!)) {
+      if (!_isSingleRoute(target) &&
+          (!_openUntil.containsKey(key) || !now.isBefore(_openUntil[key]!))) {
         final opens = (_openCount[key] ?? 0) + 1;
         _openCount[key] = opens;
         _openUntil[key] = now.add(_cooldownFor(opens));
@@ -222,12 +232,22 @@ class RouteTable {
   ///
   /// - Does NOT open the circuit or demote a closed route until
   ///   [failureThreshold] (`N = 3`) consecutive failures occur.
+  /// - Never opens a blackout circuit on a single-route target (no fallback
+  ///   route to switch to); keeps serving/probing instead.
   /// - If [route] was executing a half-open probe, re-opens the circuit
   ///   immediately with exponential cooldown (`30s -> 60s`).
   /// - Returns `true` when the circuit is open after this failure.
   bool markFailed(String target, String route) {
     final now = _now();
     final key = _key(target, route);
+    if (_isSingleRoute(target)) {
+      _halfOpenProbeStartedAt.remove(key);
+      _openUntil.remove(key);
+      _openCount.remove(key);
+      _failures[key] = (_failures[key] ?? 0) + 1;
+      _notify();
+      return false;
+    }
     final wasHalfOpen =
         _halfOpenProbeStartedAt.remove(key) != null ||
         circuitStateOf(target, route) == RouteCircuitState.halfOpen;

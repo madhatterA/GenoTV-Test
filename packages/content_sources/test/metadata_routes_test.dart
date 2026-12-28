@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -188,7 +189,14 @@ void main() {
 
       var now = DateTime.utc(2026, 12, 16, 12);
       final route = 'http://127.0.0.1:${server.port}$cataloguePath';
-      final table = RouteTable(now: () => now)..define(metaTarget, [route]);
+      // Circuit breaking applies only to multi-route targets (single-route
+      // tables like img.genotv.net never black out). Add a second route whose
+      // circuit is already open so this test exercises primary circuit opening
+      // and half-open probe recovery cleanly.
+      const backupRoute = 'http://127.0.0.1:1$cataloguePath';
+      final table = RouteTable(now: () => now)
+        ..define(metaTarget, [route, backupRoute])
+        ..record(metaTarget, backupRoute, RouteResult.noAnswer);
       final http = ProviderHttp(null, BackupRouter(proxyUriOf: (_) => null));
       addTearDown(http.close);
       final routes = MetadataRoutes(
@@ -469,6 +477,76 @@ void main() {
       expect(hits, 1);
       expect(table.failuresInRow(metaTarget, route), 0);
       expect(table.circuitStateOf(metaTarget, route), RouteCircuitState.closed);
+    },
+  );
+
+  test(
+    'hedged GenoMeta failover tries backup route within the same search call when primary stalls',
+    () async {
+      final primary = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final backup = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final held = <Completer<void>>[];
+      addTearDown(() async {
+        for (final c in held) {
+          if (!c.isCompleted) c.complete();
+        }
+        await primary.close(force: true);
+        await backup.close(force: true);
+      });
+
+      var primaryHits = 0;
+      var backupHits = 0;
+      primary.listen((req) async {
+        primaryHits++;
+        // Stall primary beyond hedgeDelay.
+        final c = Completer<void>();
+        held.add(c);
+        await c.future;
+        await req.response.close().catchError((Object _) {});
+      });
+      backup.listen((req) async {
+        backupHits++;
+        req.response.headers.contentType = ContentType.json;
+        req.response.write('{"media":[{"tmdb_id":7,"title":"Ray Gunn"}]}');
+        await req.response.close();
+      });
+
+      final table = RouteTable()
+        ..define(metaTarget, [
+          'http://127.0.0.1:${primary.port}$cataloguePath',
+          'http://127.0.0.1:${backup.port}$cataloguePath',
+        ]);
+      final http = ProviderHttp(null, BackupRouter(proxyUriOf: (_) => null));
+      addTearDown(http.close);
+      final routes = MetadataRoutes(
+        table,
+        http,
+        hedgeDelay: const Duration(milliseconds: 100),
+      );
+      addTearDown(routes.close);
+
+      final watch = Stopwatch()..start();
+      final result = await routes.getJson(
+        Uri.parse('https://meta.genotv.net/api/search?q=ray+gunn'),
+      );
+      watch.stop();
+
+      expect(result, {
+        'media': [
+          {'tmdb_id': 7, 'title': 'Ray Gunn'},
+        ],
+      });
+      expect(primaryHits, 1);
+      expect(backupHits, 1);
+      // Must settle rapidly via backup route rather than timing out at 12s.
+      expect(watch.elapsedMilliseconds, lessThan(2000));
+      expect(
+        table.stateOf(
+          metaTarget,
+          'http://127.0.0.1:${backup.port}$cataloguePath',
+        ).result,
+        RouteResult.working,
+      );
     },
   );
 }

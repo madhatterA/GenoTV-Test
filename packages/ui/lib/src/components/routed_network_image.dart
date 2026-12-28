@@ -95,16 +95,17 @@ class RoutedNetworkImage extends ImageProvider<RoutedNetworkImage> {
   @visibleForTesting
   static HttpClient newClient() => HttpClient()
     ..connectionTimeout = connectTimeout
+    ..idleTimeout = Duration.zero
     ..maxConnectionsPerHost = maxConnectionsPerHost;
 
   @visibleForTesting
   static http.Client newNativeClient() => createNativeHttpClient(
     connectTimeout: connectTimeout,
     maxConnectionsPerHost: maxConnectionsPerHost,
+    persistentConnection: false,
   );
 
   static final HttpClient _client = newClient();
-  static final http.Client _nativeClient = newNativeClient();
   static final BackupRouter _router = BackupRouter();
   static RouteTable _routes = RouteTable()..define(imgTarget, imageRoutes);
   static void Function(String, String)? _routeFailed;
@@ -221,12 +222,12 @@ class RoutedNetworkImage extends ImageProvider<RoutedNetworkImage> {
     try {
       final opened = await client.getUrl(uri);
       request = opened;
+      // Independent socket per request/chunk so Iran DPI cannot sum cumulative
+      // bytes across a keep-alive TCP flow.
+      opened.headers.set(HttpHeaders.connectionHeader, 'close');
+      opened.persistentConnection = false;
       if (sendRange) {
         opened.headers.set(HttpHeaders.rangeHeader, 'bytes=$start-$end');
-        opened.headers.set(HttpHeaders.connectionHeader, 'close');
-        // Independent socket per chunk so Iran DPI cannot sum cumulative bytes
-        // across a keep-alive TCP flow.
-        opened.persistentConnection = false;
       }
       if (abandoned || attemptCancel.isCancelled) {
         opened.abort();
@@ -358,12 +359,12 @@ class RoutedNetworkImage extends ImageProvider<RoutedNetworkImage> {
     });
     try {
       final opened = http.AbortableRequest('GET', uri, abortTrigger: abort.future);
+      // Independent socket per request/chunk so Iran DPI cannot sum cumulative
+      // bytes across a keep-alive TCP flow.
+      opened.headers[HttpHeaders.connectionHeader] = 'close';
+      opened.persistentConnection = false;
       if (sendRange) {
         opened.headers[HttpHeaders.rangeHeader] = 'bytes=$start-$end';
-        opened.headers[HttpHeaders.connectionHeader] = 'close';
-        // Independent socket per chunk so Iran DPI cannot sum cumulative bytes
-        // across a keep-alive TCP flow.
-        opened.persistentConnection = false;
       }
       if (abandoned || attemptCancel.isCancelled) {
         if (!abort.isCompleted) abort.complete();
@@ -1161,8 +1162,8 @@ class RoutedNetworkImage extends ImageProvider<RoutedNetworkImage> {
     final List<int> bytes;
     try {
       bytes = picture != null
-          ? await fetchTmdbWithClient(
-              _nativeClient,
+          ? await fetchTmdb(
+              _client,
               picture,
               cancel: cancel,
               priority: priority,

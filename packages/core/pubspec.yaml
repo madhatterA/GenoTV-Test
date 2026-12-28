@@ -16,5 +16,3 @@ dependencies:
     sdk: flutter
   path_provider: ^2.1.6
   http: ^1.2.2
-  cupertino_http: ^3.3.0
-  cronet_http: ^1.10.3

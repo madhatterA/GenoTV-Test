@@ -307,4 +307,24 @@ void main() {
       ..record('h', 'direct', RouteResult.working);
     expect(heard, 2);
   });
+
+  test('single-route table never opens a blackout circuit breaker', () {
+    final now = DateTime.utc(2026, 12, 28, 12);
+    final table = RouteTable(now: () => now)..define(imgTarget, imageRoutes);
+    final route = imageRoutes.single;
+
+    for (var i = 0; i < 10; i++) {
+      expect(table.markFailed(imgTarget, route), isFalse);
+      expect(
+        table.circuitStateOf(imgTarget, route),
+        RouteCircuitState.closed,
+      );
+      expect(table.openUntilOf(imgTarget, route), isNull);
+    }
+
+    table.record(imgTarget, route, RouteResult.noAnswer);
+    expect(table.circuitStateOf(imgTarget, route), RouteCircuitState.closed);
+    expect(table.openUntilOf(imgTarget, route), isNull);
+    expect(table.acquireRoutes(imgTarget).routes, [route]);
+  });
 }

@@ -7,6 +7,7 @@ import 'package:core/core.dart';
 import '../cache/fs_native.dart';
 import '../cache/range_ops.dart';
 import '../open_timing.dart';
+import 'block_disk_store.dart';
 import 'http_options.dart';
 import 'origin_lane.dart';
 
@@ -172,6 +173,7 @@ class Aria2Window {
   Future<void> copyAvailable(
     RangeSet available,
     File? destination, {
+    BlockDiskStore? destinationStore,
     bool releaseCopied = false,
     void Function(ByteRange)? onCopied,
     bool Function()? shouldStop,
@@ -180,6 +182,7 @@ class Aria2Window {
     final copy = _copyAvailable(
       available,
       destination,
+      destinationStore: destinationStore,
       releaseCopied: releaseCopied,
       onCopied: onCopied,
       shouldStop: () => _closed || (shouldStop?.call() ?? false),
@@ -191,11 +194,12 @@ class Aria2Window {
   Future<void> _copyAvailable(
     RangeSet available,
     File? destination, {
+    BlockDiskStore? destinationStore,
     required bool releaseCopied,
     void Function(ByteRange)? onCopied,
     required bool Function() shouldStop,
   }) async {
-    if (destination == null) {
+    if (destination == null && destinationStore == null) {
       var pending = available;
       for (final done in copied.ranges) {
         pending = subtractRange(pending, done);
@@ -217,7 +221,9 @@ class Aria2Window {
       if (_closed) return;
       rethrow;
     }
-    final output = await destination.open(mode: FileMode.writeOnlyAppend);
+    final RandomAccessFile? output = destinationStore == null
+        ? await destination!.open(mode: FileMode.writeOnlyAppend)
+        : null;
     // Punching a hole costs a filesystem round trip (~100 ms on a phone's
     // flash); one per 256 KiB chunk made a large backlog take minutes, so the
     // copied bytes are released in batches.
@@ -235,7 +241,9 @@ class Aria2Window {
       }
       for (final fresh in pending.ranges) {
         await input.setPosition(fresh.start);
-        await output.setPosition(range.start + fresh.start);
+        if (output != null) {
+          await output.setPosition(range.start + fresh.start);
+        }
         var remaining = fresh.length;
         while (remaining > 0) {
           if (shouldStop()) return;
@@ -244,13 +252,17 @@ class Aria2Window {
           if (bytes.length != count) {
             throw StateError('short aria2 seek-window read');
           }
-          await output.writeFrom(bytes);
           final start = fresh.endInclusive - remaining + 1;
+          if (destinationStore != null) {
+            await destinationStore.write(range.start + start, bytes);
+          } else {
+            await output!.writeFrom(bytes);
+          }
           final done = ByteRange(start, start + count - 1);
           copied = copied.add(done);
           onCopied?.call(done);
-          // The completed segment now lives in the main sparse file; its
-          // staging blocks are released so both files share one budget.
+          // The completed segment now lives in the main cache; its
+          // staging blocks are released so both share one budget.
           if (fs != null) {
             if (punchLength == 0) punchFrom = start;
             punchLength += count;
@@ -259,13 +271,13 @@ class Aria2Window {
           remaining -= count;
         }
         releaseBatch();
-        await output.flush();
+        await output?.flush();
         copied = copied.add(fresh);
       }
     } finally {
       releaseBatch();
       await input.close();
-      await output.close();
+      await output?.close();
     }
   }
 

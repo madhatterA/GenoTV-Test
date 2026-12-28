@@ -39,6 +39,7 @@ export 'src/http/aria2_backend.dart';
 export 'src/http/http_options.dart';
 export 'src/torrent/torrent_options.dart';
 export 'src/http/http_backend_factory.dart';
+export 'src/http/block_disk_store.dart';
 export 'src/http/http_sparse_source.dart';
 export 'src/cache/fs_native.dart';
 export 'src/cache/playback_budget.dart';

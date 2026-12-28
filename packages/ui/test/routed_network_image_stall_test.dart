@@ -317,13 +317,19 @@ void main() {
       HttpOverrides.global = null;
       await tester.runAsync(() async {
         final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        final backup = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
         final client = RoutedNetworkImage.newClient();
         var clock = DateTime.utc(2026, 1, 1, 12);
+        // Circuit breaking applies only when a fallback route exists (single-
+        // route tables like img.genotv.net never black out).
         final table = RouteTable(
           now: () => clock,
           failureThreshold: 3,
           baseCooldown: const Duration(seconds: 30),
-        )..define(imgTarget, ['http://127.0.0.1:${server.port}']);
+        )..define(imgTarget, [
+            'http://127.0.0.1:${server.port}',
+            'http://127.0.0.1:${backup.port}',
+          ]);
         final scheduler = ResilientHttpScheduler.images(
           now: () => clock,
           sleep: (_) async {},
@@ -337,6 +343,11 @@ void main() {
         addTearDown(() async {
           client.close(force: true);
           await server.close(force: true);
+          await backup.close(force: true);
+        });
+        backup.listen((request) async {
+          request.response.statusCode = HttpStatus.serviceUnavailable;
+          await request.response.close();
         });
 
         var transientHits = 0;

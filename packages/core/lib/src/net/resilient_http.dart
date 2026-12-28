@@ -3,6 +3,8 @@ import 'dart:collection';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:http/http.dart' as http;
+
 import 'cancel_token.dart';
 
 /// Structured HTTP status failure carrying an optional `Retry-After` hint so
@@ -126,7 +128,9 @@ final class BoundedRetryPolicy {
     return error is TimeoutException ||
         error is SocketException ||
         error is TlsException ||
-        error is OSError;
+        error is OSError ||
+        error is HttpException ||
+        error is http.ClientException;
   }
 
   /// Extracts a `Retry-After` duration from built-in error types when present.

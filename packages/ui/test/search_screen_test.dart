@@ -629,5 +629,64 @@ void main() {
         expect(tappedPerson?.id, 'nm0000206');
       },
     );
+
+    testWidgets(
+      'grouped search renders _controller.groups while isShowingLocalMatches is true before remote settles',
+      (tester) async {
+        final remoteCompleter = Completer<TitlePage>();
+        await tester.pumpWidget(
+          _app(
+            SearchScreen(
+              debounce: const Duration(milliseconds: 50),
+              localSearch: (q) => q.contains('ray')
+                  ? const [
+                      MediaItem(
+                        id: 'local-ray',
+                        title: 'Ray Gunn Local',
+                        kind: MediaKind.movie,
+                        year: 2026,
+                      ),
+                    ]
+                  : const [],
+              source: (query, page) => query.kind == TitleKind.movie
+                  ? remoteCompleter.future
+                  : Future<TitlePage>.value(TitlePage(items: const [])),
+              onItemTap: (_) {},
+            ),
+          ),
+        );
+
+        await tester.enterText(
+          find.byKey(const ValueKey('search-field')),
+          'ray gunn',
+        );
+        await tester.pump();
+
+        // While remote search is still pending, grouped search must display the
+        // local matches from _controller.groups rather than empty _firstPages.
+        expect(find.byKey(const ValueKey('search-groups')), findsOneWidget);
+        expect(find.text('Ray Gunn Local'), findsOneWidget);
+
+        // Once remote search finishes, remote results replace local matches.
+        await tester.pump(const Duration(milliseconds: 60));
+        remoteCompleter.complete(
+          TitlePage(
+            items: const [
+              MediaItem(
+                id: 'remote-ray',
+                title: 'Ray Gunn Remote',
+                kind: MediaKind.movie,
+                year: 2026,
+              ),
+            ],
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+
+        expect(find.text('Ray Gunn Remote'), findsOneWidget);
+        expect(find.text('Ray Gunn Local'), findsNothing);
+      },
+    );
   });
 }

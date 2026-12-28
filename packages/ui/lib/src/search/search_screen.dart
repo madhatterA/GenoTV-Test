@@ -674,11 +674,41 @@ class _SearchScreenState extends State<SearchScreen> {
 
   Widget _groups() {
     final strings = AppStrings.of(context);
-    final shown = [
-      for (final kind in TitleKind.values)
-        if (_firstPages[kind]?.$2 case final page? when page.items.isNotEmpty)
-          (kind, page),
-    ];
+    final List<(TitleKind, TitlePage)> shown;
+    if (_controller.isShowingLocalMatches || widget.source == null) {
+      final byKind = <TitleKind, List<MediaItem>>{};
+      for (final group in _controller.groups) {
+        if (group.items.isEmpty) continue;
+        final kind = group.kind == MediaKind.movie
+            ? TitleKind.movie
+            : TitleKind.tv;
+        (byKind[kind] ??= <MediaItem>[]).addAll(group.items);
+      }
+      shown = [
+        for (final kind in TitleKind.values)
+          if (byKind[kind] case final items? when items.isNotEmpty)
+            (
+              kind,
+              TitlePage(
+                items: items,
+                metadata: {
+                  for (final item in items)
+                    item.id: TitleMetadata(
+                      releaseDate: item.year == null
+                          ? null
+                          : DateTime(item.year!),
+                    ),
+                },
+              ),
+            ),
+      ];
+    } else {
+      shown = [
+        for (final kind in TitleKind.values)
+          if (_firstPages[kind]?.$2 case final page? when page.items.isNotEmpty)
+            (kind, page),
+      ];
+    }
     if (shown.isEmpty && _people.isEmpty) return _noResults();
     Widget rowFor(TitleKind kind, TitlePage page, int index) {
       final title = kind == TitleKind.movie
