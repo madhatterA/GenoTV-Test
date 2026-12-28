@@ -915,6 +915,13 @@ def relabel_native_archive(path: pathlib.Path, label: str) -> None:
         temporary.unlink(missing_ok=True)
 
 
+def _allowed_reuse_branches(branch: str) -> set[str]:
+    allowed = {branch}
+    if branch == "main":
+        allowed.add("codex/genotv-v0.4-alpha-build")
+    return allowed
+
+
 def _reuse_native_from_run(
     run_id: str,
     platform: str,
@@ -932,7 +939,8 @@ def _reuse_native_from_run(
         run_id_value = int(run_id)
         if run.get("id") != run_id_value:
             return "run validation: id mismatch"
-        if run.get("head_branch") != branch:
+        run_branch = run.get("head_branch")
+        if run_branch not in _allowed_reuse_branches(branch):
             return "run validation: ref mismatch"
         if run.get("event") != "workflow_dispatch":
             return "run validation: dispatch event mismatch"
@@ -968,7 +976,7 @@ def _reuse_native_from_run(
         if (
             artifact_run.get("id") != run_id_value
             or artifact_run.get("head_sha") != source_commit
-            or artifact_run.get("head_branch") != branch
+            or artifact_run.get("head_branch") != run_branch
         ):
             return "artifact validation: run provenance mismatch"
         artifact_id = artifact.get("id")

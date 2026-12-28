@@ -561,6 +561,74 @@ class CliRequireReuseTest(unittest.TestCase):
                 )
             self.assertEqual(default_reason, "artifact inventory: matching artifact not found")
 
+    def test_main_allows_reuse_from_merged_codex_release_branch(self):
+        commit = "b" * 40
+        run_payload = {
+            "id": 456,
+            "head_branch": "codex/genotv-v0.4-alpha-build",
+            "event": "workflow_dispatch",
+            "path": ".github/workflows/release.yml",
+            "head_sha": commit,
+        }
+        jobs_payload = {
+            "jobs": [
+                {
+                    "name": "apple-mobile (ios)",
+                    "conclusion": "success",
+                    "run_id": 456,
+                    "head_sha": commit,
+                }
+            ]
+        }
+        artifacts_payload = {
+            "artifacts": [
+                {
+                    "id": 999,
+                    "name": "GenoTV-native-ios-v0.5.0-alpha",
+                    "expired": True,
+                    "workflow_run": {
+                        "id": 456,
+                        "head_sha": commit,
+                        "head_branch": "codex/genotv-v0.4-alpha-build",
+                    },
+                }
+            ]
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            with patch(
+                "tool.audit_release_artifact._github_json",
+                side_effect=(run_payload, jobs_payload, artifacts_payload),
+            ):
+                reason = _reuse_native_from_run(
+                    "456",
+                    "ios",
+                    "v0.5.0-alpha",
+                    "main",
+                    "owner/repo",
+                    "tok",
+                    Path(temporary) / "work",
+                    "",
+                )
+            # Passed run-branch validation and reached artifact-expiry check.
+            self.assertEqual(reason, "artifact inventory: matching artifact expired")
+
+            other_branch = {**run_payload, "head_branch": "feature/unrelated"}
+            with patch(
+                "tool.audit_release_artifact._github_json",
+                side_effect=(other_branch,),
+            ):
+                rejected = _reuse_native_from_run(
+                    "456",
+                    "ios",
+                    "v0.5.0-alpha",
+                    "main",
+                    "owner/repo",
+                    "tok",
+                    Path(temporary) / "work",
+                    "",
+                )
+            self.assertEqual(rejected, "run validation: ref mismatch")
+
 
 class VersionParityAuditTest(unittest.TestCase):
     def _write_repo(
